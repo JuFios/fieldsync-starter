@@ -180,3 +180,47 @@ for (const who of ['another user', 'the same user'] as const) {
     }
   });
 }
+
+test('a tab that still reads the old token when it learns of a sign-out signs out too', async ({ browser, world }) => {
+  const site = await world.site('Stale sign-out');
+  const tech = await world.technician(site);
+  const context = await browser.newContext();
+  try {
+    const here = await context.newPage();
+    await signIn(here, tech.token);
+    await expect(here.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+
+    // Another tab's localStorage is updated asynchronously: in this tab it lags behind by two
+    // seconds, so the deletion reaches it while it still reads the token of the session signed out.
+    const lagging = await context.newPage();
+    await lagging.addInitScript(() => {
+      const seen = new Map<string, string | null>();
+      // eslint-disable-next-line @typescript-eslint/unbound-method -- called with its storage below
+      const getItem = Storage.prototype.getItem;
+      Storage.prototype.getItem = function (this: Storage, key: string) {
+        return seen.has(key) ? (seen.get(key) ?? null) : getItem.call(this, key);
+      };
+      addEventListener('storage', (event) => {
+        if (event.key === null) return;
+        const key = event.key;
+        if (!seen.has(key)) seen.set(key, event.oldValue);
+        setTimeout(() => seen.delete(key), 2_000);
+      });
+    });
+    await lagging.goto('/');
+    await expect(lagging.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+
+    await here.getByRole('button', { name: 'Sign out' }).click();
+    await expect(here.getByRole('button', { name: 'Sign in' })).toBeVisible();
+    await expect(lagging.getByRole('button', { name: 'Sign in' })).toBeVisible();
+    // Nothing of the signed-out user stays: no tab opened their database again.
+    await here.waitForTimeout(2_500);
+    await expect(lagging.getByRole('button', { name: 'Sign in' })).toBeVisible();
+    const databases = await here.evaluate(async () =>
+      (await indexedDB.databases()).map((d) => d.name).filter((n) => n?.startsWith('fieldsync')),
+    );
+    expect(databases).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
