@@ -1,3 +1,4 @@
+import { tokenHash } from './token';
 import type { Sql } from './db';
 
 export const DEMO = {
@@ -14,12 +15,12 @@ export async function seedDemo(sql: Sql): Promise<void> {
     [DEMO.siteA, DEMO.siteB],
   );
   await sql.query(
-    `INSERT INTO users (id, name, role, token) VALUES
-       ($1, 'Alice (admin)', 'admin', 'admin-token'),
-       ($2, 'Tom (North Plant)', 'technician', 'tech-a-token'),
-       ($3, 'Sara (South Plant)', 'technician', 'tech-b-token')
+    `INSERT INTO users (id, name, role, token_hash) VALUES
+       ($1, 'Alice (admin)', 'admin', $4),
+       ($2, 'Tom (North Plant)', 'technician', $5),
+       ($3, 'Sara (South Plant)', 'technician', $6)
      ON CONFLICT DO NOTHING`,
-    [DEMO.admin, DEMO.techA, DEMO.techB],
+    [DEMO.admin, DEMO.techA, DEMO.techB, ...['admin-token', 'tech-a-token', 'tech-b-token'].map(tokenHash)],
   );
   await sql.query(`INSERT INTO user_sites (user_id, site_id) VALUES ($1, $2), ($3, $4) ON CONFLICT DO NOTHING`, [
     DEMO.techA,

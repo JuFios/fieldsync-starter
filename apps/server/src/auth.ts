@@ -3,6 +3,7 @@ import { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
 import { Db } from './db';
 import { IS_PUBLIC_KEY } from './public.decorator';
+import { tokenHash } from './token';
 
 export interface AuthUser {
   id: string;
@@ -34,7 +35,9 @@ export class AuthGuard implements CanActivate {
     // ends up in browser history, access logs and Referer headers.
     const token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : undefined;
     if (!token) throw new UnauthorizedException();
-    const { rows } = await this.db.query<AuthUser>(`SELECT id, role FROM users WHERE token = $1`, [token]);
+    const { rows } = await this.db.query<AuthUser>(`SELECT id, role FROM users WHERE token_hash = $1`, [
+      tokenHash(token),
+    ]);
     if (rows.length === 0) throw new UnauthorizedException();
     req.user = rows[0];
     return true;

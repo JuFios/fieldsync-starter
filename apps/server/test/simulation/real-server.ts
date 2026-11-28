@@ -12,6 +12,7 @@ import {
   type StoredRow,
 } from '@fieldsync/sim';
 import type { EntityName, Row } from '@fieldsync/sync-core';
+import { createHash } from 'node:crypto';
 import { Agent, type Server } from 'node:http';
 import { Pool } from 'pg';
 import request from 'supertest';
@@ -141,11 +142,11 @@ export class RealServer implements SimServer {
       await this.db.query('INSERT INTO sites (id, name) VALUES ($1, $2)', [site.id, site.name]);
     }
     for (const user of fixtures.users) {
-      await this.db.query('INSERT INTO users (id, name, role, token) VALUES ($1, $2, $3, $4)', [
+      await this.db.query('INSERT INTO users (id, name, role, token_hash) VALUES ($1, $2, $3, $4)', [
         user.id,
         user.name,
         user.role,
-        user.token,
+        createHash('sha256').update(user.token, 'utf8').digest(),
       ]);
       for (const site of user.sites) {
         await this.db.query('INSERT INTO user_sites (user_id, site_id) VALUES ($1, $2)', [user.id, site]);
