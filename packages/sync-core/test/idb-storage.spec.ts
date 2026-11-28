@@ -5,6 +5,7 @@ import {
   asVersion,
   IdbSyncStorage,
   LOCAL_SCHEMA_VERSION,
+  LocalSchemaTooNew,
   localStorageLegacy,
   SyncClient,
   type PullResponse,
@@ -272,6 +273,29 @@ describe('IdbSyncStorage', () => {
       const newer = await openDB(name, LOCAL_SCHEMA_VERSION + 1);
       expect(closed).toEqual(['superseded']);
       newer.close();
+    });
+
+    it('refuses to open a newer local schema as a schema too new, and leaves its queue as it is', async () => {
+      const name = fresh();
+      const first = await open(name);
+      await first.enqueue({ name: 'ticket.create', args: { id: ticket(1) }, queuedAt: 't0' });
+      first.close();
+      // A newer app upgraded the database (raw IndexedDB: this code knows no step 1 → 2).
+      (await openDB(name, LOCAL_SCHEMA_VERSION + 1)).close();
+
+      const refused = await IdbSyncStorage.open(name).then(
+        () => null,
+        (err: unknown) => err,
+      );
+      expect(refused).toBeInstanceOf(LocalSchemaTooNew);
+      expect(refused).toMatchObject({ found: LOCAL_SCHEMA_VERSION + 1, supported: LOCAL_SCHEMA_VERSION });
+      const stored = await openDB(name);
+      try {
+        expect(stored.version).toBe(LOCAL_SCHEMA_VERSION + 1);
+        expect(await stored.count('pending' as never)).toBe(1);
+      } finally {
+        stored.close();
+      }
     });
 
     it('waits for an older connection that does not close, and reports that it is blocked', async () => {

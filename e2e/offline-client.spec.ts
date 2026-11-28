@@ -244,6 +244,43 @@ test.describe('the offline-first client', () => {
     }
   });
 
+  test('says that an update is needed when the app loaded is older than the data on the device', async ({
+    browser,
+    world,
+  }) => {
+    const site = await world.site('Older app');
+    const tech = await world.technician(site);
+    const context = await browser.newContext();
+    try {
+      // A newer release upgraded the local schema while a change waited in the queue.
+      const newer = new TicketsPage(await context.newPage());
+      await newer.page.addInitScript(raiseLocalSchemaVersion);
+      await newer.signIn(tech.token);
+      await newer.expectSynced();
+      await cutOffApi(context);
+      const title = unique('Queued by the newer app');
+      await newer.create(title, site);
+      await newer.page.close();
+
+      // This app predates it (a page loaded before the update, or a cached copy).
+      const older = new TicketsPage(await context.newPage());
+      await older.page.goto('/');
+      await expect(older.page.getByRole('alert').filter({ hasText: 'FieldSync' })).toHaveText(
+        'This device has data from a newer version of FieldSync. Reload the page to get it.',
+      );
+
+      // The newer app finds its queue as it left it.
+      await older.page.close();
+      const updated = new TicketsPage(await context.newPage());
+      await updated.page.addInitScript(raiseLocalSchemaVersion);
+      await updated.open();
+      await expect(updated.page.getByRole('link', { name: title })).toBeVisible();
+      await expect(updated.page.getByText('1 pending')).toBeVisible();
+    } finally {
+      await context.close();
+    }
+  });
+
   test('keeps what the user typed when the browser refuses to store it, so it can be saved again', async ({
     browser,
     world,

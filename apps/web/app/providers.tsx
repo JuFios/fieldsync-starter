@@ -19,6 +19,7 @@ import {
   deleteSyncDatabases,
   HttpTransport,
   IdbSyncStorage,
+  LocalSchemaTooNew,
   localStorageLegacy,
   SyncClient,
   type StorageClosedReason,
@@ -31,9 +32,10 @@ const ClientContext = createContext<SyncClient | null>(null);
 
 /**
  * Why the app cannot work right now, other than being signed out. `blocked` passes: the other tab
- * keeps an older local schema open, and the app goes on once it is closed.
+ * keeps an older local schema open, and the app goes on once it is closed. `outdated`: this app is
+ * older than the data on the device, which it leaves as it is for the current app.
  */
-type Problem = 'storage' | 'superseded' | 'blocked';
+type Problem = 'storage' | 'superseded' | 'blocked' | 'outdated';
 
 export function Providers({ children }: { children: ReactNode }) {
   const [client, setClient] = useState<SyncClient | null>(null);
@@ -127,9 +129,10 @@ export function Providers({ children }: { children: ReactNode }) {
         void c.sync();
         // Back online: sync now instead of waiting for the backoff delay.
         window.addEventListener('online', onOnline);
-      } catch {
-        // IndexedDB unavailable (some private modes) or refused: the app cannot keep any work.
-        if (!stopped) setProblem('storage');
+      } catch (err) {
+        // A newer app upgraded the database: this one is out of date. Otherwise IndexedDB is
+        // unavailable (some private modes) or refused: the app cannot keep any work.
+        if (!stopped) setProblem(err instanceof LocalSchemaTooNew ? 'outdated' : 'storage');
       }
     })();
     return () => {
@@ -172,6 +175,9 @@ export function Providers({ children }: { children: ReactNode }) {
   }
   if (problem === 'blocked') {
     return <p role="alert">FieldSync is open in another tab with an older version. Close it to continue.</p>;
+  }
+  if (problem === 'outdated') {
+    return <p role="alert">This device has data from a newer version of FieldSync. Reload the page to get it.</p>;
   }
   if (problem === 'superseded') {
     return <p role="alert">A newer version of FieldSync is open in another tab. Reload this page to continue.</p>;
