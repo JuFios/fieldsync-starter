@@ -1,4 +1,5 @@
 import { Test } from '@nestjs/testing';
+import { AccessService } from '../../src/access';
 import { Db } from '../../src/db';
 import { ProblemException } from '../../src/problem';
 import { SnapshotService } from '../../src/snapshot.service';
@@ -30,7 +31,7 @@ describe('SnapshotService', () => {
       return Promise.reject(new Error(`unexpected query: ${sql}`));
     });
     const moduleRef = await Test.createTestingModule({
-      providers: [SnapshotService, { provide: Db, useValue: db }],
+      providers: [SnapshotService, AccessService, { provide: Db, useValue: db }],
     }).compile();
     service = moduleRef.get(SnapshotService);
   });

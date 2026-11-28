@@ -2,6 +2,7 @@ import { Module, ValidationPipe, type DynamicModule } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD, APP_PIPE } from '@nestjs/core';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { AccessService } from './access';
 import { AuthGuard } from './auth';
 import { Clock, SystemClock } from './clock';
 import { configModule, type EnvOverride } from './config.module';
@@ -22,6 +23,7 @@ import { SyncController } from './sync.controller';
   controllers: [SyncController, HealthController],
   providers: [
     Db,
+    AccessService,
     { provide: Clock, useClass: SystemClock },
     PushService,
     PullService,

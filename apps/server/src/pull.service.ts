@@ -7,7 +7,7 @@ import {
   type LastMutationId,
   type PullResponse,
 } from '@fieldsync/sync-core';
-import { accessibleSites } from './access';
+import { AccessService } from './access';
 import type { AuthUser } from './auth';
 import { Db, type TxSql } from './db';
 import { isTransient, retryLater } from './db-errors';
@@ -24,7 +24,10 @@ interface LogRow {
 
 @Injectable()
 export class PullService {
-  constructor(private readonly db: Db) {}
+  constructor(
+    private readonly db: Db,
+    private readonly access: AccessService,
+  ) {}
 
   /**
    * Up to `limit` changes after `cursor`, read with everything else in one read-only REPEATABLE READ
@@ -60,18 +63,17 @@ export class PullService {
     const headVersion = Number(ends.rows[0].head);
     const floor = Number(ends.rows[0].floor);
     if (cursor < floor) throw resetRequired(floor);
-    const sites = await accessibleSites(c, user);
-    // Other sites' changes in incremental pulls are a known defect of the access control (F-07).
-    const siteFilter = cursor === 0 ? sites : null;
+    // Every page is filtered, whatever the cursor: the original filtered only the first one (F-07).
+    const sites = await this.access.sites(c, user);
 
     // One row more than the page tells whether more changes follow.
     const { rows } = await c.query<LogRow>(
       `SELECT version, site_id, entity, entity_id, op, data
          FROM change_log
-        WHERE version > $1 AND version <= $2 AND ($3::uuid[] IS NULL OR site_id = ANY($3))
+        WHERE version > $1 AND version <= $2 AND site_id = ANY($3::uuid[])
         ORDER BY version
         LIMIT $4`,
-      [cursor, headVersion, siteFilter, limit + 1],
+      [cursor, headVersion, sites, limit + 1],
     );
     const hasMore = rows.length > limit;
     const changes: Change[] = rows.slice(0, limit).map((r) => ({

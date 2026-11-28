@@ -1,5 +1,6 @@
 import { asClientId } from '@fieldsync/sync-core';
 import { Test } from '@nestjs/testing';
+import { AccessService } from '../../src/access';
 import { Db } from '../../src/db';
 import { ProblemException } from '../../src/problem';
 import { PullService } from '../../src/pull.service';
@@ -21,10 +22,7 @@ function logRow(version: number) {
   };
 }
 
-/**
- * Which sites are filtered at which cursor is not checked here: the incremental pull returns other
- * sites' changes (F-07, a known defect of the access-control work, tested on Postgres).
- */
+/** The site filter itself is tested on Postgres (`pull-access.spec.ts`); here every page passes it. */
 describe('PullService', () => {
   let pull: PullService;
   let db: MockDb;
@@ -57,7 +55,7 @@ describe('PullService', () => {
       return Promise.reject(new Error(`unexpected query: ${sql}`));
     });
     const moduleRef = await Test.createTestingModule({
-      providers: [PullService, { provide: Db, useValue: db }],
+      providers: [PullService, AccessService, { provide: Db, useValue: db }],
     }).compile();
     pull = moduleRef.get(PullService);
   });

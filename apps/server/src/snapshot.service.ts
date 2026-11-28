@@ -1,6 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { asVersion, type EntityName, type Row, type SnapshotKey, type SnapshotPage } from '@fieldsync/sync-core';
-import { accessibleSites } from './access';
+import { AccessService } from './access';
 import type { AuthUser } from './auth';
 import { Db, type TxSql } from './db';
 import { isTransient, retryLater } from './db-errors';
@@ -38,7 +38,10 @@ export interface SnapshotQuery {
  */
 @Injectable()
 export class SnapshotService {
-  constructor(private readonly db: Db) {}
+  constructor(
+    private readonly db: Db,
+    private readonly access: AccessService,
+  ) {}
 
   /**
    * One page, read in one read-only REPEATABLE READ transaction with the head and floor of the log.
@@ -68,7 +71,7 @@ export class SnapshotService {
     }
     if (watermark < floor) throw resetRequired(floor);
 
-    const sites = await accessibleSites(c, user);
+    const sites = await this.access.sites(c, user);
     // One row more than the page tells whether another page follows.
     const { rows } =
       query.after === undefined

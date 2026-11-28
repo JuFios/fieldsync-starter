@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { PullResponse } from '@fieldsync/sync-core';
-import { knownDefect, precondition } from '@fieldsync/test-kit';
+import { precondition } from '@fieldsync/test-kit';
 import type { TestUser } from '../support/fixtures';
 import { describeWithDb, useIntegration } from '../support/integration';
 
@@ -45,19 +45,16 @@ describeWithDb('pull returns only accessible sites', () => {
     expect(new Set(res.body.changes.map((c) => c.siteId))).toEqual(new Set([north]));
   });
 
-  knownDefect(
-    { id: 'F-07', owner: 'access-control', reason: 'the site filter is applied only when cursor is 0' },
-    'incremental pull returns only changes for sites the user can access',
-    async () => {
-      const { north, south, techNorth, techSouth } = await twoSites();
-      await createTicket(techNorth, north, 'North first');
-      const initial = await pull(techNorth, 0);
-      precondition(initial.status === 200, `initial pull answered ${initial.status}`);
-      await createTicket(techSouth, south, 'South later');
+  // F-07: the original filtered only the pull from cursor 0.
+  it('incremental pull returns only changes for sites the user can access', async () => {
+    const { north, south, techNorth, techSouth } = await twoSites();
+    await createTicket(techNorth, north, 'North first');
+    const initial = await pull(techNorth, 0);
+    precondition(initial.status === 200, `initial pull answered ${initial.status}`);
+    await createTicket(techSouth, south, 'South later');
 
-      const next = await pull(techNorth, initial.body.nextCursor);
-      precondition(next.status === 200, `incremental pull answered ${next.status}`);
-      expect(next.body.changes.filter((c) => c.siteId !== north)).toEqual([]);
-    },
-  );
+    const next = await pull(techNorth, initial.body.nextCursor);
+    precondition(next.status === 200, `incremental pull answered ${next.status}`);
+    expect(next.body.changes.filter((c) => c.siteId !== north)).toEqual([]);
+  });
 });

@@ -18,7 +18,7 @@ import {
 } from '@nestjs/swagger';
 import type { Observable } from 'rxjs';
 import { PROTOCOL_HEADER } from '@fieldsync/sync-core';
-import { accessibleSites } from './access';
+import { AccessService } from './access';
 import type { AuthedRequest } from './auth';
 import { Db } from './db';
 import { PullService } from './pull.service';
@@ -66,13 +66,14 @@ export class SyncController {
     private readonly pullService: PullService,
     private readonly snapshotService: SnapshotService,
     private readonly streams: StreamService,
+    private readonly access: AccessService,
   ) {}
 
   @Get('me')
   @ApiOperation({ summary: 'The authenticated user and the sites they can access' })
   @ApiOkResponse({ description: '`{ id, role, sites: [{ id, name }] }`, sites ordered by name.' })
   async me(@Req() req: AuthedRequest) {
-    const siteIds = await accessibleSites(this.db, req.user);
+    const siteIds = await this.access.sites(this.db, req.user);
     const { rows } = await this.db.query(`SELECT id, name FROM sites WHERE id = ANY($1) ORDER BY name`, [siteIds]);
     return { id: req.user.id, role: req.user.role, sites: rows };
   }
@@ -194,7 +195,7 @@ export class SyncController {
   // its subscription behind. The sites are looked up inside the Observable instead.
   stream(@Req() req: AuthedRequest): Observable<MessageEvent> {
     return this.streams.events({
-      sites: () => accessibleSites(this.db, req.user),
+      sites: () => this.access.sites(this.db, req.user),
       backedUp: () => req.socket.writableNeedDrain,
       drop: () => req.socket.destroy(),
     });

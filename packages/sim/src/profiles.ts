@@ -67,13 +67,7 @@ export interface KnownSignature {
 }
 
 /** Signatures of known defects that later changes fix. Everything else is a failure. */
-export const KNOWN_SIGNATURES: Partial<Record<Signature, KnownSignature>> = {
-  'foreign-site-rows': {
-    defect: 'F-07',
-    owner: 'access-control',
-    reason: "incremental pull returns other sites' changes",
-  },
-};
+export const KNOWN_SIGNATURES: Partial<Record<Signature, KnownSignature>> = {};
 
 export interface UserSpec {
   role: Role;
@@ -266,12 +260,6 @@ const REJECTABLE: readonly RejectionCode[] = [
   'FIELD_CONFLICT',
 ];
 
-/**
- * While incremental pulls leak other sites' tickets (F-07), a client can edit one of them and the
- * server refuses it with FORBIDDEN; the access-control change removes this code with the defect.
- */
-const FOREIGN_TICKET_EDITS: readonly RejectionCode[] = ['FORBIDDEN'];
-
 /** Baseline plus every action that can be rejected: status races, deletes against edits, adjustments near zero. */
 const rejections: Profile = {
   ...baseline,
@@ -317,8 +305,8 @@ const multiSite: Profile = {
     { user: 2, skewMs: 60_000 },
     { user: 3, skewMs: 1_000 },
   ],
-  allowed: ['foreign-site-rows'],
-  rejectionCodes: [...FOREIGN_TICKET_EDITS, ...SAME_FIELD_EDITS],
+  allowed: [],
+  rejectionCodes: SAME_FIELD_EDITS,
   minimumPerSeed: {
     ...NETWORK_MINIMUM,
     ...LIFECYCLE_MINIMUM,
@@ -336,8 +324,8 @@ const full: Profile = {
   actionWeights: rejections.actionWeights,
   invalidText: true,
   requestFaults: { ...ALL_REQUEST_FAULTS, hang: 1 },
-  allowed: ['foreign-site-rows'],
-  rejectionCodes: [...REJECTABLE, ...FOREIGN_TICKET_EDITS],
+  allowed: [],
+  rejectionCodes: REJECTABLE,
   minimumPerSeed: {
     ...NETWORK_MINIMUM,
     ...LIFECYCLE_MINIMUM,
