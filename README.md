@@ -423,13 +423,15 @@ measures it with 200 clients.
 
 **Idempotency.** Each mutation is its own transaction. It locks the client's row (`SELECT … FOR
 UPDATE`, after an `INSERT … ON CONFLICT DO NOTHING` for a new client), so parallel copies of one
-mutation queue up and the second sees the first one's result. `mutation_results` keeps the outcome
-of every mutation: a copy of an applied one is answered `duplicate` with the version of its change,
-a copy of a rejected one with the same rejection; only the client's owner gets these outcomes
-(F-33). The results of applied mutations are deleted with the log entries of
-their changes; rejections are kept longer (see [3.3.6](#change-log-lifecycle-336)). Client ids are
-UUIDs. Push stays `READ COMMITTED`: under `REPEATABLE READ` two copies of a new client's first
-mutation fail with 40001 on the `ON CONFLICT` insert.
+mutation queue up and the second sees the first one's result. A copy that waits for the row longer
+than `DB_LOCK_TIMEOUT_MS`, as copies of a large parallel burst can on a loaded machine, applies
+nothing, is answered 503, and gets the outcome when it is sent again (`duplicates.spec.ts`).
+`mutation_results` keeps the outcome of every mutation: a copy of an applied one is answered
+`duplicate` with the version of its change, a copy of a rejected one with the same rejection; only
+the client's owner gets these outcomes (F-33). The results of applied mutations are deleted with the
+log entries of their changes; rejections are kept longer (see [3.3.6](#change-log-lifecycle-336)).
+Client ids are UUIDs. Push stays `READ COMMITTED`: under `REPEATABLE READ` two copies of a new
+client's first mutation fail with 40001 on the `ON CONFLICT` insert.
 
 **Rejections.** The mutator runs inside a savepoint. A `MutationRejected` rolls back to it, and the
 rejection (`code`, `message`, `details`) is recorded like an application: the client's last
