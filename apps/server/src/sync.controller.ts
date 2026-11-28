@@ -182,7 +182,12 @@ export class SyncController {
       query.afterSite !== undefined && query.afterEntity !== undefined && query.afterId !== undefined
         ? { siteId: query.afterSite, entity: query.afterEntity, id: query.afterId }
         : undefined;
-    return this.snapshotService.page(req.user, { watermark: query.watermark, after, limit: query.limit });
+    return this.snapshotService.page(req.user, {
+      watermark: query.watermark,
+      after,
+      limit: query.limit,
+      ...(query.sites === undefined ? {} : { sites: query.sites.map((s) => s.toLowerCase()) }),
+    });
   }
 
   @Sse('sync/stream')

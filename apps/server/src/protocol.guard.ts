@@ -8,8 +8,10 @@ import { IS_PUBLIC_KEY } from './public.decorator';
 /**
  * The protocol versions this server speaks. A version leaves the range only once no supported
  * client sends it any more; the server keeps accepting the formats of every version in it.
+ * Version 1 left it with partial replication: such a client ignores the sites a pull lists and
+ * would keep the rows of a site whose access was revoked (see `PROTOCOL_VERSION`).
  */
-export const SUPPORTED_PROTOCOL = { min: 1, max: PROTOCOL_VERSION } as const;
+export const SUPPORTED_PROTOCOL = { min: PROTOCOL_VERSION, max: PROTOCOL_VERSION } as const;
 
 /** How long a client newer than the server waits before it tries again (a rolling update in progress). */
 export const SERVER_UPDATE_RETRY_SECONDS = 60;

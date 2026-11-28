@@ -41,11 +41,12 @@ class StreamingTransport implements Transport {
       hasMore: false,
       lastMutationId: 0,
       head: asVersion(cursor),
+      sites: [],
     });
   }
 
   snapshot() {
-    return Promise.resolve({ watermark: asVersion(0), head: asVersion(0), rows: [], next: null });
+    return Promise.resolve({ watermark: asVersion(0), head: asVersion(0), sites: [], rows: [], next: null });
   }
 
   stream(onEvent: (event: StreamEvent) => void, init?: RequestOptions): Promise<void> {

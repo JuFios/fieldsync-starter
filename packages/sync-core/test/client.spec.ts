@@ -14,10 +14,16 @@ import type { SyncClock } from '../src';
 import type { PullResponse, PushRequest, PushResponse, SnapshotPage } from '../src';
 import { CLIENT_ID } from './support/ids';
 
-/** The snapshot of an empty server. */
-const EMPTY_SNAPSHOT: SnapshotPage = { watermark: asVersion(0), head: asVersion(0), rows: [], next: null };
-
 const SITE = '33333333-3333-4333-8333-333333333333';
+
+/** The snapshot of an empty server. */
+const EMPTY_SNAPSHOT: SnapshotPage = {
+  watermark: asVersion(0),
+  head: asVersion(0),
+  sites: [SITE],
+  rows: [],
+  next: null,
+};
 
 let nextTicket = 0;
 /** A fresh ticket id for each create, as the caller of `mutate` generates it. */
@@ -68,6 +74,7 @@ class RejectingTransport implements Transport {
       hasMore: false,
       lastMutationId: 0,
       head: asVersion(0),
+      sites: [SITE],
     });
   }
 
@@ -132,6 +139,7 @@ class FakeServer {
           hasMore: false,
           lastMutationId: this.last.get(clientId) ?? 0,
           head: asVersion(0),
+          sites: [SITE],
         }),
       snapshot: () => Promise.resolve(EMPTY_SNAPSHOT),
     };
@@ -291,6 +299,7 @@ describe('SyncClient', () => {
           hasMore: false,
           lastMutationId: 0,
           head: asVersion(0),
+          sites: [SITE],
         }),
       snapshot: () => Promise.resolve(EMPTY_SNAPSHOT),
     };
@@ -362,6 +371,7 @@ describe('SyncClient', () => {
           hasMore: false,
           lastMutationId: asMutationId(1),
           head: asVersion(0),
+          sites: [SITE],
         }),
       snapshot: () => Promise.resolve(EMPTY_SNAPSHOT),
     };

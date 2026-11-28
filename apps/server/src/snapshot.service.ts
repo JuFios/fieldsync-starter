@@ -19,6 +19,8 @@ export interface SnapshotQuery {
   watermark?: number;
   after?: SnapshotKey;
   limit: number;
+  /** Only these sites, as far as the user can access them (a client loading sites it was granted). */
+  sites?: readonly string[];
 }
 
 /**
@@ -72,6 +74,8 @@ export class SnapshotService {
     if (watermark < floor) throw resetRequired(floor);
 
     const sites = await this.access.sites(c, user);
+    // Asking for a site the user cannot access returns none of its rows: the filter is the access.
+    const read = query.sites === undefined ? sites : sites.filter((s) => query.sites?.includes(s));
     // One row more than the page tells whether another page follows.
     const { rows } =
       query.after === undefined
@@ -80,14 +84,14 @@ export class SnapshotService {
               WHERE NOT deleted AND site_id = ANY($1::uuid[])
               ORDER BY site_id, entity, id
               LIMIT $2`,
-            [sites, query.limit + 1],
+            [read, query.limit + 1],
           )
         : await c.query<EntityRow>(
             `SELECT entity, id, site_id, data FROM entities
               WHERE NOT deleted AND site_id = ANY($1::uuid[]) AND (site_id, entity, id) > ($2::uuid, $3::text, $4::uuid)
               ORDER BY site_id, entity, id
               LIMIT $5`,
-            [sites, query.after.siteId, query.after.entity, query.after.id, query.limit + 1],
+            [read, query.after.siteId, query.after.entity, query.after.id, query.limit + 1],
           );
     const page = rows.slice(0, query.limit);
     const last = page[page.length - 1];
@@ -96,6 +100,7 @@ export class SnapshotService {
       head: asVersion(head),
       rows: page.map((r) => ({ entity: r.entity, id: r.id, siteId: r.site_id, data: r.data })),
       next: rows.length > query.limit && last ? { siteId: last.site_id, entity: last.entity, id: last.id } : null,
+      sites,
     };
   }
 }

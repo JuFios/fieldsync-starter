@@ -109,6 +109,8 @@ export class PullService {
       hasMore,
       lastMutationId,
       head: asVersion(headVersion),
+      // From this snapshot too: the client drops sites missing here and loads new ones (3.3.4).
+      sites,
     };
   }
 }

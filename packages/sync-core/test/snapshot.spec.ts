@@ -2,6 +2,7 @@ import { storeState } from './support/stored';
 import {
   asVersion,
   HttpTransport,
+  isPullResponse,
   isSnapshotPage,
   MemoryStorage,
   RESET_REQUIRED,
@@ -67,7 +68,7 @@ class ScriptedTransport implements Transport {
 const page =
   (watermark: number, rows: SnapshotPage['rows'], next: SnapshotPage['next'] = null) =>
   () =>
-    Promise.resolve({ watermark: asVersion(watermark), head: asVersion(watermark), rows, next });
+    Promise.resolve({ watermark: asVersion(watermark), head: asVersion(watermark), sites: [SITE], rows, next });
 /** A pull page; with more to come, the server's head is ahead of the page (by default one version). */
 const pulled =
   (
@@ -84,6 +85,7 @@ const pulled =
       hasMore,
       lastMutationId: asLastMutationId(lastMutationId),
       head: asVersion(head),
+      sites: [SITE],
     });
 
 const clients: SyncClient[] = [];
@@ -144,7 +146,8 @@ describe('SyncClient snapshots', () => {
       page(30, [{ entity: 'part', id: PART, siteId: SITE, data: part(9) }], { siteId: SITE, entity: 'part', id: PART }),
       () =>
         new Promise((resolve) => {
-          releasePage2 = () => resolve({ watermark: asVersion(30), head: asVersion(30), rows: [], next: null });
+          releasePage2 = () =>
+            resolve({ watermark: asVersion(30), head: asVersion(30), sites: [SITE], rows: [], next: null });
         }),
     );
     t.pulls.push(pulled([], 30));
@@ -306,19 +309,20 @@ describe('SyncClient snapshots', () => {
   });
 });
 
-describe('HttpTransport.snapshot', () => {
-  const ok =
-    (body: unknown): typeof fetch =>
-    () =>
-      Promise.resolve(
-        new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } }),
-      );
+/** A fetch that answers every request with this JSON body. */
+const ok =
+  (body: unknown): typeof fetch =>
+  () =>
+    Promise.resolve(
+      new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } }),
+    );
 
+describe('HttpTransport.snapshot', () => {
   it('asks for the page after a key of a snapshot', async () => {
     const urls: string[] = [];
     const fetchImpl: typeof fetch = (input) => {
       urls.push(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
-      return ok({ watermark: asVersion(4), head: asVersion(4), rows: [], next: null })(input);
+      return ok({ watermark: asVersion(4), head: asVersion(4), sites: [SITE], rows: [], next: null })(input);
     };
     await new HttpTransport('http://api', 't', fetchImpl).snapshot({
       watermark: asVersion(4),
@@ -352,35 +356,67 @@ describe('HttpTransport.snapshot', () => {
   });
 });
 
+describe('isPullResponse', () => {
+  const page = { changes: [], nextCursor: asVersion(3), hasMore: false, lastMutationId: 0, head: asVersion(3) };
+  // The sites decide which rows the client deletes: a page without them must fail, not drop every site.
+  it.each([
+    ['a page', { ...page, sites: [SITE] }, true],
+    ['a page of a user without sites', { ...page, sites: [] }, true],
+    ['no sites (a server before partial replication)', page, false],
+    ['sites that are not ids', { ...page, sites: [null] }, false],
+    ['no changes', { ...page, changes: undefined, sites: [SITE] }, false],
+  ])('%s', (_case, body, expected) => {
+    expect(isPullResponse(body)).toBe(expected);
+  });
+
+  it('makes the transport refuse a pull answer without sites', async () => {
+    await expect(new HttpTransport('http://api', 't', ok(page)).pull(0, CLIENT_ID)).rejects.toMatchObject({
+      code: 'BAD_RESPONSE',
+    });
+  });
+});
+
 describe('isSnapshotPage', () => {
   const row = { entity: 'ticket', id: TICKET, siteId: SITE, data: {} };
   it.each([
-    ['a page', { watermark: asVersion(1), head: asVersion(1), rows: [row], next: null }, true],
+    ['a page', { watermark: asVersion(1), head: asVersion(1), sites: [SITE], rows: [row], next: null }, true],
     [
       'a page with a key',
-      { watermark: asVersion(1), head: asVersion(1), rows: [], next: { siteId: SITE, entity: 'part', id: PART } },
+      {
+        watermark: asVersion(1),
+        head: asVersion(1),
+        sites: [SITE],
+        rows: [],
+        next: { siteId: SITE, entity: 'part', id: PART },
+      },
       true,
     ],
     ['no watermark', { rows: [], next: null }, false],
-    ['a fractional watermark', { watermark: 1.5, head: 1.5, rows: [], next: null }, false],
-    ['a negative watermark', { watermark: -1, head: -1, rows: [], next: null }, false],
+    ['a fractional watermark', { watermark: 1.5, head: 1.5, sites: [SITE], rows: [], next: null }, false],
+    ['a negative watermark', { watermark: -1, head: -1, sites: [SITE], rows: [], next: null }, false],
     [
       'an unknown entity',
-      { watermark: asVersion(1), head: asVersion(1), rows: [{ ...row, entity: 'site' }], next: null },
+      { watermark: asVersion(1), head: asVersion(1), sites: [SITE], rows: [{ ...row, entity: 'site' }], next: null },
       false,
     ],
     [
       'a row without data',
-      { watermark: asVersion(1), head: asVersion(1), rows: [{ ...row, data: null }], next: null },
+      { watermark: asVersion(1), head: asVersion(1), sites: [SITE], rows: [{ ...row, data: null }], next: null },
       false,
     ],
     [
       'a key without an id',
-      { watermark: asVersion(1), head: asVersion(1), rows: [], next: { siteId: SITE, entity: 'part' } },
+      { watermark: asVersion(1), head: asVersion(1), sites: [SITE], rows: [], next: { siteId: SITE, entity: 'part' } },
       false,
     ],
-    ['no next', { watermark: asVersion(1), head: asVersion(1), rows: [] }, false],
+    ['no next', { watermark: asVersion(1), head: asVersion(1), sites: [SITE], rows: [] }, false],
     ['no head', { watermark: asVersion(1), rows: [], next: null }, false],
+    ['no sites', { watermark: asVersion(1), head: asVersion(1), rows: [], next: null }, false],
+    [
+      'sites that are not ids',
+      { watermark: asVersion(1), head: asVersion(1), sites: [1], rows: [], next: null },
+      false,
+    ],
     ['an array', [], false],
   ])('%s', (_case, body, expected) => {
     expect(isSnapshotPage(body)).toBe(expected);

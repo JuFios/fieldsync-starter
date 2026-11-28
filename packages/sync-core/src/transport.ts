@@ -130,7 +130,28 @@ export function isSnapshotPage(body: unknown): body is SnapshotPage {
   const nextOk =
     next === null ||
     (isRecord(next) && typeof next.siteId === 'string' && isEntity(next.entity) && typeof next.id === 'string');
-  return rowsOk && nextOk;
+  return rowsOk && nextOk && isSiteList(body.sites);
+}
+
+/** Whether a value lists site ids. */
+function isSiteList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((s) => typeof s === 'string');
+}
+
+/**
+ * Whether a body is a pull page as far as the client acts on more than its changes: the sites it
+ * lists decide which rows the client deletes, so a body without a valid list (an older server, a
+ * truncated answer) must fail the pull instead of dropping every site.
+ */
+export function isPullResponse(body: unknown): body is PullResponse {
+  return (
+    isRecord(body) &&
+    Array.isArray(body.changes) &&
+    isVersion(body.nextCursor) &&
+    isVersion(body.head) &&
+    typeof body.hasMore === 'boolean' &&
+    isSiteList(body.sites)
+  );
 }
 
 /** The `signal` member of a fetch init, present only when there is a signal. */
@@ -168,7 +189,9 @@ export class HttpTransport implements Transport {
       headers: this.headers(),
     });
     if (!res.ok) throw await errorOf('pull', res);
-    return (await res.json()) as PullResponse;
+    const body: unknown = await res.json();
+    if (!isPullResponse(body)) throw new TransportError(res.status, 'BAD_RESPONSE', 'pull failed: not a pull page');
+    return body;
   }
 
   /**
@@ -230,6 +253,7 @@ export class HttpTransport implements Transport {
       qs.set('afterId', req.after.id);
     }
     if (req.limit !== undefined) qs.set('limit', String(req.limit));
+    if (req.sites !== undefined) qs.set('sites', req.sites.join(','));
     const res = await this.fetchImpl(`${this.baseUrl}/sync/snapshot?${qs.toString()}`, {
       ...signalOf(init),
       headers: this.headers(),

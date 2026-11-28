@@ -188,7 +188,17 @@ export interface PullResponse {
    * however fast others write.
    */
   head: Version;
+  /**
+   * The sites the user can access, from the same database snapshot as the page (sorted). The page
+   * holds changes of these sites only. A client drops the rows of every site it holds that is not
+   * listed (access revoked), and loads a site that is listed but that it does not hold (access
+   * granted) with a snapshot of that site.
+   */
+  sites: string[];
 }
+
+/** Most sites one snapshot request may name (`SnapshotRequest.sites`); more is a full reload. */
+export const MAX_SNAPSHOT_SITES = 100;
 
 /** A live row of a snapshot. */
 export interface SnapshotRow {
@@ -220,6 +230,8 @@ export interface SnapshotPage {
   head: Version;
   rows: SnapshotRow[];
   next: SnapshotKey | null;
+  /** The sites the user can access when this page was read, as in {@link PullResponse.sites}. */
+  sites: string[];
 }
 
 /** A snapshot page to read: the first one (no watermark), or the one after `after`. */
@@ -227,6 +239,11 @@ export interface SnapshotRequest {
   watermark?: Version;
   after?: SnapshotKey;
   limit?: number;
+  /**
+   * Only rows of these sites (at most {@link MAX_SNAPSHOT_SITES}): a client loads a site it was
+   * granted without reloading the others. Every page of one snapshot names the same sites.
+   */
+  sites?: readonly string[];
 }
 
 export type TicketStatus = 'open' | 'in_progress' | 'done' | 'cancelled';
@@ -242,5 +259,10 @@ export const PROTOCOL_HEADER = 'FieldSync-Protocol';
 /**
  * The version of the sync protocol this code speaks: the mutation and result formats, the pull,
  * snapshot and stream answers. It changes when one side could no longer understand the other.
+ *
+ * 2: partial replication. Pull and snapshot answers list the user's sites, which the client must
+ * act on (drop the rows of a site no longer listed, load a new one with `?sites=`), and
+ * `ticket.move`. A version 1 client would keep the rows of a site whose access was revoked, so it
+ * is told to update.
  */
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;

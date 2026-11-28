@@ -143,9 +143,11 @@ describe('the indicator', () => {
               hasMore: false,
               lastMutationId: 0,
               head: asVersion(cursor),
+              sites: [SITE],
             })
           : Promise.reject(new Error('offline')),
-      snapshot: () => Promise.resolve({ watermark: asVersion(0), head: asVersion(0), rows: [], next: null }),
+      snapshot: () =>
+        Promise.resolve({ watermark: asVersion(0), head: asVersion(0), sites: [SITE], rows: [], next: null }),
     };
     const c = client(server, new MemoryStorage());
     await c.sync();
@@ -197,11 +199,12 @@ class GapServer implements Transport {
       hasMore: false,
       lastMutationId: 0,
       head: asVersion(cursor),
+      sites: [SITE],
     });
   }
 
   snapshot() {
-    return Promise.resolve({ watermark: asVersion(0), head: asVersion(0), rows: [], next: null });
+    return Promise.resolve({ watermark: asVersion(0), head: asVersion(0), sites: [SITE], rows: [], next: null });
   }
 
   retire(clientId: ClientId) {

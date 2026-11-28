@@ -68,6 +68,12 @@ export interface SyncMeta {
   updateRequired: UpdateRequired | null;
   /** A client id being given up after a 409 (see `SyncClient`); cleared once it is retired. */
   retiring: ClientId | null;
+  /**
+   * The sites whose rows `base` holds completely (sorted), set with the cursor: a site the server
+   * lists and this does not is loaded with a snapshot of its own; a row of a site the server no longer
+   * lists is deleted. Null while the client has no state (or one stored before sites were kept).
+   */
+  sites: readonly string[] | null;
 }
 
 /** Everything a client keeps. */
@@ -147,6 +153,7 @@ function emptyMeta(): SyncMeta {
     nextMutationId: asMutationId(1),
     updateRequired: null,
     retiring: null,
+    sites: null,
   };
 }
 
@@ -198,9 +205,12 @@ export class MemoryStorage implements SyncStorage {
   private seq = 0;
 
   load(): Promise<StoredState> {
+    // As in IndexedDB: the cursor and the sites go together, or the client reloads a snapshot.
+    const meta =
+      this.meta.cursor === null || this.meta.sites === null ? { ...this.meta, cursor: null, sites: null } : this.meta;
     return Promise.resolve(
       structuredClone({
-        meta: this.meta,
+        meta,
         base: this.base,
         pending: this.pending,
         rejections: this.rejections,

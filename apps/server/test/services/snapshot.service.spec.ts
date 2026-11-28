@@ -55,6 +55,7 @@ describe('SnapshotService', () => {
         { entity: 'ticket', id: 'b', siteId: NORTH, data: { id: 'b', title: 'b' } },
       ],
       next: { siteId: NORTH, entity: 'ticket', id: 'b' },
+      sites: [NORTH],
     });
     expect(entityQuery()?.[1]).toEqual([[NORTH], 3]);
   });

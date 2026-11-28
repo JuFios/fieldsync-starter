@@ -160,6 +160,12 @@ export class MemoryServer implements SimServer {
     return Promise.resolve(json(404, { message: 'Not found' }));
   }
 
+  /** The sites an answer lists; the `foreign-rows` defect claims every site, as a leaking server would. */
+  private listed(user: SimUser): string[] {
+    const all = this.defects.has('foreign-rows') ? this.fixtures.sites.map((s) => s.id) : [...this.sites(user)];
+    return all.sort();
+  }
+
   private sites(user: SimUser): Set<string> {
     return new Set(user.role === 'admin' ? this.fixtures.sites.map((s) => s.id) : user.sites);
   }
@@ -272,8 +278,10 @@ export class MemoryServer implements SimServer {
       ? `${params.get('afterSite')}/${params.get('afterEntity')}/${params.get('afterId')}`
       : undefined;
     const sites = this.sites(user);
+    const named = params.get('sites')?.split(',');
+    const read = new Set([...sites].filter((s) => named === undefined || named.includes(s)));
     const rows = [...this.entities.values()]
-      .filter((e) => !e.deleted && e.data && sites.has(e.siteId) && !this.dropped(e.entity, e.id))
+      .filter((e) => !e.deleted && e.data && read.has(e.siteId) && !this.dropped(e.entity, e.id))
       .map((e) => ({ key: `${e.siteId}/${e.entity}/${e.id}`, e }))
       .filter((r) => after === undefined || r.key > after)
       .sort((a, b) => (a.key < b.key ? -1 : 1));
@@ -284,6 +292,7 @@ export class MemoryServer implements SimServer {
       head: this.head,
       rows: page.map(({ e }) => ({ entity: e.entity, id: e.id, siteId: e.siteId, data: this.shown(e.entity, e.data) })),
       next: rows.length > limit && last ? { siteId: last.siteId, entity: last.entity, id: last.id } : null,
+      sites: this.listed(user),
     });
   }
 
@@ -313,6 +322,7 @@ export class MemoryServer implements SimServer {
       hasMore: page.length === limit,
       lastMutationId: clientId ? (this.lastMutation.get(clientId) ?? 0) : 0,
       head,
+      sites: this.listed(user),
     });
   }
 }

@@ -19,7 +19,7 @@ const change = (version: number): Change => ({
   id: id(version),
   siteId: SITE,
   op: 'put',
-  data: { id: id(version), title: `t${version}` },
+  data: { id: id(version), siteId: SITE, title: `t${version}` },
 });
 
 /**
@@ -38,7 +38,13 @@ class BusyServer implements Transport {
   snapshot(): Promise<SnapshotPage> {
     this.snapshots += 1;
     this.head += 600;
-    return Promise.resolve({ watermark: asVersion(1_000), head: asVersion(this.head), rows: [], next: null });
+    return Promise.resolve({
+      watermark: asVersion(1_000),
+      head: asVersion(this.head),
+      sites: [SITE],
+      rows: [],
+      next: null,
+    });
   }
 
   pull(cursor: number, _clientId: string, limit = 500): Promise<PullResponse> {
@@ -52,6 +58,7 @@ class BusyServer implements Transport {
       hasMore: cursor + changes.length < this.head,
       lastMutationId: 0,
       head: asVersion(this.head),
+      sites: [SITE],
     });
   }
 }

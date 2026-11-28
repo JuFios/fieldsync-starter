@@ -158,6 +158,7 @@ describeWithDb('server startup', () => {
           ['afterId', 'query', false],
           ['afterSite', 'query', false],
           ['limit', 'query', false],
+          ['sites', 'query', false],
           ['watermark', 'query', false],
         ]);
         const { PushRequestDto, MutationDto } = res.body.components.schemas;

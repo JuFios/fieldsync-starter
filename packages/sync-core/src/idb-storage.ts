@@ -25,7 +25,7 @@ import {
 } from './types';
 
 /** The version of the client's local schema (IndexedDB version); each step below upgrades by one. */
-export const LOCAL_SCHEMA_VERSION = 1;
+export const LOCAL_SCHEMA_VERSION = 2;
 
 const META_KEY = 'state';
 
@@ -46,17 +46,12 @@ type UpgradeTx = IDBPTransaction<SyncDb, Stores[], 'versionchange'>;
 type WriteTx = IDBPTransaction<SyncDb, ['meta', 'base', 'pending', 'rejections'], 'readwrite'>;
 
 /**
- * What the original client kept in `localStorage`: its state (`fs_state`) and its id
- * (`fs_client_id`); it never kept its queue.
+ * Where the original client kept its state (`fs_state`, `fs_client_id` in `localStorage`; never its
+ * queue), and how it is removed once the database replacing it exists.
  */
-export interface LegacyState {
-  clientId: ClientId | null;
-  lastMutationId: LastMutationId;
-}
-
-/** Where the state of a client before IndexedDB is found, and how it is removed once imported. */
 export interface LegacySource {
-  read(): LegacyState | null;
+  /** Whether any of the original entries is there. */
+  exists(): boolean;
   remove(): void;
 }
 
@@ -65,30 +60,15 @@ const LEGACY_CLIENT_ID_KEY = 'fs_client_id';
 
 /**
  * The original client's `localStorage` entries, read defensively (they come from an older app and
- * may be damaged). Only the client id and its last handled mutation id are taken: ids then continue
- * where they stopped, so the server sees neither a gap (409) nor an old id again. The rows are not:
- * the key was shared by every user of the browser, so they cannot be told to belong to the user
- * signing in, and the client reloads them from a snapshot anyway (it starts without a cursor).
+ * may be damaged). Nothing of them is imported, they are only removed once the new database exists:
+ * the keys were shared by every user of the browser, so neither the rows nor the client id can be
+ * told to belong to the user signing in. An id of another user would be refused by the server
+ * (403 CLIENT_FORBIDDEN), and rows of another user's sites must not be shown. The original client
+ * kept no queue, so nothing is lost: the client starts under a new id and loads a snapshot.
  */
 export function localStorageLegacy(storage: Pick<Storage, 'getItem' | 'removeItem'>): LegacySource {
   return {
-    read() {
-      const rawId = storage.getItem(LEGACY_CLIENT_ID_KEY);
-      const rawState = storage.getItem(LEGACY_STATE_KEY);
-      if (rawId === null && rawState === null) return null;
-      let lastMutationId: LastMutationId = 0;
-      try {
-        const parsed: unknown = rawState === null ? null : JSON.parse(rawState);
-        const last =
-          parsed !== null && typeof parsed === 'object' ? (parsed as { lastMutationId?: unknown }).lastMutationId : 0;
-        // The id after it must be a mutation id too: it is the one the next mutation gets.
-        if (isMutationId(last) && isMutationId(last + 1)) lastMutationId = last;
-      } catch {
-        // A damaged state keeps nothing but the id; the server's answers raise the last id again.
-      }
-      const clientId = rawId?.toLowerCase();
-      return { clientId: isClientId(clientId) ? clientId : null, lastMutationId };
-    },
+    exists: () => storage.getItem(LEGACY_STATE_KEY) !== null || storage.getItem(LEGACY_CLIENT_ID_KEY) !== null,
     remove() {
       storage.removeItem(LEGACY_STATE_KEY);
       storage.removeItem(LEGACY_CLIENT_ID_KEY);
@@ -97,25 +77,35 @@ export function localStorageLegacy(storage: Pick<Storage, 'getItem' | 'removeIte
 }
 
 /** One step of the local schema: from version `i` to `i + 1` (index `i`), inside the upgrade transaction. */
-type UpgradeStep = (db: IDBPDatabase<SyncDb>, tx: UpgradeTx, legacy: LegacyState | null) => void;
+type UpgradeStep = (db: IDBPDatabase<SyncDb>, tx: UpgradeTx, legacy: boolean) => void;
 
 const STEPS = [
-  // 0 → 1: the stores; the original client's id and last mutation id, if there was one.
+  // 0 → 1: the stores; the original client's entries are marked for removal (nothing is taken).
   (db, tx, legacy) => {
     db.createObjectStore('meta');
     db.createObjectStore('base');
     db.createObjectStore('pending', { keyPath: 'seq', autoIncrement: true });
     db.createObjectStore('rejections', { keyPath: 'seq', autoIncrement: true });
     const meta: SyncMeta & { legacyImported?: boolean } = {
-      clientId: legacy?.clientId ?? null,
+      clientId: null,
       cursor: null,
-      lastMutationId: legacy?.lastMutationId ?? 0,
-      nextMutationId: asMutationId((legacy?.lastMutationId ?? 0) + 1),
+      lastMutationId: 0,
+      nextMutationId: asMutationId(1),
       updateRequired: null,
       retiring: null,
+      sites: null,
       ...(legacy ? { legacyImported: true } : {}),
     };
     void tx.objectStore('meta').put(meta, META_KEY);
+  },
+  // 1 → 2: the sites the rows cover (partial replication). A state stored before them may hold rows
+  // of sites the user never could access (incremental pulls were not filtered, F-07), and which
+  // sites it covers is unknown: the client reloads a snapshot. The queue is kept.
+  (_db, tx) => {
+    const store = tx.objectStore('meta');
+    void store.get(META_KEY).then((meta) => {
+      if (meta) void store.put({ ...meta, cursor: null, sites: null }, META_KEY);
+    });
   },
 ] as const satisfies readonly UpgradeStep[];
 
@@ -151,7 +141,7 @@ export type StorageClosedReason =
   | 'terminated';
 
 export interface IdbOpenOptions {
-  /** State of the original client to import on the first open; read before, removed after, the upgrade. */
+  /** Entries of the original client, removed once the first upgrade committed (checked before it). */
   legacy?: LegacySource;
   /** Another tab keeps an older version open, so the upgrade waits until that tab closes it. */
   onBlocked?: () => void;
@@ -193,6 +183,18 @@ function isMeta(value: unknown): value is SyncMeta {
   );
 }
 
+/** The cursor and the sites, which only go together: without either the client reloads a snapshot. */
+function stateOf(meta: SyncMeta): Pick<SyncMeta, 'cursor' | 'sites'> {
+  const cursor = cursorOf(meta.cursor);
+  const sites = sitesOf(meta.sites);
+  return cursor === null || sites === null ? { cursor: null, sites: null } : { cursor, sites };
+}
+
+/** Stored sites that are not a list of site ids (edited or damaged storage) are unknown: the client reloads. */
+function sitesOf(value: unknown): readonly string[] | null {
+  return Array.isArray(value) && value.every((s) => typeof s === 'string') ? value : null;
+}
+
 /** A stored cursor that is not a version (edited or damaged storage) cannot be pulled from: no state. */
 function cursorOf(value: unknown): Version | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? asVersion(value) : null;
@@ -217,13 +219,13 @@ export class IdbSyncStorage implements SyncStorage {
     const target = options.version ?? LOCAL_SCHEMA_VERSION;
     if (target > STEPS.length) throw new RangeError(`no upgrade step to local schema ${target}`);
     // Read before opening: the upgrade transaction must not await anything but its own requests.
-    const legacy = options.legacy?.read() ?? null;
+    const legacy = options.legacy?.exists() ?? false;
     let closedBy: StorageClosedReason | undefined;
     const db = await openDB<SyncDb>(name, target, {
       upgrade(database, oldVersion, newVersion, tx) {
         for (let v = oldVersion; v < (newVersion ?? target); v += 1) {
           const step: UpgradeStep | undefined = STEPS[v];
-          step?.(database, tx, v === 0 ? legacy : null);
+          step?.(database, tx, v === 0 && legacy);
         }
       },
       blocked: () => options.onBlocked?.(),
@@ -281,7 +283,7 @@ export class IdbSyncStorage implements SyncStorage {
     const { legacyImported: _imported, ...clean } = meta;
     return {
       // Without a cursor the client reloads a snapshot, which replaces the rows as well.
-      meta: { ...clean, cursor: cursorOf(clean.cursor) },
+      meta: { ...clean, ...stateOf(clean) },
       base: new Map(keys.map((key, i) => [key, rows[i] as Row])),
       pending,
       rejections,

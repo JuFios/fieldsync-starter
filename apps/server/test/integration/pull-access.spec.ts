@@ -57,4 +57,24 @@ describeWithDb('pull returns only accessible sites', () => {
     precondition(next.status === 200, `incremental pull answered ${next.status}`);
     expect(next.body.changes.filter((c) => c.siteId !== north)).toEqual([]);
   });
+
+  it('lists the sites the user can access on every page, so the client drops a revoked one', async () => {
+    const { north, south } = await twoSites();
+    const tech = await ctx.fixtures.technician(north, south);
+    const both = await pull(tech, 0);
+    expect(both.body.sites).toEqual([north, south].sort());
+    await ctx.db.query(`DELETE FROM user_sites WHERE user_id = $1 AND site_id = $2`, [tech.id, south]);
+    const after = await pull(tech, both.body.nextCursor);
+    expect(after.body.sites).toEqual([north]);
+    await createTicket(await ctx.fixtures.technician(south), south, 'After revocation');
+    expect((await pull(tech, both.body.nextCursor)).body.changes).toEqual([]);
+  });
+
+  it('lists no site and returns no change to a technician without sites (deny by default)', async () => {
+    const { north, techNorth } = await twoSites();
+    await createTicket(techNorth, north, 'Somebody else');
+    const nobody = await ctx.fixtures.technician();
+    const res = await pull(nobody, 0);
+    expect({ sites: res.body.sites, changes: res.body.changes }).toEqual({ sites: [], changes: [] });
+  });
 });
