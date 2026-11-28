@@ -30,10 +30,9 @@ export class AuthGuard implements CanActivate {
     if (isPublic) return true;
     const req = ctx.switchToHttp().getRequest<AuthedRequest>();
     const header = req.headers.authorization;
-    let token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : undefined;
-    if (!token && req.path === '/sync/stream' && typeof req.query.token === 'string') {
-      token = req.query.token;
-    }
+    // Only the Authorization header: a token in the URL (the original stream took `?token=`, F-41)
+    // ends up in browser history, access logs and Referer headers.
+    const token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : undefined;
     if (!token) throw new UnauthorizedException();
     const { rows } = await this.db.query<AuthUser>(`SELECT id, role FROM users WHERE token = $1`, [token]);
     if (rows.length === 0) throw new UnauthorizedException();

@@ -62,13 +62,8 @@ describe('AuthGuard', () => {
     ['another scheme', request({ authorization: 'Basic good-token' })],
     ['an empty bearer token', request({ authorization: 'Bearer ' })],
     ['a query token outside the stream', request({ path: '/me', token: 'good-token' })],
+    ['a query token on the event stream (F-41)', request({ path: '/sync/stream', token: 'good-token' })],
   ])('rejects a request with %s', async (_name, req) => {
     await expect(guard.canActivate(context(req))).rejects.toThrow(UnauthorizedException);
-  });
-
-  it('accepts the token as a query parameter on the event stream only', async () => {
-    const req = request({ path: '/sync/stream', token: 'good-token' });
-    await expect(guard.canActivate(context(req))).resolves.toBe(true);
-    expect(req.user).toEqual(USER);
   });
 });
