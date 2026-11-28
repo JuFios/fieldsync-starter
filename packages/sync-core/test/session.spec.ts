@@ -1,4 +1,4 @@
-import { BrowserSession, sessionAfter, type Session } from '../src';
+import { BrowserSession, isSessionId, sessionAfter, type Session, type SessionId } from '../src';
 
 /** `localStorage` as one tab reads it. */
 function memoryStorage() {
@@ -11,30 +11,52 @@ function memoryStorage() {
   };
 }
 
+const id = (n: number): SessionId => {
+  const value = `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  if (!isSessionId(value)) throw new Error('not a sign-in id');
+  return value;
+};
+
 describe('BrowserSession', () => {
   it('stores a token with an id of its own sign-in, and forgets both on sign-out', () => {
     const storage = memoryStorage();
     let n = 0;
-    const sessions = new BrowserSession(storage, () => `id-${(n += 1)}`);
+    const sessions = new BrowserSession(storage, () => id((n += 1)));
     expect(sessions.current()).toBeNull();
-    expect(sessions.signIn('tech-a-token')).toEqual({ token: 'tech-a-token', id: 'id-1' });
-    expect(sessions.current()).toEqual({ token: 'tech-a-token', id: 'id-1' });
+    expect(sessions.signIn('tech-a-token')).toEqual({ token: 'tech-a-token', id: id(1) });
+    expect(sessions.current()).toEqual({ token: 'tech-a-token', id: id(1) });
     // Signing in again with the same token is another session.
-    expect(sessions.signIn('tech-a-token')).toEqual({ token: 'tech-a-token', id: 'id-2' });
+    expect(sessions.signIn('tech-a-token')).toEqual({ token: 'tech-a-token', id: id(2) });
     sessions.signOut();
     expect(sessions.current()).toBeNull();
     expect(storage.data.size).toBe(0);
   });
 
-  it('reads a token stored before sessions had ids as a session without one', () => {
+  it('gives every sign-in a random UUID by default', () => {
+    const sessions = new BrowserSession(memoryStorage());
+    const first = sessions.signIn('tech-a-token');
+    const second = sessions.signIn('tech-a-token');
+    expect(isSessionId(first.id)).toBe(true);
+    expect(second.id).not.toBe(first.id);
+  });
+
+  it('stores nothing when the id source gives something other than a UUID', () => {
+    const storage = memoryStorage();
+    expect(() => new BrowserSession(storage, () => 'not-a-uuid').signIn('tech-a-token')).toThrow(RangeError);
+    expect(storage.data.size).toBe(0);
+  });
+
+  it('reads a token stored before sessions had ids, or with a damaged id, as a session without one', () => {
     const storage = memoryStorage();
     storage.setItem('fs_token', 'tech-a-token');
+    expect(new BrowserSession(storage).current()).toEqual({ token: 'tech-a-token', id: null });
+    storage.setItem('fs_session', 'edited by hand');
     expect(new BrowserSession(storage).current()).toEqual({ token: 'tech-a-token', id: null });
   });
 });
 
 describe('sessionAfter', () => {
-  const left: Session = { token: 'tech-a-token', id: 'id-1' };
+  const left: Session = { token: 'tech-a-token', id: id(1) };
 
   it('is signed out when nothing is stored', () => {
     expect(sessionAfter(left, null)).toBeNull();
@@ -47,8 +69,8 @@ describe('sessionAfter', () => {
   });
 
   it('takes up a session signed in since, also of the same token', () => {
-    expect(sessionAfter(left, { token: 'tech-a-token', id: 'id-2' })).toEqual({ token: 'tech-a-token', id: 'id-2' });
-    expect(sessionAfter(left, { token: 'tech-b-token', id: 'id-2' })).toEqual({ token: 'tech-b-token', id: 'id-2' });
+    expect(sessionAfter(left, { token: 'tech-a-token', id: id(2) })).toEqual({ token: 'tech-a-token', id: id(2) });
+    expect(sessionAfter(left, { token: 'tech-b-token', id: id(2) })).toEqual({ token: 'tech-b-token', id: id(2) });
     expect(sessionAfter(null, left)).toEqual(left);
   });
 });

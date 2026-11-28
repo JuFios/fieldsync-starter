@@ -2,10 +2,23 @@
 const TOKEN_KEY = 'fs_token';
 const SESSION_KEY = 'fs_session';
 
-/** One sign-in: its token, and an id new on every sign-in (null for one stored before ids existed). */
+/** The id of one sign-in: a UUID in lower case. Branded so that no other string can take its place. */
+export type SessionId = string & { readonly __brand: 'SessionId' };
+
+const LOWER_CASE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Whether a value is a sign-in id, see {@link SessionId}. */
+export function isSessionId(value: unknown): value is SessionId {
+  return typeof value === 'string' && LOWER_CASE_UUID.test(value);
+}
+
+/**
+ * One sign-in: its token, and an id new on every sign-in (null for one stored before ids existed, or
+ * whose stored id is not one).
+ */
 export interface Session {
   token: string;
-  id: string | null;
+  id: SessionId | null;
 }
 
 /**
@@ -17,19 +30,23 @@ export interface Session {
 export class BrowserSession {
   constructor(
     private readonly storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>,
-    private readonly newId: () => string = () => globalThis.crypto.randomUUID(),
+    private readonly newId: () => string = () => globalThis.crypto.randomUUID().toLowerCase(),
   ) {}
 
   current(): Session | null {
     const token = this.storage.getItem(TOKEN_KEY);
-    return token === null ? null : { token, id: this.storage.getItem(SESSION_KEY) };
+    if (token === null) return null;
+    const id = this.storage.getItem(SESSION_KEY);
+    return { token, id: isSessionId(id) ? id : null };
   }
 
+  /** Throws a RangeError, storing nothing, when the id source gives something other than a UUID. */
   signIn(token: string): Session {
-    const session = { token, id: this.newId() };
-    this.storage.setItem(SESSION_KEY, session.id);
+    const id = this.newId();
+    if (!isSessionId(id)) throw new RangeError(`not a sign-in id (a UUID in lower case): ${id}`);
+    this.storage.setItem(SESSION_KEY, id);
     this.storage.setItem(TOKEN_KEY, token);
-    return session;
+    return { token, id };
   }
 
   /** The token goes first: without it, nobody is signed in, whatever is left of the rest. */
