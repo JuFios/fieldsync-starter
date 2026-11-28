@@ -25,9 +25,18 @@ describeWithDb('parallel duplicates of one mutation', () => {
   const push = (user: TestUser, clientId: string, mutations: Mutation[]) =>
     ctx.api.post<PushResponse>('/sync/push', { clientId, mutations }, user.token);
 
+  /** Whether an answer is a transient refusal: a 503 TRANSIENT, which applied nothing. */
+  function isTransient(answer: ApiResponse): answer is ApiResponse<Problem> {
+    const body: unknown = answer.body;
+    return (
+      answer.status === 503 && typeof body === 'object' && body !== null && 'code' in body && body.code === 'TRANSIENT'
+    );
+  }
+
   /**
    * Pushes as a client does: after a 503 TRANSIENT it sends the same request again once the
-   * Retry-After delay has passed. Every other answer is final.
+   * Retry-After delay has passed. Every other answer is final; a transient refusal without a delay
+   * to wait for fails the test.
    */
   async function pushUntilAnswered(
     user: TestUser,
@@ -37,11 +46,14 @@ describeWithDb('parallel duplicates of one mutation', () => {
   ): Promise<ApiResponse<PushResponse>> {
     for (let attempt = 1; ; attempt += 1) {
       const answer = await push(user, clientId, mutations);
-      const problem = answer as ApiResponse<unknown> as ApiResponse<Problem>;
-      if (answer.status !== 503 || problem.body.code !== 'TRANSIENT') return answer;
-      onTransient?.(problem);
+      if (!isTransient(answer)) return answer;
+      onTransient?.(answer);
       if (attempt === MAX_ATTEMPTS) return answer;
-      await sleep(Number(answer.headers['retry-after']) * 1_000);
+      const retryAfter = Number(answer.headers['retry-after']);
+      if (!Number.isSafeInteger(retryAfter) || retryAfter < 1) {
+        throw new Error(`A transient refusal must say when to retry; Retry-After: ${answer.headers['retry-after']}`);
+      }
+      await sleep(retryAfter * 1_000);
     }
   }
 
@@ -79,16 +91,20 @@ describeWithDb('parallel duplicates of one mutation', () => {
       const part = await partWithQuantity(tech, site, 1);
       const clientId = randomUUID();
       const adjust: Mutation = { id: asMutationId(1), name: 'part.adjust', args: { id: part, siteId: site, delta: 1 } };
+      // How many copies were refused for a while: shown with a failed round, to tell a busy machine
+      // from a server that gives up on copies.
+      let refused = 0;
       const answers = await Promise.all(
-        Array.from({ length: COPIES }, () => pushUntilAnswered(tech, clientId, [adjust])),
+        Array.from({ length: COPIES }, () => pushUntilAnswered(tech, clientId, [adjust], () => (refused += 1))),
       );
       const outcome = {
         round,
+        refused,
         statuses: [...new Set(answers.map((a) => a.status))],
         applied: answers.filter((a) => a.body.results?.[0]?.status === 'applied').length,
         quantity: await quantityOf(part),
       };
-      expect(outcome).toEqual({ round, statuses: [201], applied: 1, quantity: 2 });
+      expect(outcome).toEqual({ round, refused, statuses: [201], applied: 1, quantity: 2 });
     }
   }, 300_000);
 
