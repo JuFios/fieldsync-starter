@@ -63,4 +63,26 @@ describeWithDb('a client id of another user', () => {
       expect(res.body.results?.[0]?.status).toBe('applied');
     },
   );
+
+  it("does not tell another user the last mutation id of the owner's client in a pull", async () => {
+    const { site, owner, other } = await twoTechnicians();
+    const clientId = randomUUID();
+    const first = await ctx.api.post(
+      '/sync/push',
+      {
+        clientId,
+        mutations: [
+          { id: 1, name: 'ticket.create', args: { id: randomUUID(), siteId: site, title: 'T', description: '' } },
+        ],
+      },
+      owner.token,
+    );
+    precondition(first.status === 201, `setup answered ${first.status}`);
+    const res = await ctx.api.get<{ code?: string; lastMutationId?: number }>(
+      `/sync/pull?cursor=0&limit=1&clientId=${clientId}`,
+      other.token,
+    );
+    expect(res.status).toBe(403);
+    expect(res.body.lastMutationId).toBeUndefined();
+  });
 });
