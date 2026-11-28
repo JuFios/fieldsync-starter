@@ -1,6 +1,7 @@
 import { deleteDB, openDB, type DBSchema, type IDBPDatabase, type IDBPTransaction, type StoreNames } from 'idb';
 import {
   changedMeta,
+  stateChangeError,
   MUTATION_FORMAT_VERSION,
   restartedQueue,
   type NewMutation,
@@ -298,6 +299,8 @@ export class IdbSyncStorage implements SyncStorage {
   }
 
   async commit(change: StateChange): Promise<void> {
+    const refused = stateChangeError(change);
+    if (refused) throw refused;
     const tx = this.db.transaction(['meta', 'base', 'pending', 'rejections'], 'readwrite', {
       durability: change.durability ?? 'strict',
     });

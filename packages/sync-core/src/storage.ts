@@ -93,6 +93,10 @@ export interface NewMutation {
  */
 export interface StateChange {
   meta?: Partial<Omit<SyncMeta, 'clientId' | 'nextMutationId'>> & { nextMutationIdAtLeast?: MutationId };
+  /**
+   * What the rows end as: a row is in `put` or in `delete`, never in both (a storage refuses such a
+   * change, see {@link stateChangeError}), so the order they are applied in does not matter.
+   */
   base?: {
     /** Remove every row first (a snapshot replaces the state). */
     replace?: boolean;
@@ -144,6 +148,19 @@ function emptyMeta(): SyncMeta {
     updateRequired: null,
     retiring: null,
   };
+}
+
+/**
+ * Why a storage refuses a change, before writing anything, or null: a change that both puts and
+ * deletes one row is refused, since which of the two wins would depend on the order a storage applies
+ * them in (shared by the storages).
+ */
+export function stateChangeError(change: StateChange): TypeError | null {
+  const deleted = new Set(change.base?.delete);
+  for (const [key] of change.base?.put ?? []) {
+    if (deleted.has(key)) return new TypeError(`A state change both puts and deletes the row ${key}`);
+  }
+  return null;
 }
 
 /** What a state change does to the meta record (shared by the storages). */
@@ -214,6 +231,8 @@ export class MemoryStorage implements SyncStorage {
   }
 
   commit(change: StateChange): Promise<void> {
+    const refused = stateChangeError(change);
+    if (refused) return Promise.reject(refused);
     const c = structuredClone({ ...change, durability: undefined });
     this.meta = changedMeta(this.meta, c.meta);
     if (c.base?.replace) this.base.clear();
