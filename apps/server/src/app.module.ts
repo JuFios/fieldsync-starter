@@ -1,7 +1,10 @@
 import { Module, ValidationPipe, type DynamicModule } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD, APP_PIPE } from '@nestjs/core';
 import { ScheduleModule } from '@nestjs/schedule';
+import { ThrottlerModule } from '@nestjs/throttler';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { ConfigService } from '@nestjs/config';
+import { Reflector } from '@nestjs/core';
 import { AccessService } from './access';
 import { AuthGuard } from './auth';
 import { Clock, SystemClock } from './clock';
@@ -13,6 +16,7 @@ import { HealthController } from './health.controller';
 import { HttpShutdownService } from './http-shutdown.service';
 import { ProblemFilter } from './problem';
 import { ProtocolGuard } from './protocol.guard';
+import { RateLimitGuard, rateLimitOptions } from './rate-limit';
 import { PullService } from './pull.service';
 import { PushService } from './push.service';
 import { SnapshotService } from './snapshot.service';
@@ -34,8 +38,12 @@ import { SyncController } from './sync.controller';
     // Global guards run in this order: the protocol version first, so an outdated client is told to
     // update whatever else is wrong; then the token, required unless a route is @Public() (NestJS
     // authentication docs).
+    // The request limits run on both sides of the token check: per address before it, per user after
+    // it (see RateLimitGuard).
     { provide: APP_GUARD, useClass: ProtocolGuard },
+    { provide: APP_GUARD, useClass: RateLimitGuard },
     { provide: APP_GUARD, useClass: AuthGuard },
+    { provide: APP_GUARD, useClass: RateLimitGuard },
     // Global validation, registered in the module so in-process test applications get it too. It
     // checks DTO-typed parameters; `whitelist` strips properties a DTO does not declare.
     // `stopAtFirstError`: one message per invalid property.
@@ -57,6 +65,7 @@ export class AppModule {
         await configModule(env),
         TypeOrmModule.forRootAsync(typeOrmOptions('fieldsync-server')),
         ScheduleModule.forRoot(),
+        ThrottlerModule.forRootAsync({ inject: [ConfigService, Reflector], useFactory: rateLimitOptions }),
       ],
     };
   }

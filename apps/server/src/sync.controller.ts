@@ -23,6 +23,7 @@ import { AccessService } from './access';
 import type { AuthedRequest } from './auth';
 import { Db } from './db';
 import { PullService } from './pull.service';
+import { RateLimit } from './rate-limit';
 import { SUPPORTED_PROTOCOL } from './protocol.guard';
 import { PushService } from './push.service';
 import { SnapshotService } from './snapshot.service';
@@ -59,6 +60,10 @@ import {
 })
 @ApiUnauthorizedResponse({ description: 'Missing or unknown bearer token.', type: ProblemDto })
 @ApiInternalServerErrorResponse({ description: 'An unexpected failure (code INTERNAL).', type: ProblemDto })
+@ApiTooManyRequestsResponse({
+  description: 'Over a request limit of the user or of the address (TOO_MANY_REQUESTS): retry after Retry-After.',
+  type: ProblemDto,
+})
 @Controller()
 export class SyncController {
   constructor(
@@ -71,6 +76,7 @@ export class SyncController {
   ) {}
 
   @Get('me')
+  @RateLimit('read')
   @ApiOperation({ summary: 'The authenticated user and the sites they can access' })
   @ApiOkResponse({ description: '`{ id, role, sites: [{ id, name }] }`, sites ordered by name.' })
   async me(@Req() req: AuthedRequest) {
@@ -80,6 +86,7 @@ export class SyncController {
   }
 
   @Post('sync/push')
+  @RateLimit('write')
   @ApiOperation({
     summary: 'Apply a batch of mutations from one client',
     description:
@@ -110,6 +117,7 @@ export class SyncController {
   }
 
   @Delete('sync/clients/:clientId')
+  @RateLimit('write')
   @ApiOperation({
     summary: 'Retire a client id of the user',
     description:
@@ -133,6 +141,7 @@ export class SyncController {
   }
 
   @Get('sync/pull')
+  @RateLimit('read')
   @ApiOperation({
     summary: 'Changes after a cursor, for the sites the user can access',
     description: 'One snapshot: the page, the cursor and lastMutationId are consistent with each other.',
@@ -157,6 +166,7 @@ export class SyncController {
   }
 
   @Get('sync/snapshot')
+  @RateLimit('read')
   @ApiOperation({
     summary: 'The live state of the sites the user can access, page by page',
     description:
@@ -192,6 +202,7 @@ export class SyncController {
   }
 
   @Sse('sync/stream')
+  @RateLimit('stream')
   @ApiOperation({
     summary: 'Server-sent events: a `poke` event whenever an accessible site changes',
     description:

@@ -33,6 +33,9 @@ export function configureApp(app: NestExpressApplication): NestExpressApplicatio
   // Replaces Express's 100 KB default (NestJS FAQ "Raw body", body parser size limit); registered
   // before init, so Nest does not add its default JSON parser.
   app.useBodyParser('json', { limit: config.get('JSON_BODY_LIMIT_BYTES', { infer: true }) });
+  // The client's address behind trusted proxies, for the per-address request limit (NestJS "Rate
+  // limiting", Proxies; Express "Behind proxies").
+  app.set('trust proxy', config.get('TRUST_PROXY', { infer: true }));
   // Only the configured origins (NestJS "CORS"; without `origin` every origin gets `*`). The API
   // authenticates with a bearer header, never cookies, so no credentials are allowed. `Retry-After`
   // is not a CORS-safelisted response header: without exposing it the web app cannot read it.

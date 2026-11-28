@@ -9,11 +9,23 @@ export interface RunningApp {
   close(): Promise<void>;
 }
 
+/** Request limits so high that no test reaches them unless it sets its own. */
+export const RATE_LIMITS_OFF: Record<string, string> = {
+  THROTTLE_IP_PER_MINUTE: '1000000',
+  THROTTLE_WRITE_PER_SECOND: '100000',
+  THROTTLE_WRITE_PER_MINUTE: '1000000',
+  THROTTLE_READ_PER_SECOND: '100000',
+  THROTTLE_READ_PER_MINUTE: '1000000',
+  THROTTLE_STREAM_PER_MINUTE: '100000',
+};
+
 /** Settings every test app gets unless a test overrides them. */
 const TEST_ENV: Record<string, string> = {
   SEED_DEMO: 'false',
   GC_INTERVAL_MS: '3600000',
   CHANGELOG_RETENTION_SECONDS: '604800',
+  // Stress tests send bursts far above what one user's client does; the limits have tests of their own.
+  ...RATE_LIMITS_OFF,
 };
 
 /**

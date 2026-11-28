@@ -8,6 +8,7 @@ import {
   IsOptional,
   IsString,
   Matches,
+  ValidateBy,
   validateSync,
   type ValidationArguments,
 } from 'class-validator';
@@ -55,6 +56,24 @@ const ToOriginList = () =>
       : v;
   });
 const ORIGIN = /^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?$|^https?:\/\/\[[0-9a-f:.]+\](?::\d{1,5})?$/;
+
+/**
+ * Express's `trust proxy` setting (which proxies in front of the server may set X-Forwarded-For, so
+ * that the client's address is known): "false", a number of hops, or a comma-separated list of
+ * addresses, subnets and the names loopback, linklocal, uniquelocal (Express "Behind proxies").
+ */
+const ToTrustProxy = () =>
+  Transform(({ value }: TransformFnParams) => {
+    const v = trimmed(value);
+    if (v === 'false' || v === false) return false;
+    return typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : v;
+  });
+const PROXY_ENTRY = /^(?:loopback|linklocal|uniquelocal|[0-9a-f.:]+(?:\/\d{1,3})?)$/i;
+function isTrustProxy(value: unknown): boolean {
+  if (value === false) return true;
+  if (typeof value === 'number') return Number.isInteger(value) && value >= 1 && value <= 10;
+  return typeof value === 'string' && value.split(',').every((entry) => PROXY_ENTRY.test(entry.trim()));
+}
 
 /** An integer setting; the message names the variable and its value (settings are never secrets here). */
 function IntegerIn(min: number, max: number): PropertyDecorator {
@@ -176,6 +195,48 @@ export class EnvironmentVariables {
   @Expose()
   @IntegerIn(1, 100)
   STREAMS_PER_USER = 5;
+
+  /**
+   * Request limits (see README, Configuration): per client address for every request before its
+   * token is checked, and per user for writes (push, retire), reads (pull, snapshot, /me) and stream
+   * connections. A request over a limit is answered 429 with Retry-After.
+   */
+  @Expose()
+  @IntegerIn(1, 1_000_000)
+  THROTTLE_IP_PER_MINUTE = 1_200;
+
+  @Expose()
+  @IntegerIn(1, 100_000)
+  THROTTLE_WRITE_PER_SECOND = 20;
+
+  @Expose()
+  @IntegerIn(1, 1_000_000)
+  THROTTLE_WRITE_PER_MINUTE = 600;
+
+  @Expose()
+  @IntegerIn(1, 100_000)
+  THROTTLE_READ_PER_SECOND = 50;
+
+  @Expose()
+  @IntegerIn(1, 1_000_000)
+  THROTTLE_READ_PER_MINUTE = 3_000;
+
+  @Expose()
+  @IntegerIn(1, 100_000)
+  THROTTLE_STREAM_PER_MINUTE = 10;
+
+  /**
+   * Which proxies in front of the server are trusted to name the client's address (X-Forwarded-For),
+   * as Express's `trust proxy`: "false" (none, the default), a number of hops, or a comma-separated
+   * list of addresses, subnets and loopback/linklocal/uniquelocal. Only the per-address limit uses it.
+   */
+  @Expose()
+  @ToTrustProxy()
+  @ValidateBy(
+    { name: 'isTrustProxy', validator: { validate: isTrustProxy } },
+    { message: withValue('must be "false", a number of hops from 1 to 10, or a list of addresses and subnets') },
+  )
+  TRUST_PROXY: false | number | string = false;
 
   /**
    * Browser origins allowed to call the API (CORS), comma-separated, for example the web app's

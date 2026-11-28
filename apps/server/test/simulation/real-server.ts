@@ -17,6 +17,7 @@ import { Agent, type Server } from 'node:http';
 import { Pool } from 'pg';
 import request from 'supertest';
 import { configureApp } from '../../src/app.factory';
+import { RATE_LIMITS_OFF } from '../support/app';
 import { ProblemFilter } from '../../src/problem';
 import { AppModule } from '../../src/app.module';
 import { Clock } from '../../src/clock';
@@ -100,6 +101,8 @@ export class RealServer implements SimServer {
       CHANGELOG_RETENTION_SECONDS: String(SIM_RETENTION_MS / 1000),
       MUTATION_RESULT_RETENTION_SECONDS: String(SIM_RETENTION_MS / 1000),
       DB_POOL_MAX: '4',
+      // Requests of the simulation come in real milliseconds, however much virtual time passes.
+      ...RATE_LIMITS_OFF,
     };
     const clock = new SimulatedClock();
     const moduleRef = await Test.createTestingModule({ imports: [await AppModule.forRoot(env)] })

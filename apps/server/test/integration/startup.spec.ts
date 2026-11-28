@@ -146,11 +146,12 @@ describeWithDb('server startup', () => {
           '409',
           '410',
           '413',
+          '429',
           '500',
           '503',
         ]);
-        expect(responses('/sync/pull', 'get')).toEqual(['200', '400', '401', '403', '410', '500', '503']);
-        expect(responses('/sync/snapshot', 'get')).toEqual(['200', '400', '401', '410', '500', '503']);
+        expect(responses('/sync/pull', 'get')).toEqual(['200', '400', '401', '403', '410', '429', '500', '503']);
+        expect(responses('/sync/snapshot', 'get')).toEqual(['200', '400', '401', '410', '429', '500', '503']);
         const snapshot = res.body.paths['/sync/snapshot'].get.parameters ?? [];
         expect(snapshot.map((p) => [p.name, p.in, p.required ?? false]).sort()).toEqual([
           ['FieldSync-Protocol', 'header', true],
