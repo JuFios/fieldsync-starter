@@ -812,7 +812,7 @@ them after a confirmation.
 
 *Deliberately not hardened.* The check that nobody signed in and the start of the deletion are not
 one step across tabs: a sign-in in another tab within the few milliseconds between them would lose
-that session's database. Closing that gap takes a lock shared by signing in and deleting, and the
+that session's database, and that tab would show the sign-in form while its token stays stored. Closing that gap takes a lock shared by signing in and deleting, and the
 gap needs a tab that learns of a sign-out late and a sign-in that lands at that moment; the check
 already covers a tab that wakes up any time after the sign-in.
 
