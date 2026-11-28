@@ -487,6 +487,19 @@ export class SyncClient {
     return this.pending.length;
   }
 
+  /**
+   * How many queued mutations the server has not applied yet, read from the storage: what deleting
+   * the storage (signing out) would lose. It counts what other tabs queued before this one was told,
+   * which {@link pendingCount} does not, and leaves out what the server applied and the client only
+   * waits to pull. Rejects with a {@link StorageFailure} when the queue cannot be read.
+   */
+  async unsyncedCount(): Promise<number> {
+    await this.ready;
+    if (this.broken) throw this.broken;
+    const { pending } = await this.readQueue();
+    return pending.filter(isUnsent).length;
+  }
+
   /** See {@link SyncIndicator}. */
   get indicator(): SyncIndicator {
     switch (this.currentStatus) {

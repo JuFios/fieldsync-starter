@@ -40,6 +40,8 @@ export function Providers({ children }: { children: ReactNode }) {
   // Undefined until localStorage was read (it exists only in the browser).
   const [token, setToken] = useState<string | null | undefined>(undefined);
   const [problem, setProblem] = useState<Problem | null>(null);
+  // While signing out reads what is not synced yet.
+  const [signingOut, setSigningOut] = useState(false);
 
   useEffect(() => {
     setToken(localStorage.getItem(TOKEN_KEY));
@@ -123,16 +125,27 @@ export function Providers({ children }: { children: ReactNode }) {
   }, [token]);
 
   const signOut = useCallback(() => {
-    const unsynced = client?.pendingCount ?? 0;
-    if (unsynced > 0 && !window.confirm(`${unsynced} changes are not synced yet and will be lost. Sign out?`)) {
-      return;
-    }
-    // The token goes first: a page closed before the deletion finishes deletes the data on its next
-    // start, since nobody is signed in then. The effect's cleanup closes this tab's database; other
-    // tabs close theirs when the deletion asks them to.
-    localStorage.removeItem(TOKEN_KEY);
-    setToken(null);
-  }, [client]);
+    if (!client || signingOut) return;
+    setSigningOut(true);
+    void (async () => {
+      // Counted as stored, not as this tab last heard: another tab may have queued a change it has
+      // not been told of yet. A queue that cannot be read may hold anything.
+      const unsynced = await client.unsyncedCount().catch(() => null);
+      const question =
+        unsynced === null
+          ? 'FieldSync cannot tell whether changes are not synced yet; any would be lost. Sign out?'
+          : `${unsynced} changes are not synced yet and will be lost. Sign out?`;
+      const confirmed = unsynced === 0 || window.confirm(question);
+      setSigningOut(false);
+      // Another sign-in may have replaced this session while the queue was read.
+      if (!confirmed || localStorage.getItem(TOKEN_KEY) !== token) return;
+      // The token goes first: a page closed before the deletion finishes deletes the data on its next
+      // start, since nobody is signed in then. The effect's cleanup closes this tab's database; other
+      // tabs close theirs when the deletion asks them to.
+      localStorage.removeItem(TOKEN_KEY);
+      setToken(null);
+    })();
+  }, [client, signingOut, token]);
 
   if (problem === 'storage') {
     return <p role="alert">This browser does not let FieldSync keep data on this device, so it cannot work offline.</p>;
@@ -167,7 +180,7 @@ export function Providers({ children }: { children: ReactNode }) {
   return (
     <ClientContext.Provider value={client}>
       <div style={{ textAlign: 'right' }}>
-        <button type="button" onClick={signOut} disabled={client === null}>
+        <button type="button" onClick={signOut} disabled={client === null || signingOut}>
           Sign out
         </button>
       </div>

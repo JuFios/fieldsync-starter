@@ -84,3 +84,44 @@ test('signing out leaves no FieldSync data in the browser, and asks first when c
     await context.close();
   }
 });
+
+test('signing out counts the changes another tab stored before this tab was told of them', async ({
+  browser,
+  world,
+}) => {
+  const site = await world.site('Sign out, two tabs');
+  const tech = await world.technician(site);
+  const context = await browser.newContext();
+  try {
+    const here = await context.newPage();
+    await signIn(here, tech.token);
+    await expect(here.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+
+    // The other tab's messages to this one are lost, as when the change is signed out before they
+    // arrive: only what is stored tells this tab about it.
+    const other = await context.newPage();
+    await other.addInitScript(() => {
+      BroadcastChannel.prototype.postMessage = () => undefined;
+    });
+    await other.goto('/');
+    await context.setOffline(true);
+    await other.getByPlaceholder('New ticket title').fill('Made in the other tab');
+    await other.locator('form input').nth(1).fill(site);
+    await other.getByRole('button', { name: 'Create' }).click();
+    await expect(other.getByText('1 pending')).toBeVisible();
+    await expect(here.getByText('0 pending')).toBeVisible();
+
+    const asked: string[] = [];
+    here.on('dialog', (dialog) => {
+      asked.push(dialog.message());
+      void dialog.dismiss();
+    });
+    await here.getByRole('button', { name: 'Sign out' }).click();
+    await expect.poll(() => asked).toEqual(['1 changes are not synced yet and will be lost. Sign out?']);
+    // Declined: still signed in, and the change is still stored.
+    await expect(here.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+    await expect(other.getByRole('link', { name: 'Made in the other tab' })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
