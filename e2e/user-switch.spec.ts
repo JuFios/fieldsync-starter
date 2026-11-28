@@ -125,3 +125,58 @@ test('signing out counts the changes another tab stored before this tab was told
     await context.close();
   }
 });
+
+for (const who of ['another user', 'the same user'] as const) {
+  test(`a tab that learns of a sign-out late keeps the session ${who} started since`, async ({ browser, world }) => {
+    const site = await world.site(`Late sign-out, ${who}`);
+    const first = await world.technician(site);
+    const second = who === 'the same user' ? first : await world.technician(site);
+    const context = await browser.newContext();
+    try {
+      const here = await context.newPage();
+      await signIn(here, first.token);
+      await expect(here.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+      const late = await context.newPage();
+      await late.goto('/');
+      await expect(late.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+
+      // Offline, so the change below stays only in the queue (set now: the browser applies it to the
+      // other tab too, which waits for it while busy).
+      await context.setOffline(true);
+      // The other tab cannot run for a while (a suspended background tab, or one busy with a long
+      // task): it learns of the sign-out only after the user signed in again here.
+      const busy = late.evaluate(() => {
+        const until = Date.now() + 6_000;
+        while (Date.now() < until);
+      });
+      await here.getByRole('button', { name: 'Sign out' }).click();
+      // Signed in again on the form the sign-out shows (offline, the page cannot be reloaded).
+      await here.getByPlaceholder('token').fill(second.token);
+      await here.getByRole('button', { name: 'Sign in' }).click();
+      if (who === 'another user') {
+        // Another user's database opens at once; the same user's waits for the deletion.
+        await here.getByPlaceholder('New ticket title').fill('Made after signing in again');
+        await here.locator('form input').nth(1).fill(site);
+        await here.getByRole('button', { name: 'Create' }).click();
+        await expect(here.getByText('1 pending')).toBeVisible();
+      }
+      await busy;
+
+      // The late tab takes up the session signed in now instead of deleting it.
+      await expect(late.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+      await expect(late.getByRole('button', { name: 'Sign in' })).toHaveCount(0);
+      await expect(here.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+      await expect(here.getByRole('button', { name: 'Sign in' })).toHaveCount(0);
+      if (who === 'another user') {
+        await expect(late.getByRole('link', { name: 'Made after signing in again' })).toBeVisible();
+        await expect(here.getByText('1 pending')).toBeVisible();
+      }
+      const databases = await here.evaluate(async () =>
+        (await indexedDB.databases()).map((d) => d.name).filter((n) => n?.startsWith('fieldsync')),
+      );
+      expect(databases).toHaveLength(1);
+    } finally {
+      await context.close();
+    }
+  });
+}

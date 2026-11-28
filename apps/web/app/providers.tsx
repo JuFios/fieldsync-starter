@@ -42,6 +42,9 @@ export function Providers({ children }: { children: ReactNode }) {
   const [problem, setProblem] = useState<Problem | null>(null);
   // While signing out reads what is not synced yet.
   const [signingOut, setSigningOut] = useState(false);
+  // Raised to open the database of the same token again: deleted by a sign-out the user has signed in
+  // again after (see `onClosed`).
+  const [reopen, setReopen] = useState(0);
 
   useEffect(() => {
     setToken(localStorage.getItem(TOKEN_KEY));
@@ -51,9 +54,21 @@ export function Providers({ children }: { children: ReactNode }) {
     if (token === undefined) return;
     if (token === null) {
       // Nobody is signed in: no user's data may stay in the browser. This also finishes a sign-out
-      // that a closed page interrupted after removing the token.
-      void deleteSyncDatabases().catch(() => setProblem('storage'));
-      return;
+      // that a closed page interrupted after removing the token. A tab that learned of a sign-out
+      // late may run this after the user signed in again in another tab: what is stored decides,
+      // right before deleting, and that session is taken up instead.
+      let stopped = false;
+      const stored = () => localStorage.getItem(TOKEN_KEY);
+      void deleteSyncDatabases({ signedOut: () => stored() === null })
+        .then((deleted) => {
+          if (!deleted && !stopped) setToken(stored());
+        })
+        .catch(() => {
+          if (!stopped) setProblem('storage');
+        });
+      return () => {
+        stopped = true;
+      };
     }
     // Everything this effect starts is stopped by its cleanup: on unmount, and before it runs again
     // for another token. Opening is asynchronous, so a cleanup that comes first is remembered and the
@@ -65,8 +80,13 @@ export function Providers({ children }: { children: ReactNode }) {
     const onClosed = (reason: StorageClosedReason) => {
       if (stopped) return;
       if (reason === 'deleted') {
-        // Signed out in another tab: that tab removed the token and deletes the database.
-        setToken(null);
+        // Signed out in another tab: that tab removed the token and deletes the database. This tab
+        // may learn of it late (suspended, or busy), after the user signed in again: it then takes
+        // up the session stored now, and opens a database of the same token again (created anew
+        // once the deletion is through) instead of signing out.
+        const stored = localStorage.getItem(TOKEN_KEY);
+        if (stored !== null && stored === token) setReopen((n) => n + 1);
+        else setToken(stored);
       } else {
         // Without its storage the client can do nothing, but it would keep leading the user's tabs
         // (its lock and its stream): disposed, it lets a tab that can sync take over.
@@ -122,7 +142,7 @@ export function Providers({ children }: { children: ReactNode }) {
         opened.storage.close();
       }
     };
-  }, [token]);
+  }, [token, reopen]);
 
   const signOut = useCallback(() => {
     if (!client || signingOut) return;
