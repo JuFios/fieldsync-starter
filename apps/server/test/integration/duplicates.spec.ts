@@ -1,22 +1,49 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { asMutationId } from '@fieldsync/sync-core';
 import type { Mutation, PushResponse } from '@fieldsync/sync-core';
 import { precondition } from '@fieldsync/test-kit';
+import type { Problem } from '../../src/problem';
 import type { TestUser } from '../support/fixtures';
+import type { ApiResponse } from '../support/http';
 import { describeWithDb, useIntegration } from '../support/integration';
 
 /**
  * A client retries a push whose answer it did not get, and a flaky network can deliver the same
  * request several times at once. However many copies arrive, and however they interleave, a
- * mutation is applied once, and every copy is answered with what happened to it.
+ * mutation is applied once, and every copy is answered with what happened to it. Copies of one
+ * client wait in line for its row; on a busy machine a wait can outlast lock_timeout, and that copy
+ * is answered 503 (nothing applied) until it is sent again.
  */
 describeWithDb('parallel duplicates of one mutation', () => {
   const ctx = useIntegration();
   const COPIES = 50;
   const ROUNDS = 100;
+  /** Times a copy is sent before a 503 counts as its answer: a server that stays busy is a failure. */
+  const MAX_ATTEMPTS = 5;
 
   const push = (user: TestUser, clientId: string, mutations: Mutation[]) =>
     ctx.api.post<PushResponse>('/sync/push', { clientId, mutations }, user.token);
+
+  /**
+   * Pushes as a client does: after a 503 TRANSIENT it sends the same request again once the
+   * Retry-After delay has passed. Every other answer is final.
+   */
+  async function pushUntilAnswered(
+    user: TestUser,
+    clientId: string,
+    mutations: Mutation[],
+    onTransient?: (answer: ApiResponse<Problem>) => void,
+  ): Promise<ApiResponse<PushResponse>> {
+    for (let attempt = 1; ; attempt += 1) {
+      const answer = await push(user, clientId, mutations);
+      const problem = answer as ApiResponse<unknown> as ApiResponse<Problem>;
+      if (answer.status !== 503 || problem.body.code !== 'TRANSIENT') return answer;
+      onTransient?.(problem);
+      if (attempt === MAX_ATTEMPTS) return answer;
+      await sleep(Number(answer.headers['retry-after']) * 1_000);
+    }
+  }
 
   async function partWithQuantity(user: TestUser, site: string, quantity: number): Promise<string> {
     const ticket = randomUUID();
@@ -52,7 +79,9 @@ describeWithDb('parallel duplicates of one mutation', () => {
       const part = await partWithQuantity(tech, site, 1);
       const clientId = randomUUID();
       const adjust: Mutation = { id: asMutationId(1), name: 'part.adjust', args: { id: part, siteId: site, delta: 1 } };
-      const answers = await Promise.all(Array.from({ length: COPIES }, () => push(tech, clientId, [adjust])));
+      const answers = await Promise.all(
+        Array.from({ length: COPIES }, () => pushUntilAnswered(tech, clientId, [adjust])),
+      );
       const outcome = {
         round,
         statuses: [...new Set(answers.map((a) => a.status))],
@@ -63,13 +92,57 @@ describeWithDb('parallel duplicates of one mutation', () => {
     }
   }, 300_000);
 
+  it('applies a mutation once when its copies cannot get the client row in time', async () => {
+    const site = await ctx.fixtures.site();
+    const tech = await ctx.fixtures.technician(site);
+    const part = await partWithQuantity(tech, site, 1);
+    const clientId = randomUUID();
+    const adjust = (id: number): Mutation => ({
+      id: asMutationId(id),
+      name: 'part.adjust',
+      args: { id: part, siteId: site, delta: 1 },
+    });
+    // The client's row exists after its first push.
+    precondition((await push(tech, clientId, [adjust(1)])).status === 201, 'the first push failed');
+
+    // The test's own connection holds the row, as a copy would that a busy machine keeps from committing.
+    const holder = await ctx.db.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT 1 FROM clients WHERE client_id = $1 FOR UPDATE', [clientId]);
+      let refuse!: (answer: ApiResponse<Problem>) => void;
+      const firstRefusal = new Promise<ApiResponse<Problem>>((resolve) => (refuse = resolve));
+      const copies = Array.from({ length: COPIES }, () => pushUntilAnswered(tech, clientId, [adjust(2)], refuse));
+      // Without a refusal the copies all end first, and the check below says so.
+      const refused = await Promise.race([firstRefusal, Promise.all(copies).then(() => undefined)]);
+      expect({
+        status: refused?.status,
+        retryAfter: refused?.headers['retry-after'],
+        code: refused?.body.code,
+        quantity: await quantityOf(part),
+      }).toEqual({ status: 503, retryAfter: '1', code: 'TRANSIENT', quantity: 2 });
+      await holder.query('ROLLBACK');
+      const answers = await Promise.all(copies);
+      expect({
+        statuses: [...new Set(answers.map((a) => a.status))],
+        applied: answers.filter((a) => a.body.results?.[0]?.status === 'applied').length,
+        quantity: await quantityOf(part),
+      }).toEqual({ statuses: [201], applied: 1, quantity: 3 });
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      holder.release();
+    }
+  });
+
   it('answers every copy of a rejected mutation with the same rejection, the first one included', async () => {
     const site = await ctx.fixtures.site();
     const tech = await ctx.fixtures.technician(site);
     const part = await partWithQuantity(tech, site, 1);
     const clientId = randomUUID();
     const tooMuch: Mutation = { id: asMutationId(1), name: 'part.adjust', args: { id: part, siteId: site, delta: -5 } };
-    const answers = await Promise.all(Array.from({ length: COPIES }, () => push(tech, clientId, [tooMuch])));
+    const answers = await Promise.all(
+      Array.from({ length: COPIES }, () => pushUntilAnswered(tech, clientId, [tooMuch])),
+    );
     const rejection = {
       status: 201,
       results: [
@@ -111,10 +184,10 @@ describeWithDb('parallel duplicates of one mutation', () => {
     });
     // A retry that adds the next mutations races the original request.
     const answers = await Promise.all([
-      push(tech, clientId, [adjust(1)]),
-      push(tech, clientId, [adjust(1), adjust(2)]),
-      push(tech, clientId, [adjust(1), adjust(2), adjust(3)]),
-      push(tech, clientId, [adjust(1)]),
+      pushUntilAnswered(tech, clientId, [adjust(1)]),
+      pushUntilAnswered(tech, clientId, [adjust(1), adjust(2)]),
+      pushUntilAnswered(tech, clientId, [adjust(1), adjust(2), adjust(3)]),
+      pushUntilAnswered(tech, clientId, [adjust(1)]),
     ]);
     expect(answers.map((a) => a.status)).toEqual([201, 201, 201, 201]);
     expect(await quantityOf(part)).toBe(1 + 1 + 2 + 3);
