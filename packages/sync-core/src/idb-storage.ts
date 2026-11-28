@@ -237,10 +237,10 @@ export class IdbSyncStorage implements SyncStorage {
       },
     }).catch(async (err: unknown) => {
       if (!isVersionError(err)) throw err;
-      // Opened without a version, the database is read as it is, never upgraded.
-      const stored = await openDB(name);
-      const found = stored.version;
-      stored.close();
+      // Listed, not opened: opening it without a version would create it anew had another tab
+      // deleted it meanwhile (signing out). Gone or no newer by then, the refusal is reported as is.
+      const found = (await globalThis.indexedDB.databases()).find((d) => d.name === name)?.version;
+      if (found === undefined || found <= target) throw err;
       throw new LocalSchemaTooNew(found, target);
     });
     const storage = new IdbSyncStorage(db);

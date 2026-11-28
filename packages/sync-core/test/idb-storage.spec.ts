@@ -298,6 +298,33 @@ describe('IdbSyncStorage', () => {
       }
     });
 
+    it('creates no database when a newer one is deleted while its version is looked up', async () => {
+      const name = fresh();
+      (await openDB(name, LOCAL_SCHEMA_VERSION + 1)).close();
+      // Another tab signs out right when this open is refused: the deletion is queued before
+      // anything this open does next.
+      // eslint-disable-next-line @typescript-eslint/unbound-method -- called with its factory below
+      const original = IDBFactory.prototype.open;
+      const spy = jest.spyOn(IDBFactory.prototype, 'open').mockImplementation(function (
+        this: IDBFactory,
+        n: string,
+        version?: number,
+      ) {
+        const request = original.call(this, n, version);
+        if (n === name && version !== undefined) {
+          request.addEventListener('error', () => void indexedDB.deleteDatabase(name));
+        }
+        return request;
+      });
+      try {
+        await expect(IdbSyncStorage.open(name)).rejects.toThrow();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect((await indexedDB.databases()).map((d) => d.name)).not.toContain(name);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
     it('waits for an older connection that does not close, and reports that it is blocked', async () => {
       const name = fresh();
       // A connection without a versionchange handler, as an app that ignores it would hold.
