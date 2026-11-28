@@ -690,10 +690,13 @@ and deletes every FieldSync database; a start with nobody signed in deletes any 
 other tabs close on the deletion and show the sign-in form (e2e `user-switch.spec.ts`). Keeping a
 signed-out user's database would leave their data in the browser. What is not synced is counted in
 the stored queue (`unsyncedCount`, without what the server already applied), so a change another
-tab stored but has not announced yet is asked about too. A tab that learns of a sign-out late
-(suspended, or busy) may do so after the user signed in again: it takes up the session stored by
-then instead of signing out, and a deletion first checks, right before it starts, that nobody is
-signed in.
+tab stored but has not announced yet is asked about too; rejections the user has not dismissed are
+discarded with the rest. A tab that learns of a sign-out late (suspended, or busy) may do so after
+the user signed in again: it takes up the session stored by then instead of signing out, and a
+deletion first checks, right before it starts, that nobody is signed in. Tabs see each other's
+`localStorage` writes asynchronously, so every sign-in stores an id of its own next to the token
+(`BrowserSession`): a tab that still reads the session it was told is signed out takes that for a
+late read, not for the same user signing in again, and signs out too.
 
 | Point a page can close at | What the client does after the reload |
 |---|---|
