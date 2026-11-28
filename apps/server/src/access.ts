@@ -1,5 +1,4 @@
 import { Injectable } from '@nestjs/common';
-import { MutationRejected, type ReceivedMutation } from '@fieldsync/sync-core';
 import type { AuthUser } from './auth';
 import type { Sql } from './db';
 
@@ -29,13 +28,5 @@ export async function accessibleSites(q: Sql, user: AuthUser): Promise<string[]>
 export class AccessService {
   sites(q: Sql, user: AuthUser): Promise<string[]> {
     return accessibleSites(q, user);
-  }
-}
-
-export async function authorize(q: Sql, user: AuthUser, mutation: ReceivedMutation): Promise<void> {
-  const sites = await accessibleSites(q, user);
-  const siteId = mutation.args.siteId;
-  if (typeof siteId !== 'string' || !sites.includes(siteId)) {
-    throw new MutationRejected('FORBIDDEN', 'No access to this site');
   }
 }

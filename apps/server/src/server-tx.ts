@@ -8,8 +8,6 @@ import {
   type ReceivedMutation,
   type Row,
 } from '@fieldsync/sync-core';
-import { authorize } from './access';
-import type { AuthUser } from './auth';
 import type { Sql } from './db';
 
 /**
@@ -21,6 +19,13 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 interface Loaded {
   row: Row | undefined;
   siteId?: string;
+  /** The stored row is of a site the user cannot access: to the mutator it does not exist. */
+  hidden?: boolean;
+}
+
+/** No access to the site a write names, or to the stored row it changes. */
+function forbidden(): MutationRejected {
+  return new MutationRejected('FORBIDDEN', 'No access to this site');
 }
 
 interface Write {
@@ -31,11 +36,21 @@ interface Write {
   row?: Row;
 }
 
+/**
+ * The rows a mutator works on, and the access check of every write (F-08). The check sits here, below
+ * every mutator, and uses the stored rows, never the arguments: a row of a site the user cannot
+ * access reads as missing, so the mutator answers as it would for a row that does not exist
+ * (`NOT_FOUND`, without details that would tell the other site's data); a write is refused with
+ * `FORBIDDEN` when the row it changes or the site it writes to is not accessible. A mutator can only
+ * change rows it has read: writing a row it never loaded would bypass the check.
+ */
 class BufferedTx implements MutatorTx {
   readonly writes: Write[] = [];
 
   constructor(
     private readonly loaded: Map<string, Loaded>,
+    /** Sites the user can access, read in this transaction. */
+    private readonly allowed: ReadonlySet<string>,
     private readonly time: string,
     /** Ticket id → ids of its parts, for the ticket the mutator declared in `partsOf`. */
     private readonly parts: ReadonlyMap<string, readonly string[]> = new Map(),
@@ -47,6 +62,17 @@ class BufferedTx implements MutatorTx {
     return ids.map((id) => this.get('part', id)).filter((row): row is Row => row !== undefined);
   }
 
+  /** Refuses a write to `entity/id` that the user may not make; see the class comment. */
+  private checkWrite(entity: EntityName, id: string, target: string | undefined, mustBeLoaded: boolean): void {
+    const existing = this.loaded.get(`${entity}/${id}`);
+    if (mustBeLoaded && !existing) {
+      // A defect of the mutator, not of the mutation: it is rejected as INTERNAL by the caller.
+      throw new Error(`${entity} ${id} is written but was not read (declare it in reads)`);
+    }
+    if (existing?.hidden || (existing?.siteId !== undefined && !this.allowed.has(existing.siteId))) throw forbidden();
+    if (target !== undefined && !this.allowed.has(target)) throw forbidden();
+  }
+
   now(): string {
     return this.time;
   }
@@ -56,6 +82,7 @@ class BufferedTx implements MutatorTx {
   }
 
   put(entity: EntityName, id: string, row: Row): void {
+    this.checkWrite(entity, id, siteOfRow(row), true);
     this.loaded.set(`${entity}/${id}`, { row, siteId: row.siteId as string });
     this.writes.push({ op: 'put', entity, id, row });
   }
@@ -64,12 +91,16 @@ class BufferedTx implements MutatorTx {
     if (this.loaded.get(`${entity}/${id}`)?.row) {
       throw new MutationRejected('ID_CONFLICT', `${entity} ${id} already exists`);
     }
+    // An id taken by a row of another site conflicts as well (in the INSERT itself): ids are chosen
+    // by clients, so a conflict must never let one name, overwrite or move another site's row.
+    this.checkWrite(entity, id, siteOfRow(row), false);
     // Rows that were not read (or are deleted) are checked by the INSERT itself, see applyMutation.
     this.loaded.set(`${entity}/${id}`, { row, siteId: row.siteId as string });
     this.writes.push({ op: 'insert', entity, id, row });
   }
 
   del(entity: EntityName, id: string): void {
+    this.checkWrite(entity, id, undefined, true);
     const existing = this.loaded.get(`${entity}/${id}`);
     this.loaded.set(`${entity}/${id}`, { row: undefined, siteId: existing?.siteId });
     this.writes.push({ op: 'del', entity, id });
@@ -78,6 +109,12 @@ class BufferedTx implements MutatorTx {
   siteOf(entity: EntityName, id: string): string | undefined {
     return this.loaded.get(`${entity}/${id}`)?.siteId;
   }
+}
+
+/** The site a written row belongs to; a row without one cannot be written. */
+function siteOfRow(row: Row): string {
+  if (typeof row.siteId !== 'string') throw new Error('A written row must name its site');
+  return row.siteId;
 }
 
 function assertUuids(args: Record<string, unknown>): void {
@@ -112,11 +149,16 @@ function byKey(a: { entity: string; id: string }, b: { entity: string; id: strin
  * not touched here: the caller appends the returned entries as the last step of the transaction
  * ({@link finishMutation}), so the log's ordering lock is held only for the end of the transaction.
  */
-export async function applyMutation(c: Sql, user: AuthUser, m: ReceivedMutation, at: Date): Promise<LogEntry[]> {
+export async function applyMutation(
+  c: Sql,
+  sites: readonly string[],
+  m: ReceivedMutation,
+  at: Date,
+): Promise<LogEntry[]> {
   const def = mutatorNamed(m.name);
   if (!def) throw new MutationRejected('UNKNOWN_MUTATOR', 'Unknown mutator');
   assertUuids(m.args);
-  await authorize(c, user, m);
+  const allowed = new Set(sites);
 
   const loaded = new Map<string, Loaded>();
   for (const key of [...def.reads(m.args)].sort(byKey)) {
@@ -125,9 +167,11 @@ export async function applyMutation(c: Sql, user: AuthUser, m: ReceivedMutation,
       [key.entity, key.id],
     );
     const found = rows[0];
+    const hidden = found !== undefined && !allowed.has(found.site_id);
     loaded.set(`${key.entity}/${key.id}`, {
-      row: found && !found.deleted ? (found.data ?? undefined) : undefined,
+      row: found && !found.deleted && !hidden ? (found.data ?? undefined) : undefined,
       siteId: found?.site_id,
+      ...(hidden ? { hidden } : {}),
     });
   }
 
@@ -141,14 +185,23 @@ export async function applyMutation(c: Sql, user: AuthUser, m: ReceivedMutation,
         ORDER BY id FOR UPDATE`,
       [ofTicket],
     );
+    // Parts follow their ticket's site; one that does not (never written so) stays out of reach.
+    const visible = rows.filter((r) => allowed.has(r.site_id));
     parts.set(
       ofTicket,
-      rows.map((r) => r.id),
+      visible.map((r) => r.id),
     );
-    for (const r of rows) loaded.set(`part/${r.id}`, { row: r.data, siteId: r.site_id });
+    for (const r of rows) {
+      const hidden = !allowed.has(r.site_id);
+      loaded.set(`part/${r.id}`, {
+        row: hidden ? undefined : r.data,
+        siteId: r.site_id,
+        ...(hidden ? { hidden } : {}),
+      });
+    }
   }
 
-  const tx = new BufferedTx(loaded, at.toISOString(), parts);
+  const tx = new BufferedTx(loaded, allowed, at.toISOString(), parts);
   def.apply(tx, m.args);
 
   // The last write to each row is the one that counts.

@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { asMutationId } from '@fieldsync/sync-core';
 import type { Mutation, PullResponse, PushResponse } from '@fieldsync/sync-core';
-import { knownDefect } from '@fieldsync/test-kit';
 import type { TestUser } from '../support/fixtures';
 import { describeWithDb, useIntegration } from '../support/integration';
 
@@ -46,39 +45,32 @@ describeWithDb('write access is checked against the stored data', () => {
     expect(rowCount).toBe(0);
   });
 
-  knownDefect(
-    { id: 'F-08', owner: 'access-control', reason: 'write access is checked against the siteId the client sends' },
-    "does not change the status of another site's ticket by claiming an accessible siteId",
-    async () => {
-      const { north, ticketId, techNorth } = await southTicketAndNorthTech();
-      await push(techNorth, [
-        {
-          id: asMutationId(1),
-          name: 'ticket.setStatus',
-          args: { id: ticketId, siteId: north, from: 'open', to: 'cancelled' },
-        },
-      ]);
-      expect((await storedTicket(ticketId)).data.status).toBe('open');
-    },
-  );
+  // F-08: the original checked the siteId the client sends, not the site of the stored row.
+  it("does not change the status of another site's ticket by claiming an accessible siteId", async () => {
+    const { north, ticketId, techNorth } = await southTicketAndNorthTech();
+    await push(techNorth, [
+      {
+        id: asMutationId(1),
+        name: 'ticket.setStatus',
+        args: { id: ticketId, siteId: north, from: 'open', to: 'cancelled' },
+      },
+    ]);
+    expect((await storedTicket(ticketId)).data.status).toBe('open');
+  });
 
-  knownDefect(
-    { id: 'F-08', owner: 'access-control', reason: 'write access is checked against the siteId the client sends' },
-    "does not add a part to another site's ticket by claiming an accessible siteId",
-    async () => {
-      const { north, ticketId, techNorth } = await southTicketAndNorthTech();
-      const part = randomUUID();
-      await push(techNorth, [
-        {
-          id: asMutationId(1),
-          name: 'part.add',
-          args: { id: part, ticketId, siteId: north, name: 'Seal', quantity: 1 },
-        },
-      ]);
-      const { rowCount } = await ctx.db.query(`SELECT 1 FROM entities WHERE entity = 'part' AND id = $1`, [part]);
-      expect(rowCount).toBe(0);
-    },
-  );
+  it("does not add a part to another site's ticket by claiming an accessible siteId", async () => {
+    const { north, ticketId, techNorth } = await southTicketAndNorthTech();
+    const part = randomUUID();
+    await push(techNorth, [
+      {
+        id: asMutationId(1),
+        name: 'part.add',
+        args: { id: part, ticketId, siteId: north, name: 'Seal', quantity: 1 },
+      },
+    ]);
+    const { rowCount } = await ctx.db.query(`SELECT 1 FROM entities WHERE entity = 'part' AND id = $1`, [part]);
+    expect(rowCount).toBe(0);
+  });
 
   /** A South ticket with one part, and a technician who can access North only. */
   async function southTicketWithPart() {
@@ -115,8 +107,12 @@ describeWithDb('write access is checked against the stored data', () => {
     const { north, ticketId, partId, techNorth } = await southTicketWithPart();
     const before = await storedRows(ticketId, partId);
     const res = await push(techNorth, [{ id: asMutationId(1), name, args: args(ticketId, partId, north) }]);
-    expect(res.body.results[0]).toMatchObject({ status: 'rejected' });
     expect(await storedRows(ticketId, partId)).toEqual(before);
+    // Answered as for rows that do not exist (deleting a missing ticket changes nothing and applies).
+    const missing = await push(techNorth, [
+      { id: asMutationId(1), name, args: args(randomUUID(), randomUUID(), north) },
+    ]);
+    expect(res.body.results).toEqual(missing.body.results);
   });
 
   it("answers a mutation of another site's ticket exactly like one of a ticket that does not exist", async () => {

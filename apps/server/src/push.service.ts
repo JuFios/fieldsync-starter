@@ -11,6 +11,7 @@ import {
   type ReceivedMutation,
   type Rejection,
 } from '@fieldsync/sync-core';
+import { AccessService } from './access';
 import type { AuthUser } from './auth';
 import { Clock } from './clock';
 import { Db, type TxSql } from './db';
@@ -52,6 +53,7 @@ export class PushService {
     private readonly db: Db,
     private readonly streams: StreamService,
     private readonly clock: Clock,
+    private readonly access: AccessService,
   ) {}
 
   /**
@@ -143,7 +145,8 @@ export class PushService {
     let result: MutationResult;
     let entries: LogEntry[] = [];
     try {
-      entries = await c.savepoint(() => applyMutation(c, user, m, at));
+      // Access is read in the mutation's transaction, so it is the access at the time it applies.
+      entries = await c.savepoint(async () => applyMutation(c, await this.access.sites(c, user), m, at));
       result = { id: m.id, status: 'applied' };
     } catch (err) {
       if (err instanceof MutationRejected) {

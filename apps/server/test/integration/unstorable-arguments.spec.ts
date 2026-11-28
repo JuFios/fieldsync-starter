@@ -9,10 +9,9 @@ describeWithDb('arguments Postgres cannot store', () => {
 
   async function applyCreate(text: { title: string; description: string }) {
     const site = await ctx.fixtures.site();
-    const tech = await ctx.fixtures.technician(site);
     const id = randomUUID();
     const m: Mutation = { id: asMutationId(1), name: 'ticket.create', args: { id, siteId: site, ...text } };
-    const result = ctx.server.app.get(Db).tx((c) => applyMutation(c, { id: tech.id, role: tech.role }, m, new Date()));
+    const result = ctx.server.app.get(Db).tx((c) => applyMutation(c, [site], m, new Date()));
     return { id, site, result };
   }
 

@@ -1,5 +1,6 @@
 import { Test } from '@nestjs/testing';
 import { MutationRejected, rejectWith, type ReceivedMutation, asMutationId, asClientId } from '@fieldsync/sync-core';
+import { AccessService } from '../../src/access';
 import { Clock } from '../../src/clock';
 import { Db } from '../../src/db';
 import { ProblemException } from '../../src/problem';
@@ -111,6 +112,7 @@ describe('PushService', () => {
         { provide: Db, useValue: db },
         { provide: StreamService, useValue: { notify } },
         { provide: Clock, useValue: { now: () => NOW } },
+        { provide: AccessService, useValue: { sites: () => Promise.resolve([NORTH]) } },
       ],
     }).compile();
     push = moduleRef.get(PushService);
@@ -177,9 +179,10 @@ describe('PushService', () => {
         ],
         lastMutationId: 2,
       });
-      expect(apply.mock.calls.map(([, user, m, at]) => [user, m.id, at])).toEqual([
-        [USER, 1, NOW],
-        [USER, 2, NOW],
+      // Each mutation gets the user's sites as they are in its own transaction.
+      expect(apply.mock.calls.map(([, sites, m, at]) => [sites, m.id, at])).toEqual([
+        [[NORTH], 1, NOW],
+        [[NORTH], 2, NOW],
       ]);
       expect(db.tx).toHaveBeenCalledTimes(2);
       expect(notify.mock.calls).toEqual([[[NORTH]], [[NORTH]]]);
