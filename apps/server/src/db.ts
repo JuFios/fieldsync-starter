@@ -109,7 +109,12 @@ export class Db implements Sql, OnModuleInit {
           `Run "npm run migrate" before starting the server.`,
       );
     }
-    if (this.config.get('SEED_DEMO', { infer: true })) await seedDemo(this);
+    if (this.config.get('SEED_DEMO', { infer: true })) {
+      // Loud on purpose: the demo users' tokens are published in the README, so anyone who reaches
+      // this server can sign in as them.
+      this.logger.warn('SEED_DEMO is on: demo users with well-known tokens exist. Never use it in production.');
+      await seedDemo(this);
+    }
   }
 
   async query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<SqlResult<T>> {

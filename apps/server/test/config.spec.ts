@@ -35,6 +35,7 @@ describe('validate', () => {
       GC_INTERVAL_MS: 3_600_000,
       JSON_BODY_LIMIT_BYTES: 2_097_152,
       STREAM_HEARTBEAT_MS: 15_000,
+      CORS_ORIGINS: ['http://localhost:3000'],
       API_DOCS_ENABLED: false,
     });
   });
@@ -52,6 +53,7 @@ describe('validate', () => {
         GC_INTERVAL_MS: '1000',
         JSON_BODY_LIMIT_BYTES: '1048576',
         STREAM_HEARTBEAT_MS: '1000',
+        CORS_ORIGINS: 'https://app.example.com, HTTP://localhost:3000',
         API_DOCS_ENABLED: 'true',
       }),
     ).toMatchObject({
@@ -65,8 +67,19 @@ describe('validate', () => {
       GC_INTERVAL_MS: 1000,
       JSON_BODY_LIMIT_BYTES: 1_048_576,
       STREAM_HEARTBEAT_MS: 1000,
+      CORS_ORIGINS: ['https://app.example.com', 'http://localhost:3000'],
       API_DOCS_ENABLED: true,
     });
+  });
+
+  it.each([
+    ['a path', 'https://app.example.com/tickets'],
+    ['a trailing slash', 'https://app.example.com/'],
+    ['no scheme', 'app.example.com'],
+    ['a wildcard', '*'],
+    ['an empty entry only', ','],
+  ])('rejects CORS_ORIGINS with %s', (_label, value) => {
+    expect(problemsOf({ CORS_ORIGINS: value })).toEqual([expect.stringMatching(/^CORS_ORIGINS must /)]);
   });
 
   it('treats empty values as unset', () => {

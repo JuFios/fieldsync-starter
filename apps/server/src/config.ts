@@ -2,6 +2,7 @@ import { MAX_PUSH_BODY_BYTES } from '@fieldsync/sync-core';
 import { ConfigService } from '@nestjs/config';
 import { Expose, plainToInstance, Transform, type TransformFnParams } from 'class-transformer';
 import {
+  ArrayNotEmpty,
   IsBoolean,
   IsDefined,
   IsOptional,
@@ -37,6 +38,23 @@ const ToBoolean = () =>
     const v = trimmed(value);
     return v === 'true' ? true : v === 'false' ? false : v;
   });
+
+/**
+ * A comma-separated list of browser origins (`scheme://host[:port]`, no path), each kept in the form
+ * browsers send in the `Origin` header: lower case, without a trailing slash.
+ */
+const ToOriginList = () =>
+  Transform(({ value }: TransformFnParams) => {
+    const v = trimmed(value);
+    if (Array.isArray(v)) return v as unknown[];
+    return typeof v === 'string'
+      ? v
+          .split(',')
+          .map((o) => o.trim().toLowerCase())
+          .filter((o) => o !== '')
+      : v;
+  });
+const ORIGIN = /^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?$|^https?:\/\/\[[0-9a-f:.]+\](?::\d{1,5})?$/;
 
 /** An integer setting; the message names the variable and its value (settings are never secrets here). */
 function IntegerIn(min: number, max: number): PropertyDecorator {
@@ -149,6 +167,20 @@ export class EnvironmentVariables {
   @Expose()
   @IntegerIn(1_000, 60_000)
   STREAM_HEARTBEAT_MS = 15_000;
+
+  /**
+   * Browser origins allowed to call the API (CORS), comma-separated, for example the web app's
+   * `https://fieldsync.example.com`. Requests from other origins get no CORS headers, so browsers do
+   * not let pages there read the answers. Clients outside a browser send no Origin and are not affected.
+   */
+  @Expose()
+  @ToOriginList()
+  @ArrayNotEmpty({ message: '$property must name at least one origin' })
+  @Matches(ORIGIN, {
+    each: true,
+    message: withValue('must be a comma-separated list of origins such as https://app.example.com (no path)'),
+  })
+  CORS_ORIGINS: string[] = ['http://localhost:3000'];
 
   /** Serve the OpenAPI description and Swagger UI at /docs. */
   @Expose()

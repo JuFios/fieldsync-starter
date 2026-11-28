@@ -49,6 +49,7 @@ export default defineConfig({
         E2E_MAINTENANCE_URL: maintenanceUrl,
         PORT: apiUrl.port || (apiUrl.protocol === 'https:' ? '443' : '80'),
         SEED_DEMO: 'false',
+        CORS_ORIGINS: new URL(webUrl).origin,
       },
       reuseExistingServer: false,
       timeout: 60_000,

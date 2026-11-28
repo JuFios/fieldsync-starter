@@ -2,7 +2,9 @@ import type { NestApplicationOptions } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import type { NextFunction, Request, Response } from 'express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import helmet from 'helmet';
 import { AppModule } from './app.module';
 import type { ServerConfig } from './config';
 import type { EnvOverride } from './config.module';
@@ -13,12 +15,28 @@ export const API_DOCS_PATH = 'docs';
 /** Application settings shared by the entry point, the tests and the simulation's server binding. */
 export function configureApp(app: NestExpressApplication): NestExpressApplication {
   const config = app.get<ServerConfig>(ConfigService);
+  // Security headers on every answer, registered before any other middleware so that none of them
+  // answers without (NestJS "Helmet"). The API serves JSON only, so its policy allows nothing to load
+  // or frame it (OWASP REST Security Cheat Sheet, "Security Headers"); Swagger UI keeps Helmet's
+  // default policy, without upgrade-insecure-requests, which breaks it over plain HTTP.
+  const apiHeaders = helmet({
+    contentSecurityPolicy: { useDefaults: false, directives: { defaultSrc: ["'none'"], frameAncestors: ["'none'"] } },
+    referrerPolicy: { policy: 'no-referrer' },
+  });
+  const docsHeaders = helmet({ contentSecurityPolicy: { directives: { upgradeInsecureRequests: null } } });
+  const docsPrefix = `/${API_DOCS_PATH}`;
+  app.use((req: Request, res: Response, next: NextFunction) =>
+    (req.path === docsPrefix || req.path.startsWith(`${docsPrefix}/`) || req.path === `${docsPrefix}-json`
+      ? docsHeaders
+      : apiHeaders)(req, res, next),
+  );
   // Replaces Express's 100 KB default (NestJS FAQ "Raw body", body parser size limit); registered
   // before init, so Nest does not add its default JSON parser.
   app.useBodyParser('json', { limit: config.get('JSON_BODY_LIMIT_BYTES', { infer: true }) });
-  // `Retry-After` is not a CORS-safelisted response header: without this the web app, on another
-  // origin, cannot read it.
-  app.enableCors({ exposedHeaders: ['Retry-After'] });
+  // Only the configured origins (NestJS "CORS"; without `origin` every origin gets `*`). The API
+  // authenticates with a bearer header, never cookies, so no credentials are allowed. `Retry-After`
+  // is not a CORS-safelisted response header: without exposing it the web app cannot read it.
+  app.enableCors({ origin: config.get('CORS_ORIGINS', { infer: true }), exposedHeaders: ['Retry-After'] });
   app.enableShutdownHooks();
   if (config.get('API_DOCS_ENABLED', { infer: true })) {
     const document = new DocumentBuilder()
