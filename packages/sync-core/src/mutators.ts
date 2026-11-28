@@ -186,6 +186,12 @@ interface DeleteArgs {
   id: string;
   siteId: string;
 }
+/** Moves a ticket, with all its parts, from its site (`siteId`, as the user saw it) to `toSiteId`. */
+interface MoveArgs {
+  id: string;
+  siteId: string;
+  toSiteId: string;
+}
 interface PartAddArgs {
   id: string;
   ticketId: string;
@@ -284,6 +290,21 @@ export const MUTATORS: Record<MutatorName, MutatorDef> = {
       if (!tx.get('ticket', a.id)) return;
       for (const part of tx.partsOf(a.id)) tx.del('part', String(part.id));
       tx.del('ticket', a.id);
+    },
+  }),
+
+  'ticket.move': def<MoveArgs>({
+    reads: (a) => [{ entity: 'ticket', id: a.id }],
+    // Its parts move with it, in the same mutation: a part left behind would stay visible to the old
+    // site and out of reach of the new one.
+    partsOf: (a) => (typeof a.id === 'string' ? a.id : undefined),
+    apply(tx, a) {
+      uuids(a, 'id', 'siteId', 'toSiteId');
+      const ticket = tx.get('ticket', a.id);
+      if (!ticket) throw new MutationRejected('NOT_FOUND', 'Ticket no longer exists');
+      if (ticket.siteId === a.toSiteId) return;
+      tx.put('ticket', a.id, { ...ticket, siteId: a.toSiteId, updatedAt: tx.now() });
+      for (const part of tx.partsOf(a.id)) tx.put('part', String(part.id), { ...part, siteId: a.toSiteId });
     },
   }),
 

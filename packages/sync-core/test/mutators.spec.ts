@@ -314,6 +314,53 @@ describe('ticketEdit', () => {
   });
 });
 
+describe('ticket.move', () => {
+  const TO = '66666666-6666-4666-8666-666666666666';
+  const OTHER_TICKET = '55555555-5555-4555-8555-555555555555';
+  const OTHER_PART = '44444444-4444-4444-8444-444444444444';
+  const part = (id: string, ticketId: string): Row => ({ id, ticketId, siteId: SITE, name: 'Seal', quantity: 1 });
+
+  it('moves the ticket and every one of its parts, and only its parts, to the new site', () => {
+    const tx = new FakeTx([
+      ['ticket', TICKET, ticket('in_progress')],
+      ['part', PART, part(PART, TICKET)],
+      ['part', OTHER_PART, part(OTHER_PART, OTHER_TICKET)],
+    ]);
+    MUTATORS['ticket.move'].apply(tx, { id: TICKET, siteId: SITE, toSiteId: TO });
+    expect(tx.get('ticket', TICKET)).toEqual({ ...ticket('in_progress'), siteId: TO, updatedAt: TX_TIME });
+    expect(tx.get('part', PART)).toEqual({ ...part(PART, TICKET), siteId: TO });
+    expect(tx.get('part', OTHER_PART)).toEqual(part(OTHER_PART, OTHER_TICKET));
+  });
+
+  it('changes nothing when the ticket is already in that site', () => {
+    const tx = new FakeTx([['ticket', TICKET, ticket('open')]]);
+    MUTATORS['ticket.move'].apply(tx, { id: TICKET, siteId: SITE, toSiteId: SITE });
+    expect(tx.get('ticket', TICKET)).toEqual(ticket('open'));
+  });
+
+  it('rejects a ticket that does not exist', () => {
+    const err = rejectionOf(() =>
+      MUTATORS['ticket.move'].apply(new FakeTx(), { id: TICKET, siteId: SITE, toSiteId: TO }),
+    );
+    expect(err.code).toBe('NOT_FOUND');
+  });
+
+  it.each(['', 'not-a-uuid', 'ABCDEF01-2345-4678-89AB-CDEF01234567', 7, undefined])(
+    'rejects a target site %p that is not a UUID',
+    (toSiteId) => {
+      const tx = new FakeTx([['ticket', TICKET, ticket('open')]]);
+      expect(rejectionOf(() => MUTATORS['ticket.move'].apply(tx, { id: TICKET, siteId: SITE, toSiteId })).code).toBe(
+        'BAD_ARGS',
+      );
+      expect(tx.get('ticket', TICKET)).toEqual(ticket('open'));
+    },
+  );
+
+  it('declares the ticket whose parts it needs', () => {
+    expect(MUTATORS['ticket.move'].partsOf?.({ id: TICKET, siteId: SITE, toSiteId: TO })).toBe(TICKET);
+  });
+});
+
 describe('ticket.delete', () => {
   it('deletes the ticket together with its parts, and only its parts', () => {
     const OTHER = '44444444-4444-4444-8444-444444444444';

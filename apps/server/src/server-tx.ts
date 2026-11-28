@@ -118,7 +118,7 @@ function siteOfRow(row: Row): string {
 }
 
 function assertUuids(args: Record<string, unknown>): void {
-  for (const field of ['id', 'ticketId', 'siteId']) {
+  for (const field of ['id', 'ticketId', 'siteId', 'toSiteId']) {
     const value = args[field];
     if (value !== undefined && (typeof value !== 'string' || !UUID.test(value))) {
       throw new MutationRejected('BAD_ARGS', `${field} must be a UUID in lower case`);
@@ -201,6 +201,8 @@ export async function applyMutation(
     }
   }
 
+  // Where each loaded row was before the mutator ran: a row it writes to another site moves.
+  const storedSite = new Map([...loaded].map(([key, l]) => [key, l.row === undefined ? undefined : l.siteId]));
   const tx = new BufferedTx(loaded, allowed, at.toISOString(), parts);
   def.apply(tx, m.args);
 
@@ -232,6 +234,13 @@ export async function applyMutation(
       );
     } else {
       await c.query(`UPDATE entities SET deleted = true, data = NULL WHERE entity = $1 AND id = $2`, [w.entity, w.id]);
+    }
+    // A row that moves to another site (ticket.move) is deleted in the old site and written in the
+    // new one, in this order: a client of the old site only drops it, one of the new site only gets
+    // it, and one of both ends with the row in its new site (the log is applied in version order).
+    const from = storedSite.get(`${w.entity}/${w.id}`);
+    if (w.op === 'put' && from !== undefined && from !== siteId) {
+      entries.push({ siteId: from, entity: w.entity, id: w.id, op: 'del', data: null });
     }
     entries.push({
       siteId,
@@ -280,9 +289,11 @@ export async function finishMutation(c: Sql, r: MutationRecord): Promise<number 
        RETURNING version, entity, entity_id
      ),
      stamped AS (
-       UPDATE entities SET version = logged.version
-         FROM logged
-        WHERE entities.entity = logged.entity AND entities.id = logged.entity_id
+       -- One row per entity: a moved row has two log entries (del in the old site, put in the new),
+       -- and UPDATE ... FROM with several matches would take either (PostgreSQL, UPDATE, Notes).
+       UPDATE entities SET version = last.version
+         FROM (SELECT entity, entity_id, max(version) AS version FROM logged GROUP BY entity, entity_id) AS last
+        WHERE entities.entity = last.entity AND entities.id = last.entity_id
      ),
      result AS (
        INSERT INTO mutation_results (client_id, mutation_id, status, code, message, details, version, created_at)

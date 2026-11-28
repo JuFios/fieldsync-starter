@@ -71,7 +71,7 @@ export function asClientId(value: string): ClientId {
 export type Row = Record<string, unknown>;
 
 export type MutatorName =
-  'ticket.create' | 'ticket.update' | 'ticket.setStatus' | 'ticket.delete' | 'part.add' | 'part.adjust';
+  'ticket.create' | 'ticket.update' | 'ticket.setStatus' | 'ticket.delete' | 'ticket.move' | 'part.add' | 'part.adjust';
 
 export interface Mutation {
   /** Strictly increasing per client, starting at 1. */
