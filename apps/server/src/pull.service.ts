@@ -13,6 +13,17 @@ import { Db, type TxSql } from './db';
 import { isTransient, retryLater } from './db-errors';
 import { resetRequired } from './log-floor';
 
+/**
+ * A page of the log for some sites: changes after the cursor ($1) up to the head ($2) of the sites
+ * $3, at most $4. Served by the primary key or by `change_log_site_version_idx`, as the planner
+ * finds cheaper (README, Indexes; checked by `indexes.spec.ts`).
+ */
+export const PULL_PAGE_SQL = `SELECT version, site_id, entity, entity_id, op, data
+  FROM change_log
+ WHERE version > $1 AND version <= $2 AND site_id = ANY($3::uuid[])
+ ORDER BY version
+ LIMIT $4`;
+
 interface LogRow {
   version: string;
   site_id: string;
@@ -69,14 +80,7 @@ export class PullService {
     const sites = await this.access.sites(c, user);
 
     // One row more than the page tells whether more changes follow.
-    const { rows } = await c.query<LogRow>(
-      `SELECT version, site_id, entity, entity_id, op, data
-         FROM change_log
-        WHERE version > $1 AND version <= $2 AND site_id = ANY($3::uuid[])
-        ORDER BY version
-        LIMIT $4`,
-      [cursor, headVersion, sites, limit + 1],
-    );
+    const { rows } = await c.query<LogRow>(PULL_PAGE_SQL, [cursor, headVersion, sites, limit + 1]);
     const hasMore = rows.length > limit;
     const changes: Change[] = rows.slice(0, limit).map((r) => ({
       version: asVersion(Number(r.version)),

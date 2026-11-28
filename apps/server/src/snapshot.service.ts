@@ -7,6 +7,18 @@ import { isTransient, retryLater } from './db-errors';
 import { resetRequired } from './log-floor';
 import { ProblemException } from './problem';
 
+/** The first page of a snapshot of the sites $1, at most $2 rows (index `entities_snapshot_idx`). */
+export const SNAPSHOT_FIRST_PAGE_SQL = `SELECT entity, id, site_id, data FROM entities
+ WHERE NOT deleted AND site_id = ANY($1::uuid[])
+ ORDER BY site_id, entity, id
+ LIMIT $2`;
+
+/** The page after the key ($2, $3, $4) (keyset pagination through `entities_snapshot_idx`). */
+export const SNAPSHOT_NEXT_PAGE_SQL = `SELECT entity, id, site_id, data FROM entities
+ WHERE NOT deleted AND site_id = ANY($1::uuid[]) AND (site_id, entity, id) > ($2::uuid, $3::text, $4::uuid)
+ ORDER BY site_id, entity, id
+ LIMIT $5`;
+
 interface EntityRow {
   entity: EntityName;
   id: string;
@@ -79,20 +91,14 @@ export class SnapshotService {
     // One row more than the page tells whether another page follows.
     const { rows } =
       query.after === undefined
-        ? await c.query<EntityRow>(
-            `SELECT entity, id, site_id, data FROM entities
-              WHERE NOT deleted AND site_id = ANY($1::uuid[])
-              ORDER BY site_id, entity, id
-              LIMIT $2`,
-            [read, query.limit + 1],
-          )
-        : await c.query<EntityRow>(
-            `SELECT entity, id, site_id, data FROM entities
-              WHERE NOT deleted AND site_id = ANY($1::uuid[]) AND (site_id, entity, id) > ($2::uuid, $3::text, $4::uuid)
-              ORDER BY site_id, entity, id
-              LIMIT $5`,
-            [read, query.after.siteId, query.after.entity, query.after.id, query.limit + 1],
-          );
+        ? await c.query<EntityRow>(SNAPSHOT_FIRST_PAGE_SQL, [read, query.limit + 1])
+        : await c.query<EntityRow>(SNAPSHOT_NEXT_PAGE_SQL, [
+            read,
+            query.after.siteId,
+            query.after.entity,
+            query.after.id,
+            query.limit + 1,
+          ]);
     const page = rows.slice(0, query.limit);
     const last = page[page.length - 1];
     return {

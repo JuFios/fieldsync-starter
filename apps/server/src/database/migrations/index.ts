@@ -9,6 +9,7 @@ import { LogLifecycleIndexes1796169600000 } from './1796169600000-log-lifecycle-
 import { KeepTombstones1796256000000 } from './1796256000000-keep-tombstones';
 import { RetiredClients1796342400000 } from './1796342400000-retired-clients';
 import { TokenHashes1796428800000 } from './1796428800000-token-hashes';
+import { ChangeLogSiteIndex1796515200000 } from './1796515200000-change-log-site-index';
 
 /** All migrations, oldest first. Listed explicitly so the build output needs no file globbing. */
 export const MIGRATIONS = [
@@ -23,4 +24,5 @@ export const MIGRATIONS = [
   KeepTombstones1796256000000,
   RetiredClients1796342400000,
   TokenHashes1796428800000,
+  ChangeLogSiteIndex1796515200000,
 ];
