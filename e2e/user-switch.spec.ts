@@ -145,10 +145,13 @@ for (const who of ['another user', 'the same user'] as const) {
       await context.setOffline(true);
       // The other tab cannot run for a while (a suspended background tab, or one busy with a long
       // task): it learns of the sign-out only after the user signed in again here.
-      const busy = late.evaluate(() => {
-        const until = Date.now() + 6_000;
+      const busyFor = 6_000;
+      // Taken before the tab starts its task, so it ends no sooner than this.
+      const busyUntil = Date.now() + busyFor;
+      const busy = late.evaluate((ms) => {
+        const until = Date.now() + ms;
         while (Date.now() < until);
-      });
+      }, busyFor);
       await here.getByRole('button', { name: 'Sign out' }).click();
       // Signed in again on the form the sign-out shows (offline, the page cannot be reloaded).
       await here.getByPlaceholder('token').fill(second.token);
@@ -160,6 +163,8 @@ for (const who of ['another user', 'the same user'] as const) {
         await here.getByRole('button', { name: 'Create' }).click();
         await expect(here.getByText('1 pending')).toBeVisible();
       }
+      // Otherwise the other tab learned of the sign-out in time, and this test proves nothing.
+      expect(Date.now(), 'signed in again while the other tab was still busy').toBeLessThan(busyUntil);
       await busy;
 
       // The late tab takes up the session signed in now instead of deleting it.
