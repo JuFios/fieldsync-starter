@@ -30,6 +30,7 @@ describe('PullService', () => {
   let head: number;
   let floor: number;
   let lastMutationId: number | undefined;
+  let clientOwner: string;
 
   beforeEach(async () => {
     db = mockDb();
@@ -37,6 +38,7 @@ describe('PullService', () => {
     head = 0;
     floor = 0;
     lastMutationId = undefined;
+    clientOwner = TECH.id;
     db.inTx.query.mockImplementation((sql, params) => {
       if (sql.includes('FROM log_head')) {
         return Promise.resolve(result([{ head: String(head), floor: String(floor) }]));
@@ -49,7 +51,9 @@ describe('PullService', () => {
       }
       if (sql.includes('FROM clients')) {
         return Promise.resolve(
-          result(lastMutationId === undefined ? [] : [{ last_mutation_id: String(lastMutationId) }]),
+          result(
+            lastMutationId === undefined ? [] : [{ last_mutation_id: String(lastMutationId), user_id: clientOwner }],
+          ),
         );
       }
       return Promise.reject(new Error(`unexpected query: ${sql}`));
@@ -123,12 +127,22 @@ describe('PullService', () => {
   it('returns the client last mutation id, 0 for an unknown client and when none is asked for', async () => {
     lastMutationId = 9;
     await expect(pull.pull(TECH, 0, 500, CLIENT)).resolves.toMatchObject({ lastMutationId: 9 });
-    expect(db.inTx.query).toHaveBeenCalledWith('SELECT last_mutation_id FROM clients WHERE client_id = $1', [CLIENT]);
+    expect(db.inTx.query).toHaveBeenCalledWith('SELECT last_mutation_id, user_id FROM clients WHERE client_id = $1', [
+      CLIENT,
+    ]);
     lastMutationId = undefined;
     await expect(pull.pull(TECH, 0, 500, OTHER_CLIENT)).resolves.toMatchObject({ lastMutationId: 0 });
     db.inTx.query.mockClear();
     await expect(pull.pull(TECH, 0, 500)).resolves.toMatchObject({ lastMutationId: 0 });
     expect(db.inTx.query.mock.calls.some(([sql]) => sql.includes('FROM clients'))).toBe(false);
+  });
+
+  it("refuses another user's client id with 403 CLIENT_FORBIDDEN and returns no page", async () => {
+    lastMutationId = 9;
+    clientOwner = 'someone-else';
+    const err = await pull.pull(TECH, 0, 500, CLIENT).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'CLIENT_FORBIDDEN' });
+    expect((err as ProblemException).getStatus()).toBe(403);
   });
 
   it('answers 410 RESET_REQUIRED with the floor for a cursor below the floor of the log', async () => {

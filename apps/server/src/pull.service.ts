@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import {
   asLastMutationId,
   asVersion,
@@ -7,7 +7,7 @@ import {
   type LastMutationId,
   type PullResponse,
 } from '@fieldsync/sync-core';
-import { AccessService } from './access';
+import { AccessService, clientForbidden } from './access';
 import type { AuthUser } from './auth';
 import { Db, type TxSql } from './db';
 import { isTransient, retryLater } from './db-errors';
@@ -24,6 +24,8 @@ interface LogRow {
 
 @Injectable()
 export class PullService {
+  private readonly logger = new Logger(PullService.name);
+
   constructor(
     private readonly db: Db,
     private readonly access: AccessService,
@@ -87,11 +89,17 @@ export class PullService {
 
     let lastMutationId: LastMutationId = 0;
     if (clientId) {
-      const res = await c.query<{ last_mutation_id: string }>(
-        `SELECT last_mutation_id FROM clients WHERE client_id = $1`,
+      const res = await c.query<{ last_mutation_id: string; user_id: string }>(
+        `SELECT last_mutation_id, user_id FROM clients WHERE client_id = $1`,
         [clientId],
       );
-      lastMutationId = res.rows.length ? asLastMutationId(Number(res.rows[0].last_mutation_id)) : 0;
+      const client = res.rows[0];
+      // Another user's client id is refused (F-33); one nobody has used yet has handled nothing.
+      if (client && client.user_id !== user.id) {
+        this.logger.warn(`User ${user.id} was refused client ${clientId}, which belongs to another user`);
+        throw clientForbidden(clientId);
+      }
+      lastMutationId = client ? asLastMutationId(Number(client.last_mutation_id)) : 0;
     }
 
     return {

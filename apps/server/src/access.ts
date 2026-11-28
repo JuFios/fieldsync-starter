@@ -1,6 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { HttpStatus, Injectable } from '@nestjs/common';
+import type { ClientId } from '@fieldsync/sync-core';
 import type { AuthUser } from './auth';
 import type { Sql } from './db';
+import { ProblemException } from './problem';
 
 /**
  * Site ids the user may read and write, read through `q`. Admins can access every site; anyone else
@@ -29,4 +31,12 @@ export class AccessService {
   sites(q: Sql, user: AuthUser): Promise<string[]> {
     return accessibleSites(q, user);
   }
+}
+
+/**
+ * A client id belongs to the user who used it first (F-33): another user's request under it is
+ * refused, so nobody can take the owner's next mutation id or read its last one.
+ */
+export function clientForbidden(clientId: ClientId): ProblemException {
+  return new ProblemException(HttpStatus.FORBIDDEN, 'CLIENT_FORBIDDEN', `Client ${clientId} belongs to another user`);
 }

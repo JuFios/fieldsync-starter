@@ -82,7 +82,7 @@ describeWithDb('client retirement', () => {
     expect(push1.status).toBe(410);
   });
 
-  it("answers another user's id as unknown and leaves it working", async () => {
+  it("refuses another user's id and leaves it working", async () => {
     const { site, tech } = await setUp();
     const other = await ctx.fixtures.technician(site);
     const client = randomUUID();
@@ -91,8 +91,8 @@ describeWithDb('client retirement', () => {
     const res = await retire(other, client);
 
     expect({ status: res.status, code: (res.body as unknown as { code: string }).code }).toEqual({
-      status: 404,
-      code: 'NOT_FOUND',
+      status: 403,
+      code: 'CLIENT_FORBIDDEN',
     });
     const next = await push(tech, client, [create(2, site, 'still mine')]);
     expect(next.body.results[0]?.status).toBe('applied');

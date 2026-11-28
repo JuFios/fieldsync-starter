@@ -137,9 +137,9 @@ describe('PushService', () => {
       expect(tables.retired).toBe(true);
     });
 
-    it("answers 404 for another user's client and changes nothing", async () => {
+    it("refuses another user's client with 403 and changes nothing", async () => {
       tables.owner = 'someone-else';
-      await expect(push.retire(USER, CLIENT)).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+      await expect(push.retire(USER, CLIENT)).rejects.toMatchObject({ code: 'CLIENT_FORBIDDEN', status: 403 });
       expect(tables.retired).toBe(false);
     });
 
@@ -268,6 +268,17 @@ describe('PushService', () => {
       const res = await push.push(USER, { clientId: CLIENT, mutations: [mutation(1)] });
       expect(res.results).toEqual([{ id: 1, status: 'applied' }]);
       expect(notify).not.toHaveBeenCalled();
+    });
+
+    it("refuses a push under another user's client id before it applies anything", async () => {
+      tables.owner = 'someone-else';
+      tables.last = 1;
+      await expect(push.push(USER, { clientId: CLIENT, mutations: [mutation(2)] })).rejects.toMatchObject({
+        code: 'CLIENT_FORBIDDEN',
+        status: 403,
+      });
+      expect(apply).not.toHaveBeenCalled();
+      expect(tables.last).toBe(1);
     });
 
     it('answers a copy whose result has expired as a duplicate', async () => {

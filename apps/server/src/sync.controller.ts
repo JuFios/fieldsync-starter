@@ -4,8 +4,8 @@ import {
   ApiBearerAuth,
   ApiConflictResponse,
   ApiCreatedResponse,
+  ApiForbiddenResponse,
   ApiGoneResponse,
-  ApiNotFoundResponse,
   ApiHeader,
   ApiInternalServerErrorResponse,
   ApiOkResponse,
@@ -95,6 +95,10 @@ export class SyncController {
     description: 'The client id was retired (CLIENT_RETIRED, details.lastMutationId): continue under the new id.',
     type: ProblemDto,
   })
+  @ApiForbiddenResponse({
+    description: 'The client id belongs to another user (CLIENT_FORBIDDEN): nothing was applied.',
+    type: ProblemDto,
+  })
   @ApiPayloadTooLargeResponse({ description: 'The body exceeds JSON_BODY_LIMIT_BYTES.', type: ProblemDto })
   @ApiServiceUnavailableResponse({
     description: 'A transient database failure (TRANSIENT, Retry-After); the mutations before it were applied.',
@@ -117,7 +121,7 @@ export class SyncController {
     description: 'A client id that is not a UUID (code BAD_REQUEST); or an unsupported protocol version, as above.',
     type: ProblemDto,
   })
-  @ApiNotFoundResponse({ description: 'The id belongs to another user.', type: ProblemDto })
+  @ApiForbiddenResponse({ description: 'The id belongs to another user (CLIENT_FORBIDDEN).', type: ProblemDto })
   @ApiServiceUnavailableResponse({
     description: 'A transient database failure (TRANSIENT, Retry-After).',
     type: ProblemDto,
@@ -134,6 +138,7 @@ export class SyncController {
   })
   @ApiOkResponse({ type: PullResponseDto })
   @ApiBadRequestResponse({ description: 'A cursor, limit or client id that is not valid.', type: ProblemDto })
+  @ApiForbiddenResponse({ description: 'The client id belongs to another user (CLIENT_FORBIDDEN).', type: ProblemDto })
   @ApiGoneResponse({
     description:
       'The cursor is below the floor of the change log (RESET_REQUIRED, details.floor): reload the state from GET /sync/snapshot.',

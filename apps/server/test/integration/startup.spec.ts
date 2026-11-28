@@ -138,8 +138,18 @@ describeWithDb('server startup', () => {
           Object.keys(
             (res.body.paths[path][method] as unknown as { responses: Record<string, unknown> }).responses,
           ).sort();
-        expect(responses('/sync/push', 'post')).toEqual(['201', '400', '401', '409', '410', '413', '500', '503']);
-        expect(responses('/sync/pull', 'get')).toEqual(['200', '400', '401', '410', '500', '503']);
+        expect(responses('/sync/push', 'post')).toEqual([
+          '201',
+          '400',
+          '401',
+          '403',
+          '409',
+          '410',
+          '413',
+          '500',
+          '503',
+        ]);
+        expect(responses('/sync/pull', 'get')).toEqual(['200', '400', '401', '403', '410', '500', '503']);
         expect(responses('/sync/snapshot', 'get')).toEqual(['200', '400', '401', '410', '500', '503']);
         const snapshot = res.body.paths['/sync/snapshot'].get.parameters ?? [];
         expect(snapshot.map((p) => [p.name, p.in, p.required ?? false]).sort()).toEqual([

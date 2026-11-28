@@ -11,7 +11,7 @@ import {
   type ReceivedMutation,
   type Rejection,
 } from '@fieldsync/sync-core';
-import { AccessService } from './access';
+import { AccessService, clientForbidden } from './access';
 import type { AuthUser } from './auth';
 import { Clock } from './clock';
 import { Db, type TxSql } from './db';
@@ -82,7 +82,7 @@ export class PushService {
    * handled ones are still answered). Idempotent; an id nobody used yet is recorded as retired, so it
    * can never be used. Takes the client's row lock like a push, so a push in progress finishes first.
    * Returns the last mutation id the server handled under it, which no later request can change.
-   * An id another user owns is answered 404, as if it did not exist.
+   * An id another user owns is refused with 403 CLIENT_FORBIDDEN, as in push and pull.
    */
   async retire(user: AuthUser, clientId: ClientId): Promise<{ lastMutationId: LastMutationId }> {
     const { rows } = await this.db
@@ -96,7 +96,7 @@ export class PushService {
       .catch((err: unknown) => {
         throw isTransient(err) ? retryLater() : err;
       });
-    if (rows.length === 0) throw new ProblemException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'No such client');
+    if (rows.length === 0) throw this.refuse(user, clientId);
     return { lastMutationId: asLastMutationId(Number(rows[0].last_mutation_id)) };
   }
 
@@ -117,13 +117,8 @@ export class PushService {
    */
   private async applyOne(c: TxSql, user: AuthUser, clientId: ClientId, m: ReceivedMutation): Promise<Outcome> {
     const { last, ownerId, retired } = await this.lockClient(c, clientId, user.id);
-    if (m.id <= last) {
-      // Only the client's owner learns how its mutations ended (their rejections carry stored data).
-      // That another user can push under this client id at all is a known defect (F-33).
-      const result: MutationResult =
-        ownerId === user.id ? await this.previousResult(c, clientId, m.id) : { id: m.id, status: 'duplicate' };
-      return { result, touched: [] };
-    }
+    if (ownerId !== user.id) throw this.refuse(user, clientId);
+    if (m.id <= last) return { result: await this.previousResult(c, clientId, m.id), touched: [] };
     if (retired) {
       // Its owner continues under another id: nothing new is applied under this one, so a late copy
       // of an old request cannot apply a mutation the client has since sent again under the new id.
@@ -179,6 +174,12 @@ export class PushService {
     });
     if (result.status === 'applied' && version !== undefined) result = { ...result, version: asVersion(version) };
     return { result, touched: [...new Set(entries.map((e) => e.siteId))] };
+  }
+
+  /** A request under another user's client id: logged as a security event (without any secret), refused. */
+  private refuse(user: AuthUser, clientId: ClientId): ProblemException {
+    this.logger.warn(`User ${user.id} was refused client ${clientId}, which belongs to another user`);
+    return clientForbidden(clientId);
   }
 
   /**
