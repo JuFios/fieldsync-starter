@@ -1,6 +1,7 @@
 import { deleteDB, openDB, type DBSchema, type IDBPDatabase, type IDBPTransaction, type StoreNames } from 'idb';
 import {
   changedMeta,
+  stateChangeError,
   MUTATION_FORMAT_VERSION,
   restartedQueue,
   type NewMutation,
@@ -118,6 +119,28 @@ const STEPS = [
   },
 ] as const satisfies readonly UpgradeStep[];
 
+/**
+ * The database holds a newer local schema than this code knows: a newer app upgraded it, and this one
+ * is out of date (a page loaded before the update, or a cached copy). Nothing in it was changed;
+ * loading the current app opens it.
+ */
+export class LocalSchemaTooNew extends Error {
+  constructor(
+    /** The version of the stored schema. */
+    readonly found: number,
+    /** The newest version this code can open. */
+    readonly supported: number,
+  ) {
+    super(`The local database has schema ${found}; this app knows up to ${supported}`);
+    this.name = 'LocalSchemaTooNew';
+  }
+}
+
+/** Whether opening failed because the stored version is higher than the one asked for. */
+function isVersionError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'VersionError';
+}
+
 /** Why an open storage stopped working. */
 export type StorageClosedReason =
   /** Another tab opened a newer local schema (a newer app); this one closed so that tab can go on. */
@@ -212,6 +235,13 @@ export class IdbSyncStorage implements SyncStorage {
       terminated: () => {
         if (closedBy === undefined) options.onClosed?.('terminated');
       },
+    }).catch(async (err: unknown) => {
+      if (!isVersionError(err)) throw err;
+      // Listed, not opened: opening it without a version would create it anew had another tab
+      // deleted it meanwhile (signing out). Gone or no newer by then, the refusal is reported as is.
+      const found = (await globalThis.indexedDB.databases()).find((d) => d.name === name)?.version;
+      if (found === undefined || found <= target) throw err;
+      throw new LocalSchemaTooNew(found, target);
     });
     const storage = new IdbSyncStorage(db);
     await storage.finishLegacyImport(options.legacy);
@@ -298,6 +328,8 @@ export class IdbSyncStorage implements SyncStorage {
   }
 
   async commit(change: StateChange): Promise<void> {
+    const refused = stateChangeError(change);
+    if (refused) throw refused;
     const tx = this.db.transaction(['meta', 'base', 'pending', 'rejections'], 'readwrite', {
       durability: change.durability ?? 'strict',
     });

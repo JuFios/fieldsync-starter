@@ -1,12 +1,15 @@
 import 'fake-indexeddb/auto';
+import fc from 'fast-check';
 import { openDB } from 'idb';
 import {
   asVersion,
   IdbSyncStorage,
   LOCAL_SCHEMA_VERSION,
+  LocalSchemaTooNew,
   localStorageLegacy,
   SyncClient,
   type PullResponse,
+  type Change,
   type PushResponse,
   type SnapshotPage,
   type StorageClosedReason,
@@ -272,6 +275,56 @@ describe('IdbSyncStorage', () => {
       newer.close();
     });
 
+    it('refuses to open a newer local schema as a schema too new, and leaves its queue as it is', async () => {
+      const name = fresh();
+      const first = await open(name);
+      await first.enqueue({ name: 'ticket.create', args: { id: ticket(1) }, queuedAt: 't0' });
+      first.close();
+      // A newer app upgraded the database (raw IndexedDB: this code knows no step 1 → 2).
+      (await openDB(name, LOCAL_SCHEMA_VERSION + 1)).close();
+
+      const refused = await IdbSyncStorage.open(name).then(
+        () => null,
+        (err: unknown) => err,
+      );
+      expect(refused).toBeInstanceOf(LocalSchemaTooNew);
+      expect(refused).toMatchObject({ found: LOCAL_SCHEMA_VERSION + 1, supported: LOCAL_SCHEMA_VERSION });
+      const stored = await openDB(name);
+      try {
+        expect(stored.version).toBe(LOCAL_SCHEMA_VERSION + 1);
+        expect(await stored.count('pending' as never)).toBe(1);
+      } finally {
+        stored.close();
+      }
+    });
+
+    it('creates no database when a newer one is deleted while its version is looked up', async () => {
+      const name = fresh();
+      (await openDB(name, LOCAL_SCHEMA_VERSION + 1)).close();
+      // Another tab signs out right when this open is refused: the deletion is queued before
+      // anything this open does next.
+      // eslint-disable-next-line @typescript-eslint/unbound-method -- called with its factory below
+      const original = IDBFactory.prototype.open;
+      const spy = jest.spyOn(IDBFactory.prototype, 'open').mockImplementation(function (
+        this: IDBFactory,
+        n: string,
+        version?: number,
+      ) {
+        const request = original.call(this, n, version);
+        if (n === name && version !== undefined) {
+          request.addEventListener('error', () => void indexedDB.deleteDatabase(name));
+        }
+        return request;
+      });
+      try {
+        await expect(IdbSyncStorage.open(name)).rejects.toThrow();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect((await indexedDB.databases()).map((d) => d.name)).not.toContain(name);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
     it('waits for an older connection that does not close, and reports that it is blocked', async () => {
       const name = fresh();
       // A connection without a versionchange handler, as an app that ignores it would hold.
@@ -286,6 +339,79 @@ describe('IdbSyncStorage', () => {
       expect(blocked).toBe(true);
       stubborn.close();
       (await newer).close();
+    });
+  });
+
+  describe('a pull page with several changes of one row', () => {
+    /** A server whose log holds `page` after an empty start: the second sync pulls it in one page. */
+    function serverWith(page: () => Change[]): Transport {
+      let pulls = 0;
+      return {
+        push: () => Promise.reject(new Error('nothing is queued')),
+        pull: (from): Promise<PullResponse> => {
+          pulls += 1;
+          const changes = pulls === 1 ? [] : page();
+          const head = asVersion(changes.at(-1)?.version ?? from);
+          return Promise.resolve({ changes, nextCursor: head, hasMore: false, lastMutationId: 0, head });
+        },
+        snapshot: (): Promise<SnapshotPage> =>
+          Promise.resolve({ watermark: asVersion(0), head: asVersion(0), rows: [], next: null }),
+      };
+    }
+    const change = (version: number, id: string, data: Record<string, unknown> | null): Change => ({
+      version: asVersion(version),
+      entity: 'ticket',
+      id,
+      siteId: SITE,
+      op: data ? 'put' : 'del',
+      data,
+    });
+
+    /** Syncs twice (a snapshot, then the page), then reads the rows as a reload finds them. */
+    async function rowsAfterReload(page: () => Change[]): Promise<Map<string, unknown>> {
+      const name = fresh();
+      const client = new SyncClient({ clientId: CLIENT_ID, transport: serverWith(page), storage: await open(name) });
+      try {
+        await client.sync();
+        await client.sync();
+      } finally {
+        client.dispose();
+      }
+      const reloaded = new SyncClient({ clientId: CLIENT_ID, transport: offline, storage: await open(name) });
+      try {
+        await reloaded.ready;
+        return reloaded.view();
+      } finally {
+        reloaded.dispose();
+      }
+    }
+
+    it('keeps a row deleted after the change that created it, and the last edit of an edited one', async () => {
+      const rows = await rowsAfterReload(() => [
+        change(1, 'a', { id: 'a', title: 'created' }),
+        change(2, 'b', { id: 'b', title: 'first' }),
+        change(3, 'a', { id: 'a', title: 'edited' }),
+        change(4, 'a', null),
+        change(5, 'b', { id: 'b', title: 'second' }),
+      ]);
+      expect(rows).toEqual(new Map([['ticket/b', { id: 'b', title: 'second' }]]));
+    });
+
+    it('stores what the log says in its order, for any changes of a few rows', async () => {
+      const ids = ['a', 'b', 'c'];
+      const step = fc.record({ id: fc.constantFrom(...ids), put: fc.boolean(), title: fc.string({ maxLength: 3 }) });
+      await fc.assert(
+        fc.asyncProperty(fc.array(step, { minLength: 1, maxLength: 12 }), async (steps) => {
+          const page = steps.map((s, i) => change(i + 1, s.id, s.put ? { id: s.id, title: s.title } : null));
+          const expected = new Map<string, unknown>();
+          for (const c of page) {
+            if (c.data) expected.set(`ticket/${c.id}`, c.data);
+            else expected.delete(`ticket/${c.id}`);
+          }
+          expect(await rowsAfterReload(() => page)).toEqual(expected);
+        }),
+        { numRuns: 50 },
+      );
     });
   });
 

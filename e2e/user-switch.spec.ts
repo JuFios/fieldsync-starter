@@ -84,3 +84,148 @@ test('signing out leaves no FieldSync data in the browser, and asks first when c
     await context.close();
   }
 });
+
+test('signing out counts the changes another tab stored before this tab was told of them', async ({
+  browser,
+  world,
+}) => {
+  const site = await world.site('Sign out, two tabs');
+  const tech = await world.technician(site);
+  const context = await browser.newContext();
+  try {
+    const here = await context.newPage();
+    await signIn(here, tech.token);
+    await expect(here.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+
+    // The other tab's messages to this one are lost, as when the change is signed out before they
+    // arrive: only what is stored tells this tab about it.
+    const other = await context.newPage();
+    await other.addInitScript(() => {
+      BroadcastChannel.prototype.postMessage = () => undefined;
+    });
+    await other.goto('/');
+    await context.setOffline(true);
+    await other.getByPlaceholder('New ticket title').fill('Made in the other tab');
+    await other.locator('form input').nth(1).fill(site);
+    await other.getByRole('button', { name: 'Create' }).click();
+    await expect(other.getByText('1 pending')).toBeVisible();
+    await expect(here.getByText('0 pending')).toBeVisible();
+
+    const asked: string[] = [];
+    here.on('dialog', (dialog) => {
+      asked.push(dialog.message());
+      void dialog.dismiss();
+    });
+    await here.getByRole('button', { name: 'Sign out' }).click();
+    await expect.poll(() => asked).toEqual(['1 changes are not synced yet and will be lost. Sign out?']);
+    // Declined: still signed in, and the change is still stored.
+    await expect(here.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+    await expect(other.getByRole('link', { name: 'Made in the other tab' })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+for (const who of ['another user', 'the same user'] as const) {
+  test(`a tab that learns of a sign-out late keeps the session ${who} started since`, async ({ browser, world }) => {
+    const site = await world.site(`Late sign-out, ${who}`);
+    const first = await world.technician(site);
+    const second = who === 'the same user' ? first : await world.technician(site);
+    const context = await browser.newContext();
+    try {
+      const here = await context.newPage();
+      await signIn(here, first.token);
+      await expect(here.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+      const late = await context.newPage();
+      await late.goto('/');
+      await expect(late.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+
+      // Offline, so the change below stays only in the queue (set now: the browser applies it to the
+      // other tab too, which waits for it while busy).
+      await context.setOffline(true);
+      // The other tab cannot run for a while (a suspended background tab, or one busy with a long
+      // task): it learns of the sign-out only after the user signed in again here.
+      const busyFor = 6_000;
+      // Taken before the tab starts its task, so it ends no sooner than this.
+      const busyUntil = Date.now() + busyFor;
+      const busy = late.evaluate((ms) => {
+        const until = Date.now() + ms;
+        while (Date.now() < until);
+      }, busyFor);
+      await here.getByRole('button', { name: 'Sign out' }).click();
+      // Signed in again on the form the sign-out shows (offline, the page cannot be reloaded).
+      await here.getByPlaceholder('token').fill(second.token);
+      await here.getByRole('button', { name: 'Sign in' }).click();
+      if (who === 'another user') {
+        // Another user's database opens at once; the same user's waits for the deletion.
+        await here.getByPlaceholder('New ticket title').fill('Made after signing in again');
+        await here.locator('form input').nth(1).fill(site);
+        await here.getByRole('button', { name: 'Create' }).click();
+        await expect(here.getByText('1 pending')).toBeVisible();
+      }
+      // Otherwise the other tab learned of the sign-out in time, and this test proves nothing.
+      expect(Date.now(), 'signed in again while the other tab was still busy').toBeLessThan(busyUntil);
+      await busy;
+
+      // The late tab takes up the session signed in now instead of deleting it.
+      await expect(late.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+      await expect(late.getByRole('button', { name: 'Sign in' })).toHaveCount(0);
+      await expect(here.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+      await expect(here.getByRole('button', { name: 'Sign in' })).toHaveCount(0);
+      if (who === 'another user') {
+        await expect(late.getByRole('link', { name: 'Made after signing in again' })).toBeVisible();
+        await expect(here.getByText('1 pending')).toBeVisible();
+      }
+      const databases = await here.evaluate(async () =>
+        (await indexedDB.databases()).map((d) => d.name).filter((n) => n?.startsWith('fieldsync')),
+      );
+      expect(databases).toHaveLength(1);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+test('a tab that still reads the old token when it learns of a sign-out signs out too', async ({ browser, world }) => {
+  const site = await world.site('Stale sign-out');
+  const tech = await world.technician(site);
+  const context = await browser.newContext();
+  try {
+    const here = await context.newPage();
+    await signIn(here, tech.token);
+    await expect(here.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+
+    // Another tab's localStorage is updated asynchronously: in this tab it lags behind by two
+    // seconds, so the deletion reaches it while it still reads the token of the session signed out.
+    const lagging = await context.newPage();
+    await lagging.addInitScript(() => {
+      const seen = new Map<string, string | null>();
+      // eslint-disable-next-line @typescript-eslint/unbound-method -- called with its storage below
+      const getItem = Storage.prototype.getItem;
+      Storage.prototype.getItem = function (this: Storage, key: string) {
+        return seen.has(key) ? (seen.get(key) ?? null) : getItem.call(this, key);
+      };
+      addEventListener('storage', (event) => {
+        if (event.key === null) return;
+        const key = event.key;
+        if (!seen.has(key)) seen.set(key, event.oldValue);
+        setTimeout(() => seen.delete(key), 2_000);
+      });
+    });
+    await lagging.goto('/');
+    await expect(lagging.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+
+    await here.getByRole('button', { name: 'Sign out' }).click();
+    await expect(here.getByRole('button', { name: 'Sign in' })).toBeVisible();
+    await expect(lagging.getByRole('button', { name: 'Sign in' })).toBeVisible();
+    // Nothing of the signed-out user stays: no tab opened their database again.
+    await here.waitForTimeout(2_500);
+    await expect(lagging.getByRole('button', { name: 'Sign in' })).toBeVisible();
+    const databases = await here.evaluate(async () =>
+      (await indexedDB.databases()).map((d) => d.name).filter((n) => n?.startsWith('fieldsync')),
+    );
+    expect(databases).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});

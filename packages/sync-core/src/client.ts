@@ -128,6 +128,24 @@ function applyChanges(state: Map<string, Row>, changes: PullResponse['changes'])
 }
 
 /**
+ * What a pull page leaves of each row it changes, in the order of the log: a row created or edited
+ * and then deleted in one page is deleted, and only its last edit is kept.
+ */
+function rowsAfter(changes: PullResponse['changes']): { put: Array<[string, Row]>; removed: string[] } {
+  const last = new Map<string, Row | null>();
+  for (const change of changes) {
+    last.set(`${change.entity}/${change.id}`, change.op === 'put' && change.data ? change.data : null);
+  }
+  const put: Array<[string, Row]> = [];
+  const removed: string[] = [];
+  for (const [key, row] of last) {
+    if (row) put.push([key, row]);
+    else removed.push(key);
+  }
+  return { put, removed };
+}
+
+/**
  * Why the last sync failed: the server's problem code, NETWORK when the request failed without an
  * answer, TIMEOUT when no answer came within the request timeout, STORAGE when the client's storage
  * refused to keep what the server said.
@@ -467,6 +485,19 @@ export class SyncClient {
 
   get pendingCount(): number {
     return this.pending.length;
+  }
+
+  /**
+   * How many queued mutations the server has not applied yet, read from the storage: what deleting
+   * the storage (signing out) would lose. It counts what other tabs queued before this one was told,
+   * which {@link pendingCount} does not, and leaves out what the server applied and the client only
+   * waits to pull. Rejects with a {@link StorageFailure} when the queue cannot be read.
+   */
+  async unsyncedCount(): Promise<number> {
+    await this.ready;
+    if (this.broken) throw this.broken;
+    const { pending } = await this.readQueue();
+    return pending.filter(isUnsent).length;
   }
 
   /** See {@link SyncIndicator}. */
@@ -992,13 +1023,7 @@ export class SyncClient {
       first ??= resp;
       // What waited for a pull was handled before this one started, so before its first page.
       const settled = this.settled(resp, resp.nextCursor, first.head, first);
-      const put: Array<[string, Row]> = [];
-      const removed: string[] = [];
-      for (const change of resp.changes) {
-        const key = `${change.entity}/${change.id}`;
-        if (change.op === 'put' && change.data) put.push([key, change.data]);
-        else removed.push(key);
-      }
+      const { put, removed } = rowsAfter(resp.changes);
       await this.commitSynced({
         base: { put, delete: removed },
         pending: { delete: settled.dropped },

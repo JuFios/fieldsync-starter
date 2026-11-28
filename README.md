@@ -672,8 +672,11 @@ being retired), `base` (the server's rows), `pending` (the queue, keyed by a gen
 transaction commits once it has no pending request: MDN, `idb` "Transaction lifetime") and aborts on
 any failure; queue writes use `durability: 'strict'`, pull pages and snapshots, which the server can
 send again, `relaxed`. A mutation gets its id in the transaction that queues it and is shown only
-once stored: what the user sees survives a reload. `MemoryStorage` implements the same interface for
-tests and the simulation.
+once stored: what the user sees survives a reload. A pull page is stored as what each row ends as in
+the log's order: a row created or edited and then deleted in one page is deleted, and both storages
+refuse a change that puts and deletes one row, whose result would depend on the order they apply it
+in (before, IndexedDB applied every delete first, so such a row came back after a reload).
+`MemoryStorage` implements the same interface for tests and the simulation.
 
 A write the storage refuses (a full quota) rejects: the client reports `STORAGE` with the status
 `error`, a mutation it cannot store is not shown and its `mutate` rejects, and a transaction is
@@ -687,7 +690,15 @@ client id. The name does not contain the token, and a first sign-in works offlin
 `/me` would need the network). Signing out, confirmed when changes are not synced, removes the token
 and deletes every FieldSync database; a start with nobody signed in deletes any left behind, and
 other tabs close on the deletion and show the sign-in form (e2e `user-switch.spec.ts`). Keeping a
-signed-out user's database would leave their data in the browser.
+signed-out user's database would leave their data in the browser. What is not synced is counted in
+the stored queue (`unsyncedCount`, without what the server already applied), so a change another
+tab stored but has not announced yet is asked about too; rejections the user has not dismissed are
+discarded with the rest. A tab that learns of a sign-out late (suspended, or busy) may do so after
+the user signed in again: it takes up the session stored by then instead of signing out, and a
+deletion first checks, right before it starts, that nobody is signed in. Tabs see each other's
+`localStorage` writes asynchronously, so every sign-in stores an id of its own next to the token
+(`BrowserSession`): a tab that still reads the session it was told is signed out takes that for a
+late read, not for the same user signing in again, and signs out too.
 
 | Point a page can close at | What the client does after the reload |
 |---|---|
@@ -755,7 +766,7 @@ process until the process manager kills it (Docker: after 10 s by default).
 
 **Status.** `indicator`: `synced`, `pending`, `offline`, `rejected` (until the user dismisses the
 rejections), plus `loading`, `error` (the storage refuses writes) and `update-required`. The pages get
-the client once it has loaded the stored state, so signing out knows what is not synced yet; a change
+the client once it has loaded the stored state, so signing out can ask the queue; a change
 the browser refuses to store goes back into its form, to be saved again (e2e
 `offline-client.spec.ts`).
 
@@ -766,6 +777,14 @@ on the server (`DELETE /sync/clients/:clientId`, owner only; from then on the id
 410 `CLIENT_RETIRED`, while copies of handled mutations still get their results) and continues under
 a new id: unsent mutations up to the last id handled under the old one wait for a pull, the others
 are renumbered from 1.
+
+*Deliberately not hardened.* The last id `DELETE` answers is final only while every instance that
+accepts pushes knows retired ids: an instance of a release before them would still apply a late copy
+of an old request under the retired id, and the client would send that mutation again under the new
+one. A rolling update from such a release therefore stops pushes on the old instances first, as it
+already stops their GC (see [3.3.6](#change-log-lifecycle-336)). A database trigger refusing to raise
+a retired id's last mutation id would hold for any release, but costs a migration and its tests for a
+case that only an update across that release can produce.
 
 **Options considered.** `localStorage` (synchronous, small, no transactions); a client id per tab
 (a closed tab's queue is stranded); a SharedWorker owning the queue (missing on Safari before 16 and
@@ -792,6 +811,12 @@ the other). Nothing is lost, but for an idle client with a healthy stream that n
 bound: it comes when one of its tabs queues a change, its stream reopens, the device comes back
 online, the page reloads or another tab takes the lead. Signing out with unsynced changes discards
 them after a confirmation.
+
+*Deliberately not hardened.* The check that nobody signed in and the start of the deletion are not
+one step across tabs: a sign-in in another tab within the few milliseconds between them would lose
+that session's database, and that tab would show the sign-in form while its token stays stored. Closing that gap takes a lock shared by signing in and deleting, and the
+gap needs a tab that learns of a sign-out late and a sign-in that lands at that moment; the check
+already covers a tab that wakes up any time after the sign-in.
 
 ### Schema evolution (3.3.7)
 
@@ -820,7 +845,10 @@ for a reload, so the upgrade is never kept waiting by this app's handler. A conn
 close on `versionchange` blocks the open of the newer version: meanwhile the app says to close the
 other tab, and it goes on once that tab is closed. The browser reports this (`blocked`) only for an
 open that raises the version, so with the first local schema it cannot happen yet; it starts to apply
-with the release that adds the second.
+with the release that adds the second. An app older than the schema on the device (a page loaded
+before an update, or a cached copy) cannot open it (`VersionError`): it leaves the database as it is
+and asks to reload for the current version, which finds its queue intact (`LocalSchemaTooNew`, e2e
+"says that an update is needed when the app loaded is older than the data on the device").
 
 **Queued mutations.** Each carries the format version of its arguments; a queue written by a newer
 app is kept and not sent (the tab says it needs the update, whether it finds such a mutation when it
@@ -1657,7 +1685,8 @@ work.
   rejection's reason is lost after `MUTATION_RESULT_RETENTION_SECONDS`; push p95 rises by up to
   about 5 ms while the GC collects a large backlog; partitioning the log is the documented way once
   it outgrows the database server's memory; a client released before this change cannot handle
-  `RESET_REQUIRED`; during a rolling update the old instances' GC must be stopped; holes the original
+  `RESET_REQUIRED`; during a rolling update the old instances' GC must be stopped (and, from a release
+  before client id retirement, their pushes); holes the original
   GC left inside the kept log cannot be told apart from versions rolled back under the old sequence,
   so the migration cannot reset the clients they affect.
 - A session waiting for a lock does not notice that its client process died; it ends when it gets

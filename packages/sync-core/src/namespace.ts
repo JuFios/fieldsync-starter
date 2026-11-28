@@ -13,13 +13,28 @@ export async function databaseNameFor(token: string): Promise<string> {
   return `${DATABASE_PREFIX}${hex}`;
 }
 
+/** How {@link deleteSyncDatabases} deletes. */
+export interface DeleteOptions {
+  /** Defaults to the global `indexedDB`. */
+  factory?: IDBFactory;
+  /**
+   * Whether nobody is signed in now. Asked once the databases are listed, right before they are
+   * deleted (nothing is awaited in between): a tab that learns of a sign-out late must not delete the
+   * database of a session signed in since. Defaults to yes.
+   */
+  signedOut?: () => boolean;
+}
+
 /**
  * Deletes every client database of this origin (signing out, or a start with nobody signed in,
- * which also finishes a sign-out a closed page interrupted). Open connections in other tabs get
- * `versionchange` and close (see `IdbSyncStorage`), so the deletion is not kept waiting.
+ * which also finishes a sign-out a closed page interrupted), unless someone signed in by then; resolves
+ * whether it deleted them. Open connections in other tabs get `versionchange` and close (see
+ * `IdbSyncStorage`), so the deletion is not kept waiting.
  */
-export async function deleteSyncDatabases(factory: IDBFactory = globalThis.indexedDB): Promise<void> {
+export async function deleteSyncDatabases(options: DeleteOptions = {}): Promise<boolean> {
+  const factory = options.factory ?? globalThis.indexedDB;
   const databases = await factory.databases();
+  if (options.signedOut && !options.signedOut()) return false;
   await Promise.all(
     databases
       .map((db) => db.name)
@@ -33,4 +48,5 @@ export async function deleteSyncDatabases(factory: IDBFactory = globalThis.index
           }),
       ),
   );
+  return true;
 }

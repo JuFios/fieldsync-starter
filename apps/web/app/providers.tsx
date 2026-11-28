@@ -9,52 +9,79 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
 import {
+  BrowserSession,
   BrowserTabs,
   databaseNameFor,
   deleteSyncDatabases,
   HttpTransport,
   IdbSyncStorage,
+  LocalSchemaTooNew,
   localStorageLegacy,
+  sessionAfter,
   SyncClient,
+  type Session,
   type StorageClosedReason,
 } from '@fieldsync/sync-core';
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
-const TOKEN_KEY = 'fs_token';
+
+/** Who is signed in, as stored in this browser (`localStorage` exists only there). */
+const sessions = () => new BrowserSession(localStorage);
 
 const ClientContext = createContext<SyncClient | null>(null);
 
 /**
  * Why the app cannot work right now, other than being signed out. `blocked` passes: the other tab
- * keeps an older local schema open, and the app goes on once it is closed.
+ * keeps an older local schema open, and the app goes on once it is closed. `outdated`: this app is
+ * older than the data on the device, which it leaves as it is for the current app.
  */
-type Problem = 'storage' | 'superseded' | 'blocked';
+type Problem = 'storage' | 'superseded' | 'blocked' | 'outdated';
 
 export function Providers({ children }: { children: ReactNode }) {
   const [client, setClient] = useState<SyncClient | null>(null);
   // Undefined until localStorage was read (it exists only in the browser).
-  const [token, setToken] = useState<string | null | undefined>(undefined);
+  const [session, setSession] = useState<Session | null | undefined>(undefined);
+  // The session this tab last left, by signing out or told of a sign-out: reading it again is a late
+  // read of that sign-out, not a new sign-in (see `sessionAfter`).
+  const left = useRef<Session | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
+  // While signing out reads what is not synced yet.
+  const [signingOut, setSigningOut] = useState(false);
 
   useEffect(() => {
-    setToken(localStorage.getItem(TOKEN_KEY));
+    setSession(sessions().current());
   }, []);
 
   useEffect(() => {
-    if (token === undefined) return;
-    if (token === null) {
+    if (session === undefined) return;
+    if (session === null) {
       // Nobody is signed in: no user's data may stay in the browser. This also finishes a sign-out
-      // that a closed page interrupted after removing the token.
-      void deleteSyncDatabases().catch(() => setProblem('storage'));
-      return;
+      // that a closed page interrupted after removing the token. A tab that learned of a sign-out
+      // late may run this after the user signed in again in another tab: what is stored decides,
+      // right before deleting, and that session is taken up instead. What this tab left does not
+      // count: still reading it is the sign-out not having reached this tab's localStorage yet.
+      let stopped = false;
+      const now = () => sessionAfter(left.current, sessions().current());
+      void deleteSyncDatabases({ signedOut: () => now() === null })
+        .then((deleted) => {
+          if (!deleted && !stopped) setSession(now());
+        })
+        .catch(() => {
+          if (!stopped) setProblem('storage');
+        });
+      return () => {
+        stopped = true;
+      };
     }
+    const { token } = session;
     // Everything this effect starts is stopped by its cleanup: on unmount, and before it runs again
-    // for another token. Opening is asynchronous, so a cleanup that comes first is remembered and the
+    // for another session. Opening is asynchronous, so a cleanup that comes first is remembered and the
     // late result closed at once.
     let stopped = false;
     let opened: { client: SyncClient; storage: IdbSyncStorage } | undefined;
@@ -63,8 +90,12 @@ export function Providers({ children }: { children: ReactNode }) {
     const onClosed = (reason: StorageClosedReason) => {
       if (stopped) return;
       if (reason === 'deleted') {
-        // Signed out in another tab: that tab removed the token and deletes the database.
-        setToken(null);
+        // Signed out in another tab: that tab removed the token and deletes the database. This tab
+        // may learn of it late (suspended, or busy), after the user signed in again; signed out
+        // here too, it takes up that session then (see above), with a database of the same token
+        // created anew once the deletion is through.
+        left.current = session;
+        setSession(null);
       } else {
         // Without its storage the client can do nothing, but it would keep leading the user's tabs
         // (its lock and its stream): disposed, it lets a tab that can sync take over.
@@ -105,9 +136,10 @@ export function Providers({ children }: { children: ReactNode }) {
         void c.sync();
         // Back online: sync now instead of waiting for the backoff delay.
         window.addEventListener('online', onOnline);
-      } catch {
-        // IndexedDB unavailable (some private modes) or refused: the app cannot keep any work.
-        if (!stopped) setProblem('storage');
+      } catch (err) {
+        // A newer app upgraded the database: this one is out of date. Otherwise IndexedDB is
+        // unavailable (some private modes) or refused: the app cannot keep any work.
+        if (!stopped) setProblem(err instanceof LocalSchemaTooNew ? 'outdated' : 'storage');
       }
     })();
     return () => {
@@ -120,19 +152,32 @@ export function Providers({ children }: { children: ReactNode }) {
         opened.storage.close();
       }
     };
-  }, [token]);
+  }, [session]);
 
   const signOut = useCallback(() => {
-    const unsynced = client?.pendingCount ?? 0;
-    if (unsynced > 0 && !window.confirm(`${unsynced} changes are not synced yet and will be lost. Sign out?`)) {
-      return;
-    }
-    // The token goes first: a page closed before the deletion finishes deletes the data on its next
-    // start, since nobody is signed in then. The effect's cleanup closes this tab's database; other
-    // tabs close theirs when the deletion asks them to.
-    localStorage.removeItem(TOKEN_KEY);
-    setToken(null);
-  }, [client]);
+    if (!client || signingOut) return;
+    setSigningOut(true);
+    void (async () => {
+      // Counted as stored, not as this tab last heard: another tab may have queued a change it has
+      // not been told of yet. A queue that cannot be read may hold anything.
+      const unsynced = await client.unsyncedCount().catch(() => null);
+      const question =
+        unsynced === null
+          ? 'FieldSync cannot tell whether changes are not synced yet; any would be lost. Sign out?'
+          : `${unsynced} changes are not synced yet and will be lost. Sign out?`;
+      const confirmed = unsynced === 0 || window.confirm(question);
+      setSigningOut(false);
+      // Another sign-in may have replaced this session while the queue was read.
+      const stored = sessions().current();
+      if (!confirmed || stored?.token !== session?.token || stored?.id !== session?.id) return;
+      // The token goes first: a page closed before the deletion finishes deletes the data on its next
+      // start, since nobody is signed in then. The effect's cleanup closes this tab's database; other
+      // tabs close theirs when the deletion asks them to.
+      sessions().signOut();
+      left.current = session ?? null;
+      setSession(null);
+    })();
+  }, [client, signingOut, session]);
 
   if (problem === 'storage') {
     return <p role="alert">This browser does not let FieldSync keep data on this device, so it cannot work offline.</p>;
@@ -140,19 +185,22 @@ export function Providers({ children }: { children: ReactNode }) {
   if (problem === 'blocked') {
     return <p role="alert">FieldSync is open in another tab with an older version. Close it to continue.</p>;
   }
+  if (problem === 'outdated') {
+    return <p role="alert">This device has data from a newer version of FieldSync. Reload the page to get it.</p>;
+  }
   if (problem === 'superseded') {
     return <p role="alert">A newer version of FieldSync is open in another tab. Reload this page to continue.</p>;
   }
-  if (token === undefined) return null;
-  if (token === null) {
+  if (session === undefined) return null;
+  if (session === null) {
     return (
       <form
         onSubmit={(e) => {
           e.preventDefault();
           const value = new FormData(e.currentTarget).get('token');
           if (typeof value === 'string' && value) {
-            localStorage.setItem(TOKEN_KEY, value);
-            setToken(value);
+            left.current = null;
+            setSession(sessions().signIn(value));
           }
         }}
       >
@@ -167,7 +215,7 @@ export function Providers({ children }: { children: ReactNode }) {
   return (
     <ClientContext.Provider value={client}>
       <div style={{ textAlign: 'right' }}>
-        <button type="button" onClick={signOut} disabled={client === null}>
+        <button type="button" onClick={signOut} disabled={client === null || signingOut}>
           Sign out
         </button>
       </div>
