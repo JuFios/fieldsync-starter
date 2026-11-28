@@ -10,7 +10,8 @@ export interface AuthUser {
   role: 'admin' | 'technician';
 }
 
-export type AuthedRequest = Request & { user: AuthUser };
+/** A request the guard authenticated: its user, and the hash of its token (to check it again later). */
+export type AuthedRequest = Request & { user: AuthUser; tokenHash: Buffer };
 
 /**
  * Authenticates every request by its bearer token and attaches the user. Registered globally
@@ -35,11 +36,11 @@ export class AuthGuard implements CanActivate {
     // ends up in browser history, access logs and Referer headers.
     const token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : undefined;
     if (!token) throw new UnauthorizedException();
-    const { rows } = await this.db.query<AuthUser>(`SELECT id, role FROM users WHERE token_hash = $1`, [
-      tokenHash(token),
-    ]);
+    const hash = tokenHash(token);
+    const { rows } = await this.db.query<AuthUser>(`SELECT id, role FROM users WHERE token_hash = $1`, [hash]);
     if (rows.length === 0) throw new UnauthorizedException();
     req.user = rows[0];
+    req.tokenHash = hash;
     return true;
   }
 }

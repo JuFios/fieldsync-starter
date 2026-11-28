@@ -35,6 +35,7 @@ describe('validate', () => {
       GC_INTERVAL_MS: 3_600_000,
       JSON_BODY_LIMIT_BYTES: 2_097_152,
       STREAM_HEARTBEAT_MS: 15_000,
+      STREAMS_PER_USER: 5,
       CORS_ORIGINS: ['http://localhost:3000'],
       API_DOCS_ENABLED: false,
     });

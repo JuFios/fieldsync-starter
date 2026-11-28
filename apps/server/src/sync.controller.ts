@@ -14,6 +14,7 @@ import {
   ApiProduces,
   ApiServiceUnavailableResponse,
   ApiTags,
+  ApiTooManyRequestsResponse,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import type { Observable } from 'rxjs';
@@ -199,13 +200,23 @@ export class SyncController {
       'reconnects when the stream stays silent for three heartbeat intervals.',
   })
   @ApiProduces('text/event-stream')
-  @ApiOkResponse({ description: 'An open event stream.' })
+  @ApiOkResponse({
+    description:
+      'An open event stream. Access is checked again at every heartbeat: the stream ends once the token is no ' +
+      'longer valid, and a change of the sites sends a poke.',
+  })
+  @ApiTooManyRequestsResponse({
+    description: 'The user has STREAMS_PER_USER streams open on this server (TOO_MANY_REQUESTS, Retry-After).',
+    type: ProblemDto,
+  })
   // Synchronous on purpose: Nest 10 starts listening for the connection's close only once the handler
   // has returned the Observable, so a client that left while an async handler awaited would leave
   // its subscription behind. The sites are looked up inside the Observable instead.
   stream(@Req() req: AuthedRequest): Observable<MessageEvent> {
     return this.streams.events({
-      sites: () => this.access.sites(this.db, req.user),
+      user: req.user.id,
+      // The token is checked again with the sites, at the start and at every heartbeat.
+      sites: () => this.access.sitesIfStillSignedIn(this.db, req.user, req.tokenHash),
       backedUp: () => req.socket.writableNeedDrain,
       drop: () => req.socket.destroy(),
     });

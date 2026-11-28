@@ -169,6 +169,15 @@ export class EnvironmentVariables {
   STREAM_HEARTBEAT_MS = 15_000;
 
   /**
+   * Most notification streams one user may have open at once on one server instance. A browser
+   * keeps one for all its tabs (the leading tab's), so this is about devices; a further stream is
+   * refused with 429 instead of holding a connection and a timer each.
+   */
+  @Expose()
+  @IntegerIn(1, 100)
+  STREAMS_PER_USER = 5;
+
+  /**
    * Browser origins allowed to call the API (CORS), comma-separated, for example the web app's
    * `https://fieldsync.example.com`. Requests from other origins get no CORS headers, so browsers do
    * not let pages there read the answers. Clients outside a browser send no Origin and are not affected.

@@ -1,10 +1,11 @@
-import { Injectable, Logger, type MessageEvent, type OnModuleDestroy } from '@nestjs/common';
+import { HttpStatus, Injectable, Logger, type MessageEvent, type OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   asyncScheduler,
   catchError,
   defer,
   EMPTY,
+  finalize,
   from,
   interval,
   Observable,
@@ -14,6 +15,7 @@ import {
   throttleTime,
 } from 'rxjs';
 import type { EnvironmentVariables } from './config';
+import { ProblemException } from './problem';
 
 /**
  * Pokes for one stream within this window are merged: the first goes out at once, every later one
@@ -24,8 +26,13 @@ export const POKE_WINDOW_MS = 250;
 
 /** The client side of one stream, as the controller sees it. */
 export interface StreamClient {
-  /** The sites whose changes the client is told about. */
-  sites(): Promise<readonly string[]>;
+  /** The user the stream belongs to (streams are limited per user). */
+  user: string;
+  /**
+   * The sites whose changes the client is told about, with its token checked again: null once the
+   * token no longer signs the user in. Asked when the stream opens and at every heartbeat.
+   */
+  sites(): Promise<readonly string[] | null>;
   /**
    * Whether writes to the client are backing up (the socket has data it could not send). Nest waits
    * for a backed-up stream to drain before it writes the next event, so a client that stops reading
@@ -37,8 +44,13 @@ export interface StreamClient {
 }
 
 interface Subscriber {
+  /** The sites as last checked (see {@link StreamClient.sites}); replaced at every heartbeat. */
   sites: ReadonlySet<string>;
   pokes: Subject<void>;
+}
+
+function sameSites(a: ReadonlySet<string>, b: readonly string[]): boolean {
+  return a.size === b.length && b.every((s) => a.has(s));
 }
 
 /**
@@ -54,6 +66,13 @@ interface Subscriber {
  * A stream whose client reads nothing for a whole heartbeat interval while writes back up is
  * dropped. Every stream ends when the application shuts down, so open streams never hold up
  * `app.close()` (F-36).
+ *
+ * Access is checked again at every heartbeat (task 3.3.4): a stream whose token no longer signs its
+ * user in ends; one whose sites changed gets a poke, so the client pulls and learns them (the pull
+ * lists them and the client drops a revoked site's rows). Between two checks a poke may still
+ * follow a change of a site just revoked; a poke carries no data, and the pull it causes returns
+ * none of that site. One query per stream and heartbeat, not per change: pokes are filtered by the
+ * sites last checked. Each user has at most `STREAMS_PER_USER` streams on this instance.
  */
 @Injectable()
 export class StreamService implements OnModuleDestroy {
@@ -62,9 +81,18 @@ export class StreamService implements OnModuleDestroy {
   private readonly shutdown = new Subject<void>();
   private closed = false;
   private readonly heartbeatMs: number;
+  private readonly perUserLimit: number;
+  /** Open streams of each user. */
+  private readonly perUser = new Map<string, number>();
 
   constructor(config: ConfigService<EnvironmentVariables, true>) {
     this.heartbeatMs = config.get('STREAM_HEARTBEAT_MS', { infer: true });
+    this.perUserLimit = config.get('STREAMS_PER_USER', { infer: true });
+  }
+
+  /** Open streams of one user on this instance. */
+  countOf(user: string): number {
+    return this.perUser.get(user) ?? 0;
   }
 
   /** Open streams. */
@@ -78,8 +106,19 @@ export class StreamService implements OnModuleDestroy {
    */
   events(client: StreamClient): Observable<MessageEvent> {
     if (this.closed) return EMPTY;
+    // Taken now, before the response starts, so the refusal is still an answer (429), and given back
+    // when the stream ends for any reason.
+    this.reserve(client.user);
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      const left = this.countOf(client.user) - 1;
+      if (left > 0) this.perUser.set(client.user, left);
+      else this.perUser.delete(client.user);
+    };
     return defer(() => from(client.sites())).pipe(
-      switchMap((sites) => this.subscribe(sites, client)),
+      switchMap((sites) => (sites === null ? EMPTY : this.subscribe(sites, client))),
       // The Observable must not fail: Nest (10.4) writes its error's message to the client as an
       // `error` event and logs nothing, and the response has started, so no problem answer can be
       // sent. The stream ends instead, and the client reconnects with its backoff.
@@ -90,7 +129,24 @@ export class StreamService implements OnModuleDestroy {
         return EMPTY;
       }),
       takeUntil(this.shutdown),
+      finalize(release),
     );
+  }
+
+  /** Counts one more stream of the user, or refuses it when the user has as many as allowed. */
+  private reserve(user: string): void {
+    const open = this.countOf(user);
+    if (open >= this.perUserLimit) {
+      this.logger.warn(`User ${user} was refused a notification stream: ${open} are open`);
+      throw new ProblemException(
+        HttpStatus.TOO_MANY_REQUESTS,
+        'TOO_MANY_REQUESTS',
+        `At most ${this.perUserLimit} notification streams per user are open at once`,
+        { limit: this.perUserLimit },
+        Math.ceil(this.heartbeatMs / 1000),
+      );
+    }
+    this.perUser.set(user, open + 1);
   }
 
   /** Pokes every open stream of one of these sites. */
@@ -118,10 +174,38 @@ export class StreamService implements OnModuleDestroy {
       // Heartbeat ticks in a row with writes backed up; at two the client has read nothing for a
       // whole interval and is dropped, which closes the connection and so ends the subscription.
       let backedUpTicks = 0;
+      let checking = false;
+      const recheck = () => {
+        if (checking) return;
+        checking = true;
+        client
+          .sites()
+          .then((next) => {
+            checking = false;
+            if (out.closed) return;
+            if (next === null) {
+              this.logger.log(`A notification stream of user ${client.user} ended: its token is no longer valid`);
+              out.complete();
+              return;
+            }
+            if (!sameSites(sub.sites, next)) {
+              sub.sites = new Set(next);
+              sub.pokes.next();
+            }
+          })
+          .catch((err: unknown) => {
+            checking = false;
+            const error = err instanceof Error ? err : new Error(String(err));
+            // Access cannot be checked: the stream ends, the client reconnects and is checked anew.
+            this.logger.error(`A notification stream could not check its access: ${error.message}`, error.stack);
+            out.complete();
+          });
+      };
       const heartbeats = interval(this.heartbeatMs).subscribe(() => {
         backedUpTicks = client.backedUp() ? backedUpTicks + 1 : 0;
         if (backedUpTicks >= 2) client.drop();
         else if (backedUpTicks === 0) out.next({ type: 'heartbeat', data: {} });
+        recheck();
       });
       return () => {
         heartbeats.unsubscribe();

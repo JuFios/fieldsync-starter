@@ -31,6 +31,18 @@ export class AccessService {
   sites(q: Sql, user: AuthUser): Promise<string[]> {
     return accessibleSites(q, user);
   }
+
+  /**
+   * The sites of a user whose token is checked again, for a connection that outlives the request
+   * that opened it (the event stream): null once the token no longer signs this user in (revoked or
+   * replaced); the role is read again too, so an admin who became a technician loses the other sites.
+   */
+  async sitesIfStillSignedIn(q: Sql, user: AuthUser, tokenHash: Buffer): Promise<string[] | null> {
+    const { rows } = await q.query<AuthUser>(`SELECT id, role FROM users WHERE token_hash = $1`, [tokenHash]);
+    const current = rows[0];
+    if (current?.id !== user.id) return null;
+    return accessibleSites(q, current);
+  }
 }
 
 /**
