@@ -57,6 +57,8 @@ test('signing out leaves no FieldSync data in the browser, and asks first when c
     await expect.poll(databases).toHaveLength(1);
 
     // A change made offline is not synced: signing out asks, and declining keeps everything.
+    // The sites to create a ticket in come with the first sync: known before going offline.
+    await expect(page.getByLabel('Site')).toBeVisible();
     await context.setOffline(true);
     await page.getByPlaceholder('New ticket title').fill('Unsynced');
     await page.getByLabel('Site').selectOption(site);
@@ -104,6 +106,8 @@ test('signing out counts the changes another tab stored before this tab was told
       BroadcastChannel.prototype.postMessage = () => undefined;
     });
     await other.goto('/');
+    // The sites to create a ticket in come with the first sync: known before going offline.
+    await expect(other.getByLabel('Site')).toBeVisible();
     await context.setOffline(true);
     await other.getByPlaceholder('New ticket title').fill('Made in the other tab');
     await other.getByLabel('Site').selectOption(site);
@@ -139,6 +143,8 @@ test('signing out asks again when another tab queued a change while the question
     const other = await context.newPage();
     await other.goto('/');
     await expect(other.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+    // The sites to create a ticket in come with the first sync: known before going offline.
+    await expect(other.getByLabel('Site')).toBeVisible();
     await context.setOffline(true);
     const create = async (title: string) => {
       await other.getByPlaceholder('New ticket title').fill(title);
@@ -202,6 +208,8 @@ test('a tab showing the sign-in form takes up a session signed in in another tab
     await expect(second.getByRole('heading', { name: 'Tickets' })).toBeVisible();
     await expect(second.getByRole('button', { name: 'Sign in' })).toHaveCount(0);
 
+    // The sites to create a ticket in come with the first sync: known before going offline.
+    await expect(first.getByLabel('Site')).toBeVisible();
     await context.setOffline(true);
     await first.getByPlaceholder('New ticket title').fill('Alice offline');
     await first.getByLabel('Site').selectOption(aliceSite);
