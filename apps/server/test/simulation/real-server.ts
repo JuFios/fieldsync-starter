@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { Agent, type Server } from 'node:http';
 import { Pool } from 'pg';
 import request from 'supertest';
-import { configureApp } from '../../src/app.factory';
+import { APP_OPTIONS, configureApp } from '../../src/app.factory';
 import { RATE_LIMITS_OFF } from '../support/app';
 import { ProblemFilter } from '../../src/problem';
 import { AppModule } from '../../src/app.module';
@@ -110,7 +110,7 @@ export class RealServer implements SimServer {
       .useValue(clock)
       .compile();
     const app = configureApp(
-      moduleRef.createNestApplication<NestExpressApplication>({ logger: false, abortOnError: false }),
+      moduleRef.createNestApplication<NestExpressApplication>({ ...APP_OPTIONS, logger: false, abortOnError: false }),
     );
     // The filter is created before the server object, so it reaches the server through this holder.
     const holder: { server?: RealServer } = {};

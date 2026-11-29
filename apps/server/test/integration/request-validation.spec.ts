@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import type { PullResponse, PushResponse } from '@fieldsync/sync-core';
+import type { Server } from 'node:http';
+import { PROTOCOL_HEADER, PROTOCOL_VERSION, type PullResponse, type PushResponse } from '@fieldsync/sync-core';
+import request from 'supertest';
 import { describeWithDb, useIntegration } from '../support/integration';
 import { firstOf } from '@fieldsync/test-kit';
 
@@ -34,6 +36,20 @@ describeWithDb('request validation', () => {
     const statuses = [];
     for (const body of bodies) statuses.push((await ctx.api.post('/sync/push', body, user.token)).status);
     expect(statuses).toEqual([400, 400]);
+  });
+
+  it('does not parse a form-encoded body: the API takes JSON only', async () => {
+    const user = await tech();
+    const res = await request(ctx.server.app.getHttpServer() as Server)
+      .post('/sync/push')
+      .set('authorization', `Bearer ${user.token}`)
+      .set(PROTOCOL_HEADER, String(PROTOCOL_VERSION))
+      .set('content-type', 'application/x-www-form-urlencoded')
+      .send(`clientId=${randomUUID()}&mutations[0][id]=1&mutations[0][name]=ticket.create`);
+    expect({ status: res.status, errors: (res.body as { errors?: string[] }).errors }).toEqual({
+      status: 400,
+      errors: expect.arrayContaining([expect.stringContaining('clientId')]) as unknown,
+    });
   });
 
   describe('pull', () => {

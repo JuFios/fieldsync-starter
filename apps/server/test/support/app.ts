@@ -1,7 +1,7 @@
 import type { INestApplication, LoggerService } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
-import { configureApp } from '../../src/app.factory';
+import { APP_OPTIONS, configureApp } from '../../src/app.factory';
 import { AppModule } from '../../src/app.module';
 
 export interface RunningApp {
@@ -44,7 +44,9 @@ export async function startApp(
     imports: [await AppModule.forRoot({ ...TEST_ENV, ...env, DATABASE_URL: databaseUrl })],
   }).compile();
   // abortOnError: false makes Nest reject instead of aborting the Jest worker on a bootstrap error.
-  const app = configureApp(moduleRef.createNestApplication<NestExpressApplication>({ logger, abortOnError: false }));
+  const app = configureApp(
+    moduleRef.createNestApplication<NestExpressApplication>({ ...APP_OPTIONS, logger, abortOnError: false }),
+  );
   try {
     await app.init();
   } catch (err) {

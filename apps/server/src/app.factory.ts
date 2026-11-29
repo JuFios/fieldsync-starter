@@ -12,6 +12,13 @@ import type { EnvOverride } from './config.module';
 /** Where the OpenAPI description and Swagger UI are served when API_DOCS_ENABLED is true. */
 export const API_DOCS_PATH = 'docs';
 
+/**
+ * Options every instance of the application is created with. Nest's default parsers are off: the API
+ * takes JSON only, and `configureApp` registers that parser with its size limit, so a form-encoded
+ * body is not parsed (and fails validation) instead of reaching the DTOs as `qs` objects.
+ */
+export const APP_OPTIONS = { bodyParser: false } as const satisfies NestApplicationOptions;
+
 /** Application settings shared by the entry point, the tests and the simulation's server binding. */
 export function configureApp(app: NestExpressApplication): NestExpressApplication {
   const config = app.get<ServerConfig>(ConfigService);
@@ -34,8 +41,7 @@ export function configureApp(app: NestExpressApplication): NestExpressApplicatio
       ? docsHeaders
       : apiHeaders)(req, res, next),
   );
-  // Replaces Express's 100 KB default (NestJS FAQ "Raw body", body parser size limit); registered
-  // before init, so Nest does not add its default JSON parser.
+  // The only body parser (see APP_OPTIONS), with its size limit instead of Express's 100 KB default.
   app.useBodyParser('json', { limit: config.get('JSON_BODY_LIMIT_BYTES', { infer: true }) });
   // The client's address behind trusted proxies, for the per-address request limit (NestJS "Rate
   // limiting", Proxies; Express "Behind proxies").
@@ -61,5 +67,7 @@ export async function createApp(
   options: NestApplicationOptions = {},
   env?: EnvOverride,
 ): Promise<NestExpressApplication> {
-  return configureApp(await NestFactory.create<NestExpressApplication>(await AppModule.forRoot(env), options));
+  return configureApp(
+    await NestFactory.create<NestExpressApplication>(await AppModule.forRoot(env), { ...APP_OPTIONS, ...options }),
+  );
 }
