@@ -168,7 +168,7 @@ export class RealServer implements SimServer {
       .send(simRequest.body);
     const serverErrors = this.errors;
     this.errors = [];
-    const contentType = res.headers['content-type'] as string | undefined;
+    const contentType = res.headers['content-type'];
     return { status: res.status, contentType, body: res.text, serverErrors };
   }
 
