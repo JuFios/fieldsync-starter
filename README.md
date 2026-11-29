@@ -444,7 +444,8 @@ mutation queue up and the second sees the first one's result. A copy that waits 
 than `DB_LOCK_TIMEOUT_MS`, as copies of a large parallel burst can on a loaded machine, applies
 nothing, is answered 503, and gets the outcome when it is sent again (`duplicates.spec.ts`).
 `mutation_results` keeps the outcome of every mutation: a copy of an applied one is answered
-`duplicate` with the version of its change, a copy of a rejected one with the same rejection; a
+`duplicate` with the version of its change, a copy of a rejected one with the same rejection while
+the user can still access the sites it showed (see [3.3.4](#partial-replication-and-access-334)); a
 request under another user's client id is refused with 403 before any of this (F-33). The results of applied mutations are deleted with the
 log entries of their changes; rejections are kept longer (see [3.3.6](#change-log-lifecycle-336)).
 Client ids are UUIDs. Push stays `READ COMMITTED`: under `REPEATABLE READ` two copies of a new
@@ -951,6 +952,7 @@ filters, and a change of access lands before or after a request, never in the mi
 | Push | checked in the mutation's transaction, below every mutator (`BufferedTx`, F-08): a stored row of a site the user cannot access reads as missing, so the mutator answers exactly as for a row that does not exist (`NOT_FOUND`, no details); a write to a site the user cannot access, a new ticket or a move's target, is `FORBIDDEN`, with the same message for a site that does not exist; the `siteId` the client names is ignored. A mutator can only change rows it has read, so it cannot write past the check |
 | Stream | the sites of the user when it opens; at every heartbeat the token and the sites are read again: a token that no longer signs the user in ends the stream, a change of sites sends a poke, and pokes go out for the sites last checked only |
 | `/me` | the sites from `AccessService` (`MeResponseDto`) |
+| Copies of handled mutations | a rejection's message and details can show the data of the rows the mutator saw (a field's current value, a status, a quantity); their sites are stored with it (`mutation_results.sites`), and a copy (a retry, or the outcomes a client collects after a 409) gets them only while the user can access every one of these sites, read in the copy's transaction. Otherwise it gets the code alone, with a message saying the reason is not shown: the code is the outcome of the user's own mutation, which stays final. Rejections stored before the column existed show unknown sites and are answered the same way |
 | Client ids | a client id belongs to the user who used it first: push (an empty batch too), pull and retire under another user's id are answered 403 `CLIENT_FORBIDDEN` and logged as a security event, without the token (F-33) |
 
 A row of another site and a row that does not exist get the same answer, so the codes and details of
@@ -1026,7 +1028,8 @@ per instance ([Rate limiting](#rate-limiting)).
 sites, one without sites, a revoked one, and invalid, missing and URL tokens, against an
 accessible, a foreign and a missing site), `foreign-writes.property.spec.ts` (every mutator with rows
 and sites of another site in every argument: no write outside the user's site, and the same answer
-as for missing rows), `write-access.spec.ts`, `pull-access.spec.ts`, `stream-access.spec.ts`,
+as for missing rows), `write-access.spec.ts` (also copies of a rejection after access changed),
+`pull-access.spec.ts`, `stream-access.spec.ts`,
 `move-ticket.spec.ts`, `client-ownership.spec.ts`, `secrets-in-logs.spec.ts`; in `sync-core`
 `sites.spec.ts`, `storage-contract.spec.ts` and `idb-storage.spec.ts` (upgrade 1 → 2); the
 simulation profile `access`; e2e `site-access.spec.ts`.

@@ -135,3 +135,109 @@ describeWithDb('write access is checked against the stored data', () => {
     });
   });
 });
+
+/**
+ * Task 3.3.4 for copies of a handled mutation: a rejection's message and details can show the data
+ * of the site the mutator saw (here a field's current value), and a copy is answered from what was
+ * stored. It must not show that data to a user who has since lost access to the site.
+ */
+describeWithDb('a copy of a rejected mutation after access changed', () => {
+  const ctx = useIntegration();
+
+  const push = (user: TestUser, clientId: string, mutations: Mutation[]) =>
+    ctx.api.post<PushResponse>('/sync/push', { clientId, mutations }, user.token);
+  const setAccess = async (user: TestUser, sites: string[]) => {
+    await ctx.db.query(`DELETE FROM user_sites WHERE user_id = $1`, [user.id]);
+    for (const site of sites) {
+      await ctx.db.query(`INSERT INTO user_sites (user_id, site_id) VALUES ($1, $2)`, [user.id, site]);
+    }
+  };
+
+  /** A technician's edit rejected with FIELD_CONFLICT: the admin renamed the ticket to `secret` first. */
+  async function conflictingEdit() {
+    const site = await ctx.fixtures.site();
+    const admin = await ctx.fixtures.admin();
+    const tech = await ctx.fixtures.technician(site);
+    const id = randomUUID();
+    const secret = `renamed ${randomUUID()}`;
+    const adminClient = randomUUID();
+    await push(admin, adminClient, [
+      { id: asMutationId(1), name: 'ticket.create', args: { id, siteId: site, title: 'Pump', description: '' } },
+      { id: asMutationId(2), name: 'ticket.update', args: { id, siteId: site, title: secret } },
+    ]);
+    const edit: Mutation = {
+      id: asMutationId(1),
+      name: 'ticket.update',
+      args: { id, siteId: site, title: 'Pump, checked', base: { title: 'Pump' } },
+    };
+    const clientId = randomUUID();
+    const first = await push(tech, clientId, [edit]);
+    expect(firstOf(first.body.results)).toMatchObject({ status: 'rejected', code: 'FIELD_CONFLICT' });
+    expect(JSON.stringify(first.body)).toContain(secret);
+    return { site, tech, edit, clientId, adminClient, secret, first: firstOf(first.body.results) };
+  }
+
+  it('answers it in full while the user still has access', async () => {
+    const { tech, edit, clientId, first } = await conflictingEdit();
+    const copy = await push(tech, clientId, [edit]);
+    expect(copy.body.results).toEqual([first]);
+  });
+
+  it('answers it with the code alone once the user lost access to the site', async () => {
+    const { tech, edit, clientId, secret } = await conflictingEdit();
+    await setAccess(tech, []);
+
+    const copy = await push(tech, clientId, [edit]);
+
+    expect(copy.status).toBe(201);
+    expect(copy.body.results).toEqual([
+      { id: 1, status: 'rejected', code: 'FIELD_CONFLICT', message: expect.stringContaining('no longer have access') },
+    ]);
+    expect(JSON.stringify(copy.body)).not.toContain(secret);
+  });
+
+  it('answers it in full again once access is granted again', async () => {
+    const { site, tech, edit, clientId, first } = await conflictingEdit();
+    await setAccess(tech, []);
+    await setAccess(tech, [site]);
+    expect((await push(tech, clientId, [edit])).body.results).toEqual([first]);
+  });
+
+  it('answers with the code alone a rejection stored before the sites it showed were recorded', async () => {
+    const { tech, edit, clientId, secret } = await conflictingEdit();
+    await ctx.db.query(`UPDATE mutation_results SET sites = NULL WHERE client_id = $1`, [clientId]);
+    const copy = await push(tech, clientId, [edit]);
+    expect(firstOf(copy.body.results)).toMatchObject({ status: 'rejected', code: 'FIELD_CONFLICT' });
+    expect(JSON.stringify(copy.body)).not.toContain(secret);
+  });
+
+  it('answers in full, whatever the access, a rejection that showed no stored row', async () => {
+    const site = await ctx.fixtures.site();
+    const tech = await ctx.fixtures.technician(site);
+    const clientId = randomUUID();
+    const missing: Mutation = {
+      id: asMutationId(1),
+      name: 'ticket.setStatus',
+      args: { id: randomUUID(), siteId: site, from: 'open', to: 'in_progress' },
+    };
+    const first = firstOf((await push(tech, clientId, [missing])).body.results);
+    await setAccess(tech, []);
+    expect((await push(tech, clientId, [missing])).body.results).toEqual([first]);
+  });
+
+  it('records the sites of the rows the mutator saw with the rejection, and none with an application', async () => {
+    const { site, clientId, adminClient } = await conflictingEdit();
+    const { rows } = await ctx.db.query<{ client_id: string; status: string; sites: string[] | null }>(
+      `SELECT client_id, status, sites FROM mutation_results WHERE client_id = ANY($1) ORDER BY client_id, mutation_id`,
+      [[clientId, adminClient]],
+    );
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        { client_id: clientId, status: 'rejected', sites: [site] },
+        { client_id: adminClient, status: 'applied', sites: null },
+        { client_id: adminClient, status: 'applied', sites: null },
+      ]),
+    );
+    expect(rows).toHaveLength(3);
+  });
+});

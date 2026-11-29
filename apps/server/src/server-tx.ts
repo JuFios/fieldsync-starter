@@ -165,6 +165,8 @@ export async function applyMutation(
   sites: readonly string[],
   m: ReceivedMutation,
   at: Date,
+  /** Filled with the sites of the stored rows the mutator saw, also when it rejects the mutation. */
+  seen: Set<string> = new Set(),
 ): Promise<LogEntry[]> {
   const def = mutatorNamed(m.name);
   if (!def) throw new MutationRejected('UNKNOWN_MUTATOR', 'Unknown mutator');
@@ -211,6 +213,9 @@ export async function applyMutation(
       });
     }
   }
+
+  // A rejection's message and details can only tell what the mutator saw: these rows' sites.
+  for (const l of loaded.values()) if (l.row !== undefined && l.siteId !== undefined) seen.add(l.siteId);
 
   // Where each loaded row was before the mutator ran: a row it writes to another site moves.
   const storedSite = new Map([...loaded].map(([key, l]) => [key, l.row === undefined ? undefined : l.siteId]));
@@ -272,6 +277,11 @@ export interface MutationRecord {
   code: string | null;
   message: string | null;
   details: unknown;
+  /**
+   * For a rejection, the sites of the rows the mutator saw (its message and details may show their
+   * data); a copy is answered with them only while the user can access all of them.
+   */
+  sites: readonly string[] | null;
   /** The mutation's changes; empty for a rejection or a mutation that changed nothing. */
   entries: readonly LogEntry[];
   at: Date;
@@ -307,8 +317,8 @@ export async function finishMutation(c: Sql, r: MutationRecord): Promise<number 
         WHERE entities.entity = last.entity AND entities.id = last.entity_id
      ),
      result AS (
-       INSERT INTO mutation_results (client_id, mutation_id, status, code, message, details, version, created_at)
-       VALUES ($8, $9, $10, $11, $12, $13, (SELECT version FROM head), $7)
+       INSERT INTO mutation_results (client_id, mutation_id, status, code, message, details, sites, version, created_at)
+       VALUES ($8, $9, $10, $11, $12, $13, $14, (SELECT version FROM head), $7)
        RETURNING version
      ),
      client AS (
@@ -329,6 +339,7 @@ export async function finishMutation(c: Sql, r: MutationRecord): Promise<number 
       r.code,
       r.message,
       r.details === undefined || r.details === null ? null : JSON.stringify(r.details),
+      r.sites,
     ],
   );
   const version = rows[0]?.version;

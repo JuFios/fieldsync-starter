@@ -34,7 +34,14 @@ class FakeTables {
   last: number | undefined;
   readonly results = new Map<
     number,
-    { status: string; code: string | null; message: string | null; details: unknown; version: string | null }
+    {
+      status: string;
+      code: string | null;
+      message: string | null;
+      details: unknown;
+      sites: readonly string[] | null;
+      version: string | null;
+    }
   >();
   /** The user the client row belongs to (set by its first push). */
   owner: string | undefined;
@@ -82,6 +89,7 @@ class FakeTables {
       code: r.code,
       message: r.message,
       details: r.details ?? null,
+      sites: r.sites,
       version: version === undefined ? null : String(version),
     });
     this.last = r.mutationId;
@@ -94,10 +102,13 @@ describe('PushService', () => {
   let db: MockDb;
   let tables: FakeTables;
   let notify: jest.Mock;
+  /** The sites the user can access, as AccessService answers them. */
+  let access: string[];
 
   beforeEach(async () => {
     db = mockDb();
     tables = new FakeTables();
+    access = [NORTH];
     db.query.mockImplementation((sql, params) => Promise.resolve(tables.answer(sql, params)));
     db.inTx.query.mockImplementation((sql, params) => Promise.resolve(tables.answer(sql, params)));
     apply.mockReset().mockResolvedValue([ENTRY]);
@@ -112,7 +123,7 @@ describe('PushService', () => {
         { provide: Db, useValue: db },
         { provide: StreamService, useValue: { notify } },
         { provide: Clock, useValue: { now: () => NOW } },
-        { provide: AccessService, useValue: { sites: () => Promise.resolve([NORTH]) } },
+        { provide: AccessService, useValue: { sites: () => Promise.resolve(access) } },
       ],
     }).compile();
     push = moduleRef.get(PushService);
@@ -220,6 +231,7 @@ describe('PushService', () => {
         code: null,
         message: null,
         details: undefined,
+        sites: null,
         entries: [ENTRY],
         at: NOW,
       });
@@ -273,6 +285,31 @@ describe('PushService', () => {
       const copy = await push.push(USER, { clientId: CLIENT, mutations: [mutation(1)] });
       const rejection = { id: 1, status: 'rejected', code: 'NOT_FOUND', message: 'Ticket no longer exists' };
       expect([first.results, copy.results]).toEqual([[rejection], [rejection]]);
+    });
+
+    it('answers a copy of a rejection with the code alone once the user lost a site the mutator saw', async () => {
+      apply.mockImplementationOnce((_c, _sites, _m, _at, seen) => {
+        seen?.add(NORTH);
+        return Promise.reject(
+          rejectWith('STATUS_CONFLICT', 'Status is now "done"', { current: 'done', allowed: ['open'] }),
+        );
+      });
+      const first = await push.push(USER, { clientId: CLIENT, mutations: [mutation(1)] });
+      expect(first.results).toEqual([
+        expect.objectContaining({ code: 'STATUS_CONFLICT', details: expect.anything() as unknown }),
+      ]);
+      expect(tables.results.get(1)?.sites).toEqual([NORTH]);
+
+      access = [];
+      const copy = await push.push(USER, { clientId: CLIENT, mutations: [mutation(1)] });
+      expect(copy.results).toEqual([
+        {
+          id: 1,
+          status: 'rejected',
+          code: 'STATUS_CONFLICT',
+          message: expect.stringContaining('no longer have access'),
+        },
+      ]);
     });
 
     it('answers a mutation that changed nothing without a version', async () => {
