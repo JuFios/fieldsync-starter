@@ -26,6 +26,7 @@ import {
   type Mutation,
   type MutatorName,
   type PullResponse,
+  type PushResponse,
   type Rejection,
   type Row,
   type Version,
@@ -1020,8 +1021,8 @@ export class SyncClient {
 
   /**
    * Retires the old id on the server (nothing new is applied under it from then on, so no late copy
-   * can apply), then continues under a new id: unsent mutations up to the last id the server handled
-   * under the old one were applied and wait for a pull; the others are renumbered from 1.
+   * can apply), learns what became of the mutations the server handled under it (see
+   * {@link collectOutcomes}), then continues under a new id: the others are renumbered from 1.
    */
   private async recover(): Promise<void> {
     const old = this.retiring;
@@ -1029,6 +1030,7 @@ export class SyncClient {
     if (old === null || !retire) return;
     const { lastMutationId } = await this.request((init) => retire(old, init));
     if (this.updateRequired) throw new ClientDisposed();
+    await this.collectOutcomes(old, lastMutationId);
     const fresh = this.newClientId();
     try {
       await this.storage.restartClient(fresh, lastMutationId);
@@ -1042,6 +1044,27 @@ export class SyncClient {
     this.bytes.clear();
     this.lastMutationId = 0;
     this.emit();
+  }
+
+  /**
+   * The mutations of the queue the server handled under the retired id `old`, up to `handled`, whose
+   * answer the client never got (it was lost, or the push carrying it ended in the 409): applied or
+   * rejected, nobody knows. Sent again under the old id, they are answered with the stored outcome,
+   * since the server answers copies of handled mutations even under a retired id; so a rejection
+   * reaches the user instead of vanishing. A copy whose outcome the server no longer keeps (older than
+   * its retention) is taken as applied and waits for a pull, as before; nothing is applied again.
+   */
+  private async collectOutcomes(old: ClientId, handled: LastMutationId): Promise<void> {
+    for (;;) {
+      const unknown = this.unsent().filter((q) => q.mutation.id <= handled);
+      if (unknown.length === 0) return;
+      const batch = this.nextBatch(unknown);
+      if (batch.length === 0) return;
+      const resp = await this.request((init) =>
+        this.transport.push({ clientId: old, mutations: batch.map((q) => q.mutation) }, init),
+      );
+      await this.acknowledge(batch, resp, 'assume-applied');
+    }
   }
 
   /**
@@ -1092,10 +1115,10 @@ export class SyncClient {
    * the batch is never empty while the queue is not. Mutations in a format this code does not know
    * (queued by a newer app) are not sent.
    */
-  private nextBatch(): StoredMutation[] {
+  private nextBatch(candidates: readonly StoredMutation[] = this.unsent()): StoredMutation[] {
     const batch: StoredMutation[] = [];
     let bytes = this.envelopeBytes();
-    for (const q of this.unsent()) {
+    for (const q of candidates) {
       if (q.v > MUTATION_FORMAT_VERSION) break;
       // A comma separates every mutation after the first.
       const added = this.bytesOf(q) + (batch.length > 0 ? 1 : 0);
@@ -1129,13 +1152,30 @@ export class SyncClient {
     const resp = await this.request((init) =>
       this.transport.push({ clientId, mutations: batch.map((q) => q.mutation) }, init),
     );
+    await this.acknowledge(batch, resp, 'keep');
+  }
+
+  /**
+   * Stores what a push answer says of each mutation of its batch: a rejection goes to the list the
+   * user sees, an applied one waits for the pull that brings its change, or is done. A mutation the
+   * answer does not mention stays queued (`keep`), or, for copies sent under a retired id whose
+   * outcome the server no longer has, is taken as applied and waits for a pull (`assume-applied`).
+   * The last mutation id is the client's only for an answer under its own id.
+   */
+  private async acknowledge(
+    batch: readonly StoredMutation[],
+    resp: PushResponse,
+    unanswered: 'keep' | 'assume-applied',
+  ): Promise<void> {
     const sent = new Map(batch.map((q) => [q.mutation.id, q]));
     const done = new Set<number>();
     const updated: StoredMutation[] = [];
     const rejections: Array<Omit<StoredRejection, 'seq'>> = [];
+    const answered = new Set<number>();
     for (const r of resp.results) {
       const queued = sent.get(r.id);
       if (!queued) continue;
+      answered.add(r.id);
       if (r.status === 'rejected') {
         rejections.push({
           mutation: queued.mutation,
@@ -1153,13 +1193,19 @@ export class SyncClient {
         updated.push({ ...queued, appliedAt: r.version });
       }
     }
-    const lastMutationId = asLastMutationId(Math.max(this.lastMutationId, resp.lastMutationId));
+    if (unanswered === 'assume-applied') {
+      for (const q of batch) if (!answered.has(q.mutation.id)) updated.push({ ...q, awaitingPull: true });
+    }
+    const own = unanswered === 'keep';
+    const lastMutationId = own
+      ? asLastMutationId(Math.max(this.lastMutationId, resp.lastMutationId))
+      : this.lastMutationId;
     // Stored at once, with the last id the server handled: after a reload, ids continue after it, so
     // a new mutation is never answered as a duplicate of an old one (F-32).
     await this.commitSynced({
       pending: { put: updated, delete: [...done] },
       rejections: { add: rejections },
-      meta: { lastMutationId, nextMutationIdAtLeast: asMutationId(lastMutationId + 1) },
+      ...(own ? { meta: { lastMutationId, nextMutationIdAtLeast: asMutationId(lastMutationId + 1) } } : {}),
     });
     const replaced = new Map(updated.map((q) => [q.seq, q]));
     this.pending = this.pending.filter((q) => !done.has(q.seq)).map((q) => replaced.get(q.seq) ?? q);
