@@ -1,4 +1,10 @@
-import { applyDecorators } from '@nestjs/common';
+import {
+  applyDecorators,
+  BadRequestException,
+  HttpException,
+  ValidationPipe,
+  type ArgumentMetadata,
+} from '@nestjs/common';
 import { Transform, type TransformFnParams } from 'class-transformer';
 import { IsInt, Max, Min, type ValidationOptions } from 'class-validator';
 
@@ -30,4 +36,20 @@ export function IntegerIn(
 ): PropertyDecorator {
   const message = options.message ?? `$property must be an integer from ${min} to ${max}`;
   return applyDecorators(ToInteger(), IsInt({ message }), Min(min, { message }), Max(max, { message }));
+}
+
+/**
+ * The global `ValidationPipe`, except that an error of class-transformer while it copies the request
+ * into its DTO is the request's fault: it throws on a nested object with a `constructor` key that is
+ * not a function, which is answered 400 like any other invalid request instead of 500.
+ */
+export class RequestValidationPipe extends ValidationPipe {
+  override async transform(value: unknown, metadata: ArgumentMetadata): Promise<unknown> {
+    try {
+      return (await super.transform(value, metadata)) as unknown;
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      throw new BadRequestException('The request is not valid', { cause: err });
+    }
+  }
 }

@@ -1,4 +1,4 @@
-import { Module, ValidationPipe, type DynamicModule } from '@nestjs/common';
+import { Module, type DynamicModule } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD, APP_PIPE } from '@nestjs/core';
 import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerModule } from '@nestjs/throttler';
@@ -22,6 +22,7 @@ import { PushService } from './push.service';
 import { SnapshotService } from './snapshot.service';
 import { StreamService } from './stream.service';
 import { SyncController } from './sync.controller';
+import { RequestValidationPipe } from './validation';
 
 @Module({
   controllers: [SyncController, HealthController],
@@ -47,7 +48,10 @@ import { SyncController } from './sync.controller';
     // Global validation, registered in the module so in-process test applications get it too. It
     // checks DTO-typed parameters; `whitelist` strips properties a DTO does not declare.
     // `stopAtFirstError`: one message per invalid property.
-    { provide: APP_PIPE, useValue: new ValidationPipe({ whitelist: true, transform: true, stopAtFirstError: true }) },
+    {
+      provide: APP_PIPE,
+      useValue: new RequestValidationPipe({ whitelist: true, transform: true, stopAtFirstError: true }),
+    },
     // Every error is answered as a problem (RFC 9457), see ProblemFilter.
     { provide: APP_FILTER, useClass: ProblemFilter },
   ],

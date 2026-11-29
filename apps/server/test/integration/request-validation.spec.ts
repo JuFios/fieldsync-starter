@@ -24,6 +24,18 @@ describeWithDb('request validation', () => {
     expect(statuses).toEqual([200, 200]);
   });
 
+  it('answers a body with a nested `constructor` key outside the mutation arguments with 400, not a 500', async () => {
+    const user = await tech();
+    const clientId = randomUUID();
+    const bodies = [
+      { clientId, mutations: [], x: { constructor: 'y' } },
+      { clientId, mutations: [{ id: 1, name: 'ticket.create', args: {}, x: { constructor: 'y' } }] },
+    ];
+    const statuses = [];
+    for (const body of bodies) statuses.push((await ctx.api.post('/sync/push', body, user.token)).status);
+    expect(statuses).toEqual([400, 400]);
+  });
+
   describe('pull', () => {
     it.each([
       ['cursor=abc', 'not a number (read as 0, a full resync, before)'],
