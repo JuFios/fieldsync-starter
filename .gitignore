@@ -13,3 +13,9 @@ coverage/
 test-results/
 playwright-report/
 blob-report/
+# The web export and its service worker are build outputs.
+apps/web/out/
+apps/web/public/sw.js*
+apps/web/public/swe-worker-*
+apps/web/build/
+e2e/.web-root/

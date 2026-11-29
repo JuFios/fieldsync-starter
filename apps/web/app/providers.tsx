@@ -4,16 +4,7 @@
 // Next.js 14 supports by default (Safari 12+, Chrome 64+) may lack. Next.js does not polyfill it, so
 // the specific polyfill is imported here, before the sync client is created.
 import 'core-js/stable/string/is-well-formed';
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   BrowserSession,
   BrowserTabs,
@@ -29,6 +20,8 @@ import {
   type Session,
   type StorageClosedReason,
 } from '@fieldsync/sync-core';
+import { useAppUpdate } from './use-app-update';
+import { ClientContext, ReloadContext } from './sync-context';
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
 
@@ -52,14 +45,23 @@ function agreedTo(count: number | null, agreed: number): boolean {
   return count === null ? agreed === Infinity : count <= agreed;
 }
 
-const ClientContext = createContext<SyncClient | null>(null);
-
 /**
  * Why the app cannot work right now, other than being signed out. `blocked` passes: the other tab
  * keeps an older local schema open, and the app goes on once it is closed. `outdated`: this app is
  * older than the data on the device, which it leaves as it is for the current app.
  */
 type Problem = 'storage' | 'superseded' | 'blocked' | 'outdated';
+
+/** What each problem means for the user; the ones a reload solves come with a Reload button. */
+const PROBLEMS = {
+  storage:
+    'This browser does not let FieldSync keep data on this device (private mode, or storage turned off), so it cannot work. Use a normal window, or allow site data.',
+  blocked: 'FieldSync is open in another tab with an older version. Close that tab to continue.',
+  outdated:
+    'This device has data from a newer version of FieldSync. Reload to get that version; your changes are kept.',
+  superseded:
+    'A newer version of FieldSync is open in another tab. Reload this page to continue; your changes are kept.',
+} as const satisfies Record<Problem, string>;
 
 export function Providers({ children }: { children: ReactNode }) {
   const [client, setClient] = useState<SyncClient | null>(null);
@@ -239,19 +241,22 @@ export function Providers({ children }: { children: ReactNode }) {
       .finally(() => setSigningOut(false));
   }, [session, signingOut]);
 
-  if (problem === 'storage') {
-    return <p role="alert">This browser does not let FieldSync keep data on this device, so it cannot work offline.</p>;
+  const { update, reload } = useAppUpdate();
+  const reloadButton = (
+    <button type="button" onClick={() => void reload()}>
+      Reload
+    </button>
+  );
+
+  if (problem !== null) {
+    return (
+      <div role="alert">
+        <p>{PROBLEMS[problem]}</p>
+        {problem !== 'storage' && problem !== 'blocked' && reloadButton}
+      </div>
+    );
   }
-  if (problem === 'blocked') {
-    return <p role="alert">FieldSync is open in another tab with an older version. Close it to continue.</p>;
-  }
-  if (problem === 'outdated') {
-    return <p role="alert">This device has data from a newer version of FieldSync. Reload the page to get it.</p>;
-  }
-  if (problem === 'superseded') {
-    return <p role="alert">A newer version of FieldSync is open in another tab. Reload this page to continue.</p>;
-  }
-  if (session === undefined) return null;
+  if (session === undefined) return <p aria-live="polite">Starting FieldSync…</p>;
   if (session === null) {
     return (
       <form
@@ -269,33 +274,32 @@ export function Providers({ children }: { children: ReactNode }) {
       >
         <h1>FieldSync</h1>
         <p>Enter an access token (demo: admin-token, tech-a-token, tech-b-token).</p>
-        <input name="token" placeholder="token" />
+        <label>
+          Access token <input name="token" placeholder="token" autoComplete="off" />
+        </label>{' '}
         <button type="submit">Sign in</button>
       </form>
     );
   }
 
   return (
-    <ClientContext.Provider value={client}>
-      <div style={{ textAlign: 'right' }}>
-        <button type="button" onClick={signOut} disabled={client === null || signingOut}>
-          Sign out
-        </button>
-      </div>
-      {children}
-    </ClientContext.Provider>
-  );
-}
-
-export function useSyncClient(): SyncClient | null {
-  return useContext(ClientContext);
-}
-
-/** Re-renders whenever the client state changes. */
-export function useSyncState(client: SyncClient | null): number {
-  return useSyncExternalStore(
-    (cb) => (client ? client.subscribe(cb) : () => undefined),
-    () => (client ? client.snapshotVersion : 0),
-    () => 0,
+    <ReloadContext.Provider value={() => void reload()}>
+      <ClientContext.Provider value={client}>
+        {update !== 'current' && (
+          <div aria-live="polite" style={{ background: '#eef4ff', padding: 8 }}>
+            {update === 'ready'
+              ? 'A new version of FieldSync is ready. '
+              : 'FieldSync was updated in another tab; this page still runs the previous version. '}
+            {reloadButton}
+          </div>
+        )}
+        <div style={{ textAlign: 'right' }}>
+          <button type="button" onClick={signOut} disabled={client === null || signingOut}>
+            {signingOut ? 'Signing out…' : 'Sign out'}
+          </button>
+        </div>
+        {children}
+      </ClientContext.Provider>
+    </ReloadContext.Provider>
   );
 }

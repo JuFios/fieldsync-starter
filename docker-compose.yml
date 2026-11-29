@@ -71,13 +71,16 @@ services:
       args:
         # The browser calls the API where the host publishes it.
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:${SERVER_PORT:-3001}}
-    deploy: *node-limits
-    environment:
-      NODE_OPTIONS: --max-old-space-size=384
+    # Static files served by nginx: little memory and CPU.
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 64M
     depends_on:
       server:
         condition: service_healthy
-    ports: ['${BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-3000}:3000']
+    ports: ['${BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-3000}:8080']
     restart: unless-stopped
 
 volumes:

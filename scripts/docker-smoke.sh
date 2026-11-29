@@ -2,9 +2,11 @@
 # Builds the Docker images and checks them:
 #   - the containers do not run as root;
 #   - no .env files from the build context end up in the images;
-#   - the web bundle calls the API on the port the server is published on;
+#   - the web bundle calls the API on the port the server is published on, and its Content-Security-Policy
+#     allows that API and no inline script but the build's own;
 #   - ports are published on 127.0.0.1 only (the defaults carry well-known credentials);
-#   - every service has memory and CPU limits, and Node's heap limit is below the memory limit;
+#   - every service has memory and CPU limits, and each Node service's heap limit is below its memory limit;
+#   - old links to a ticket's page are redirected to the one page for every ticket;
 #   - `docker compose up` brings the stack up in order: postgres -> migrate -> server -> web,
 #     the server and web report healthy, and the API answers.
 # Runs in its own compose project with its own volumes and host ports, and removes them on exit.
@@ -53,11 +55,11 @@ for service in server web; do
   uid=$(docker run --rm --entrypoint id "$image" -u)
   [ "$uid" != "0" ] || fail "$service image runs as root"
   leaked=$(docker run --rm --entrypoint sh "$image" -c \
-    "find / -xdev \( -name '.env' -o -name '.env.*' \) ! -name '.env.example' 2>/dev/null; grep -rls $CANARY /app 2>/dev/null || true")
+    "find / -xdev \( -name '.env' -o -name '.env.*' \) ! -name '.env.example' 2>/dev/null; grep -rls $CANARY /app /usr/share/nginx/html 2>/dev/null || true")
   [ -z "$leaked" ] || fail "$service image contains files from the build context that must stay out: $leaked"
 done
 web_image=$(docker inspect --format '{{.Image}}' "$(docker compose ps --all --quiet web)")
-docker run --rm --entrypoint sh "$web_image" -c "grep -rqs 'http://localhost:$SERVER_PORT' /app/apps/web/.next/static" ||
+docker run --rm --entrypoint sh "$web_image" -c "grep -rqs 'http://localhost:$SERVER_PORT' /usr/share/nginx/html/_next/static" ||
   fail "the web bundle does not call the API at http://localhost:$SERVER_PORT (SERVER_PORT)"
 
 echo "== stack"
@@ -84,13 +86,13 @@ for service in postgres migrate server web; do
   set -- $limits
   [ "$1" -gt 0 ] && [ "$2" -gt 0 ] || fail "$service runs without a memory and CPU limit ($limits)"
 done
-for service in migrate server web; do
+for service in migrate server; do
   container=$(docker compose ps --all --quiet "$service")
   docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$container" | grep -q '^NODE_OPTIONS=.*--max-old-space-size=' ||
     fail "$service sets no Node heap limit below its memory limit"
 done
 
-for published in "postgres 5432" "server 3001" "web 3000"; do
+for published in "postgres 5432" "server 3001" "web 8080"; do
   set -- $published
   address=$(docker compose port "$1" "$2" 2>/dev/null || true)
   case "$address" in
@@ -108,6 +110,24 @@ curl --fail --silent -H 'authorization: Bearer tech-a-token' -H "FieldSync-Proto
   "http://localhost:$SERVER_PORT/me" >/dev/null ||
   fail "server /me did not answer for the demo technician"
 curl --fail --silent "http://localhost:$WEB_PORT/" >/dev/null || fail "web did not answer"
+csp=$(curl --silent --head "http://localhost:$WEB_PORT/" | tr -d '\r' | sed -n 's/^content-security-policy: //Ip')
+case "$csp" in
+  *"connect-src 'self' http://localhost:$SERVER_PORT;"*) ;;
+  *) fail "web's Content-Security-Policy does not let the pages call the API: '$csp'" ;;
+esac
+case "$csp" in
+  *"script-src 'self' 'sha256-"*) ;;
+  *) fail "web's Content-Security-Policy does not list the build's inline script hashes: '$csp'" ;;
+esac
+case "$csp" in
+  *"script-src"*"'unsafe-inline'"*"style-src"*) fail "web's Content-Security-Policy allows any inline script" ;;
+esac
+location=$(curl --silent --head "http://localhost:$WEB_PORT/tickets/00000000-0000-4000-8000-000000000001" |
+  tr -d '\r' | sed -n 's/^location: //Ip')
+case "$location" in
+  */ticket?id=00000000-0000-4000-8000-000000000001) ;;
+  *) fail "an old ticket link is not redirected to /ticket?id=… (location: '$location')" ;;
+esac
 
 if [ "$failures" -gt 0 ]; then
   echo "docker smoke check: $failures problem(s)" >&2

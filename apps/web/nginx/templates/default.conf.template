@@ -1,0 +1,33 @@
+# The web app: the files of the static export (`next build`, output: export), served with the headers
+# that protect it and caching that lets the service worker see every new build. The nginx image fills
+# in ${API_ORIGIN} when the container starts (envsubst of /etc/nginx/templates); nginx's own variables
+# ($uri, $csp_script_hashes) are not environment variables and stay as they are.
+server {
+  listen 8080;
+  server_tokens off;
+  root /usr/share/nginx/html;
+
+  # $csp_script_hashes: the SHA-256 of every inline script of the export, computed at build time.
+  include /etc/nginx/fieldsync/csp-script-hashes.conf;
+
+  # Pages, the service worker and the payloads of client navigation: checked with the server on
+  # every request (Cache-Control: no-cache), so a new build is seen at once.
+  location / {
+    include /etc/nginx/conf.d/security-headers.inc;
+    add_header Cache-Control "no-cache" always;
+    try_files $uri $uri.html $uri/ =404;
+  }
+
+  # Scripts and styles named by their content hash never change.
+  location /_next/static/ {
+    include /etc/nginx/conf.d/security-headers.inc;
+    add_header Cache-Control "public, max-age=31536000, immutable" always;
+  }
+
+  # Links of the original app, which had a page per ticket.
+  location ~ "^/tickets/([0-9a-f-]{36})$" {
+    return 301 /ticket?id=$1;
+  }
+
+  error_page 404 /404.html;
+}

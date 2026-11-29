@@ -1,0 +1,57 @@
+import { randomUUID } from 'node:crypto';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { TicketsPage } from './support/tickets-page';
+import { expect, test } from './support/world';
+
+/**
+ * A new version of the web app is deployed while the app is open: its service worker waits, the app
+ * offers the new version, and taking it keeps the queue. The new build is simulated by changing the
+ * service worker script the server serves (playwright.config.ts: E2E_WEB_ROOT), as every build does.
+ */
+test('offers a new version once it is installed, and keeps the queue across the update', async ({ browser, world }) => {
+  const root = process.env.E2E_WEB_ROOT;
+  if (!root) throw new Error('E2E_WEB_ROOT is not set (see playwright.config.ts)');
+  const script = join(root, 'sw.js');
+  const deployed = readFileSync(script);
+  const site = await world.site('Update');
+  const tech = await world.technician(site);
+  const context = await browser.newContext();
+  try {
+    const app = new TicketsPage(await context.newPage());
+    await app.signIn(tech.token);
+    await app.expectSynced();
+    await app.page.evaluate(async () => {
+      await navigator.serviceWorker.ready;
+    });
+    // An unsynced change, made with the version in use.
+    await context.route('**/sync/push', (route) => route.abort());
+    const kept = `Kept across the update ${randomUUID().slice(0, 8)}`;
+    await app.create(kept, site);
+    await expect(app.status).toContainText('1 pending');
+
+    appendFileSync(script, `\n// next build ${randomUUID()}\n`);
+    // A navigation looks for a new service worker (the script is served without caching).
+    await app.page.reload();
+    const notice = app.page.getByText('A new version of FieldSync is ready.');
+    await expect(notice).toBeVisible();
+    // Until the user takes it, the page keeps the version it runs.
+    const activeBefore = await app.page.evaluate(
+      async () => (await navigator.serviceWorker.getRegistration())?.waiting?.state,
+    );
+    expect(activeBefore).toBe('installed');
+
+    await app.page.getByRole('button', { name: 'Reload' }).click();
+    await expect(notice).toBeHidden();
+    await expect(app.ticket(kept)).toBeVisible();
+    await expect(app.status).toContainText('1 pending');
+    const after = await app.page.evaluate(async () => {
+      const registration = await navigator.serviceWorker.getRegistration();
+      return { waiting: registration?.waiting ?? null, controlled: navigator.serviceWorker.controller !== null };
+    });
+    expect(after).toEqual({ waiting: null, controlled: true });
+  } finally {
+    writeFileSync(script, deployed);
+    await context.close();
+  }
+});

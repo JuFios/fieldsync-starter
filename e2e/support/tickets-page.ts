@@ -23,8 +23,7 @@ export class TicketsPage {
 
   async create(title: string, siteId: string): Promise<void> {
     await this.page.getByPlaceholder('New ticket title').fill(title);
-    // The site field has no label in this version of the UI (the frontend work adds one).
-    await this.page.locator('form input').nth(1).fill(siteId);
+    await this.page.getByLabel('Site').selectOption(siteId);
     await this.page.getByRole('button', { name: 'Create' }).click();
     await expect(this.ticket(title)).toBeVisible();
   }
