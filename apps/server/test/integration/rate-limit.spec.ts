@@ -48,6 +48,29 @@ describeWithDb('request limits', () => {
       expect((await ctx.api.get('/sync/pull?cursor=0&limit=1', a.token)).status).toBe(200);
     });
 
+    it('counts every route of a group against one limit: pull, snapshot and /me share the reads, push and retiring the writes', async () => {
+      const site = await ctx.fixtures.site();
+      const tech = await ctx.fixtures.technician(site);
+      const reads = [
+        await ctx.api.get('/me', tech.token),
+        await ctx.api.get('/sync/pull?cursor=0&limit=1', tech.token),
+        await ctx.api.get('/sync/snapshot?limit=1', tech.token),
+        await ctx.api.get('/me', tech.token),
+        await ctx.api.get('/sync/pull?cursor=0&limit=1', tech.token),
+      ];
+      expect(reads.map((r) => r.status)).toEqual([200, 200, 200, 200, 429]);
+
+      const other = await ctx.fixtures.technician(site);
+      const clientId = randomUUID();
+      const writes = [
+        (await push(other, clientId, 1, site)).status,
+        (await push(other, clientId, 2, site)).status,
+        (await ctx.api.request('DELETE', `/sync/clients/${randomUUID()}`, { token: other.token })).status,
+        (await ctx.api.request('DELETE', `/sync/clients/${randomUUID()}`, { token: other.token })).status,
+      ];
+      expect(writes).toEqual([201, 201, 200, 429]);
+    });
+
     it('lets the count recover once the window has passed', async () => {
       const site = await ctx.fixtures.site();
       const tech = await ctx.fixtures.technician(site);
@@ -74,6 +97,21 @@ describeWithDb('request limits', () => {
       expect(statuses).toEqual([401, 401, 401, 401, 401, 429]);
       // The address comes from the trusted proxy's header: another client is not affected.
       expect((await get('guess', '203.0.113.8')).status).toBe(401);
+    });
+
+    it("counts the address's requests on every route against one limit", async () => {
+      const tech = await ctx.fixtures.technician(await ctx.fixtures.site());
+      const at = (path: string) =>
+        request(ctx.server.app.getHttpServer() as Server)
+          .get(path)
+          .set(PROTOCOL_HEADER, String(PROTOCOL_VERSION))
+          .set('authorization', `Bearer ${tech.token}`)
+          .set('x-forwarded-for', '198.51.100.20');
+      const statuses: number[] = [];
+      for (const path of ['/me', '/sync/pull?cursor=0', '/sync/snapshot', '/me', '/sync/pull?cursor=0', '/me']) {
+        statuses.push((await at(path)).status);
+      }
+      expect(statuses).toEqual([200, 200, 200, 200, 200, 429]);
     });
 
     it('counts signed-in requests of the address too', async () => {

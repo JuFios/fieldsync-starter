@@ -9,13 +9,23 @@ import { ProblemException } from '../../src/problem';
 import { RateLimit, RateLimitGuard, rateLimitOptions } from '../../src/rate-limit';
 import { mockConfig } from './support';
 
-/** Routes as the guard sees them: one in the write group, one in no group. */
+/** Routes as the guard sees them: two in the write group, one in the read group, one in no group. */
 class Routes {
   @RateLimit('write')
   write(this: void): void {}
 
+  @RateLimit('write')
+  alsoWrite(this: void): void {}
+
+  @RateLimit('read')
+  read(this: void): void {}
+
   open(this: void): void {}
+
+  alsoOpen(this: void): void {}
 }
+
+type Route = 'write' | 'alsoWrite' | 'read' | 'open' | 'alsoOpen';
 
 const LIMITS = {
   THROTTLE_IP_PER_MINUTE: 2,
@@ -26,7 +36,7 @@ const LIMITS = {
   THROTTLE_STREAM_PER_MINUTE: 100,
 };
 
-function context(route: 'write' | 'open', req: { ip: string; user?: AuthUser }): ExecutionContext {
+function context(route: Route, req: { ip: string; user?: AuthUser }): ExecutionContext {
   const request = { ...req, ips: [], headers: {} };
   return {
     getHandler: () => Routes.prototype[route],
@@ -84,6 +94,26 @@ describe('RateLimitGuard', () => {
       refused,
     ]);
     expect(await anonymous('10.0.0.3')).toBe(true);
+  });
+
+  it('counts every route of a group against one limit, and each group on its own', async () => {
+    const write = (route: 'write' | 'alsoWrite') => answer(guard, context(route, { ip: '10.0.0.5', user: alice }));
+    expect([await write('write'), await write('alsoWrite'), await write('alsoWrite'), await write('write')]).toEqual([
+      true,
+      true,
+      refused,
+      refused,
+    ]);
+    expect(await answer(guard, context('read', { ip: '10.0.0.5', user: alice }))).toBe(true);
+  });
+
+  it("counts an address's requests on every route against one limit", async () => {
+    const anonymous = (route: 'open' | 'alsoOpen') => answer(guard, context(route, { ip: '10.0.0.6' }));
+    expect([await anonymous('open'), await anonymous('alsoOpen'), await anonymous('alsoOpen')]).toEqual([
+      true,
+      true,
+      refused,
+    ]);
   });
 
   it('does not limit a known user on a route without a group (only the address limit, before sign-in, applies)', async () => {

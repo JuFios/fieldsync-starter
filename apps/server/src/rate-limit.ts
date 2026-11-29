@@ -19,6 +19,11 @@ const IP = 'ip';
 const BURST = 'burst';
 const SUSTAINED = 'sustained';
 
+/** The group of a route: its own, or else its controller's. */
+function groupOf(reflector: Reflector, context: ExecutionContext): RateGroup | undefined {
+  return reflector.getAllAndOverride<RateGroup | undefined>(RATE_GROUP, [context.getHandler(), context.getClass()]);
+}
+
 function userOf(context: ExecutionContext): AuthedRequest['user'] | undefined {
   return context.switchToHttp().getRequest<Partial<AuthedRequest>>().user;
 }
@@ -34,8 +39,6 @@ export function rateLimitOptions(
   config: ConfigService<EnvironmentVariables, true>,
   reflector: Reflector,
 ): ThrottlerModuleOptions {
-  const groupOf = (context: ExecutionContext): RateGroup | undefined =>
-    reflector.getAllAndOverride<RateGroup | undefined>(RATE_GROUP, [context.getHandler(), context.getClass()]);
   const perUser = {
     write: {
       burst: config.get('THROTTLE_WRITE_PER_SECOND', { infer: true }),
@@ -48,7 +51,7 @@ export function rateLimitOptions(
     stream: { burst: undefined, sustained: config.get('THROTTLE_STREAM_PER_MINUTE', { infer: true }) },
   } satisfies Record<RateGroup, { burst: number | undefined; sustained: number }>;
   const limitOf = (kind: 'burst' | 'sustained') => (context: ExecutionContext) => {
-    const group = groupOf(context);
+    const group = groupOf(reflector, context);
     return (group === undefined ? undefined : perUser[group][kind]) ?? Number.MAX_SAFE_INTEGER;
   };
   return {
@@ -66,13 +69,13 @@ export function rateLimitOptions(
         name: BURST,
         ttl: 1_000,
         limit: limitOf('burst'),
-        skipIf: (context) => userOf(context) === undefined || groupOf(context) === undefined,
+        skipIf: (context) => userOf(context) === undefined || groupOf(reflector, context) === undefined,
       },
       {
         name: SUSTAINED,
         ttl: 60_000,
         limit: limitOf('sustained'),
-        skipIf: (context) => userOf(context) === undefined || groupOf(context) === undefined,
+        skipIf: (context) => userOf(context) === undefined || groupOf(reflector, context) === undefined,
       },
     ],
   };
@@ -91,6 +94,17 @@ export class RateLimitGuard extends ThrottlerGuard {
   protected override getTracker(req: Record<string, unknown>): Promise<string> {
     const user = (req as Partial<AuthedRequest>).user;
     return user === undefined ? super.getTracker(req).then((ip) => `ip:${ip}`) : Promise.resolve(`user:${user.id}`);
+  }
+
+  /**
+   * One count per limit, tracker and group, shared by every route of the group: the library's key
+   * names the controller and the handler, so each route would have a count of its own and a user
+   * could make the group's limit once on every route of it (pull, snapshot and /me are three reads).
+   * The address limit is one count over every route, as the address is what it limits.
+   */
+  protected override generateKey(context: ExecutionContext, tracker: string, name: string): string {
+    const scope = name === IP ? 'all' : (groupOf(this.reflector, context) ?? 'none');
+    return `${name}:${scope}:${tracker}`;
   }
 
   protected override throwThrottlingException(_context: ExecutionContext, limit: ThrottlerLimitDetail): Promise<void> {
