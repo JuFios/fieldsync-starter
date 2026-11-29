@@ -50,6 +50,9 @@ export default defineConfig({
         PORT: apiUrl.port || (apiUrl.protocol === 'https:' ? '443' : '80'),
         SEED_DEMO: 'false',
         CORS_ORIGINS: new URL(webUrl).origin,
+        // An open stream checks the user's access at every heartbeat: a revocation reaches an open
+        // page within two seconds instead of fifteen, inside the tests' expect timeout.
+        STREAM_HEARTBEAT_MS: '2000',
       },
       reuseExistingServer: false,
       timeout: 60_000,
