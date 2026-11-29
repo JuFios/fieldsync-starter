@@ -1749,12 +1749,12 @@ once they are older than six hours).
 ### CI corpus and budget
 
 The integration job runs `npm run test:sim` (`corpus.ts`): from seed 1, the first 40 runs of
-`baseline` and the first 20 of each other profile (`access` added with the access change) (the runs fast-check generates first, so no
-scenario is chosen for being convenient), the check that one seed gives the same traces twice on the
+`baseline` and the first 20 of each other profile, `access` included (the runs fast-check
+generates first, so no scenario is chosen for being convenient), the check that one seed gives the same traces twice on the
 real server, the binding's own tests and the detection checks below. The first unexpected failure
 of a profile is shrunk for up to 60 s. Budget: 60 s on the CI runner (about 25 s locally before
-the access change; 45 s locally with it, which added the `access` profile and moves the sites list
-with every page, so the CI figure is to be read again from the run of that change); the step
+the access change, 45 s with it: the `access` profile adds 20 runs and every page carries the list
+of sites; the CI figure is to be read again from the first CI run of that change); the step
 has a 5-minute timeout as a safety net only, since a timing assertion would be flaky on shared
 runners. Changing a seed, a run count or the budget needs a reason here.
 
