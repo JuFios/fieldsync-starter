@@ -14,6 +14,16 @@ describeWithDb('request validation', () => {
     return ctx.fixtures.technician(await ctx.fixtures.site());
   }
 
+  // class-transformer threw on a nested object with a `constructor` key that is not a function: a 500.
+  it('takes `a[b]` in a query string as a flat key, so a `constructor` in it is ignored, not a 500', async () => {
+    const user = await tech();
+    const statuses = [
+      (await ctx.api.get('/sync/pull?cursor=0&x[constructor]=y', user.token)).status,
+      (await ctx.api.get('/sync/snapshot?x[constructor]=y&__proto__[limit]=1', user.token)).status,
+    ];
+    expect(statuses).toEqual([200, 200]);
+  });
+
   describe('pull', () => {
     it.each([
       ['cursor=abc', 'not a number (read as 0, a full resync, before)'],

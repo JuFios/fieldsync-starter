@@ -15,6 +15,10 @@ export const API_DOCS_PATH = 'docs';
 /** Application settings shared by the entry point, the tests and the simulation's server binding. */
 export function configureApp(app: NestExpressApplication): NestExpressApplication {
   const config = app.get<ServerConfig>(ConfigService);
+  // Query strings are flat (`a[b]=c` is the key "a[b]"): the API takes no nested parameters, and a
+  // nested object with a `constructor` key made class-transformer throw, a 500 instead of a 400.
+  // Set before the first middleware: Express fixes its query parser when its router is created.
+  app.set('query parser', 'simple');
   // Security headers on every answer, registered before any other middleware so that none of them
   // answers without (NestJS "Helmet"). The API serves JSON only, so its policy allows nothing to load
   // or frame it (OWASP REST Security Cheat Sheet, "Security Headers"); Swagger UI keeps Helmet's
