@@ -61,4 +61,47 @@ describeWithDb('merging concurrent edits of a ticket', () => {
     ]);
     expect(await stored(id)).toEqual({ title: 'Pump 2', description: 'Leaks' });
   });
+
+  const logOf = async (id: string) =>
+    (await ctx.db.query(`SELECT 1 FROM change_log WHERE entity = 'ticket' AND entity_id = $1`, [id])).rowCount;
+
+  it('applies the same status change by two clients once, without a conflict for the second', async () => {
+    const { id, site, tech } = await ticket();
+    const start: Mutation = {
+      id: asMutationId(1),
+      name: 'ticket.setStatus',
+      args: { id, siteId: site, from: 'open', to: 'in_progress' },
+    };
+    const first = await push(tech, [start]);
+    const entries = await logOf(id);
+    const second = await push(tech, [start]);
+    // The second finds the ticket where it wanted it: applied, with nothing to write or wait for.
+    expect([first.body.results?.[0], second.body.results?.[0]]).toEqual([
+      { id: 1, status: 'applied', version: expect.any(Number) as number },
+      { id: 1, status: 'applied' },
+    ]);
+    expect(await logOf(id)).toBe(entries);
+  });
+
+  it('writes nothing for an edit to the stored values or an adjustment by zero', async () => {
+    const { id, site, tech } = await ticket();
+    const part = randomUUID();
+    await push(tech, [
+      {
+        id: asMutationId(1),
+        name: 'part.add',
+        args: { id: part, ticketId: id, siteId: site, name: 'Seal', quantity: 2 },
+      },
+    ]);
+    const { rows: before } = await ctx.db.query(`SELECT count(*)::int AS n FROM change_log`);
+    const res = await push(tech, [
+      update({ id, siteId: site, title: 'Pump', base: { title: 'Pump' } }),
+      { id: asMutationId(2), name: 'part.adjust', args: { id: part, siteId: site, delta: 0 } },
+    ]);
+    expect(res.body.results).toEqual([
+      { id: 1, status: 'applied' },
+      { id: 2, status: 'applied' },
+    ]);
+    expect((await ctx.db.query(`SELECT count(*)::int AS n FROM change_log`)).rows).toEqual(before);
+  });
 });

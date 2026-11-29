@@ -93,6 +93,7 @@ export const REJECTION_CODES = [
   'STATUS_CONFLICT',
   'INVALID_TRANSITION',
   'NEGATIVE_QUANTITY',
+  'QUANTITY_TOO_LARGE',
   'FIELD_CONFLICT',
   'UNKNOWN_MUTATOR',
   'INTERNAL',
@@ -107,6 +108,8 @@ export interface RejectionDetails {
   INVALID_TRANSITION: { from: TicketStatus; to: string; allowed: readonly TicketStatus[] };
   /** The adjustment would take the stored quantity below zero. */
   NEGATIVE_QUANTITY: { quantity: number; delta: number };
+  /** The adjustment would take the stored quantity above {@link MAX_PART_QUANTITY}. */
+  QUANTITY_TOO_LARGE: { quantity: number; delta: number; max: number };
   /**
    * Fields the edit changes were changed by someone else since the user saw them: for each, the
    * value it has now and the one the user typed, so the user can keep either.
@@ -149,6 +152,13 @@ export const MAX_PUSH_BODY_BYTES = 1_048_576;
 
 /** The most mutations one push may carry. */
 export const MAX_PUSH_MUTATIONS = 100;
+
+/**
+ * The largest quantity of a part, the most a part is added with and the most an adjustment may
+ * take it to: no ticket uses more of one part, and a quantity the client sends is checked like any
+ * other value.
+ */
+export const MAX_PART_QUANTITY = 1000;
 
 export interface PushRequest {
   clientId: ClientId;

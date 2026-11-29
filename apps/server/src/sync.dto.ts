@@ -205,7 +205,8 @@ export class MutationResultDto {
   @ApiPropertyOptional({
     description:
       'Rejected only, for some codes: STATUS_CONFLICT { current, allowed }, INVALID_TRANSITION { from, to, allowed }, ' +
-      'NEGATIVE_QUANTITY { quantity, delta }, FIELD_CONFLICT { fields: [{ field, current, yours }] }.',
+      'NEGATIVE_QUANTITY { quantity, delta }, QUANTITY_TOO_LARGE { quantity, delta, max }, ' +
+      'FIELD_CONFLICT { fields: [{ field, current, yours }] }.',
     type: 'object',
     additionalProperties: true,
   })

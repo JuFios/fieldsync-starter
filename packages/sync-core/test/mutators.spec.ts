@@ -8,7 +8,7 @@ import {
   ticketEdit,
   type MutatorTx,
 } from '../src/mutators';
-import type { EntityName, Row, TicketStatus } from '../src/types';
+import { MAX_PART_QUANTITY, type EntityName, type Row, type TicketStatus } from '../src/types';
 
 /** The time a FakeTx reports; mutators must take every timestamp from it. */
 const TX_TIME = '2030-01-02T03:04:05.678Z';
@@ -174,11 +174,13 @@ describe('ticket status machine', () => {
   it.each(STATUSES)(
     'rejects a change made from an outdated status with the current one and what it allows (now %s)',
     (current) => {
-      const from = STATUSES.find((s) => s !== current) as TicketStatus;
+      // A step the user could take from what they saw, to a status the ticket is not in now.
+      const [from, to] = pairs.find(([f, t]) => f !== current && t !== current && EXPECTED[f].includes(t)) as [
+        TicketStatus,
+        TicketStatus,
+      ];
       const tx = new FakeTx([['ticket', TICKET, ticket(current)]]);
-      const err = rejectionOf(() =>
-        MUTATORS['ticket.setStatus'].apply(tx, { id: TICKET, siteId: SITE, from, to: 'open' }),
-      );
+      const err = rejectionOf(() => MUTATORS['ticket.setStatus'].apply(tx, { id: TICKET, siteId: SITE, from, to }));
       expect({ code: err.code, details: err.details }).toEqual({
         code: 'STATUS_CONFLICT',
         details: { current, allowed: EXPECTED[current] },
@@ -186,6 +188,30 @@ describe('ticket status machine', () => {
       expect(tx.get('ticket', TICKET)?.status).toBe(current);
     },
   );
+});
+
+describe('the same status change by two users', () => {
+  const steps = (Object.entries(ALLOWED_TRANSITIONS) as Array<[TicketStatus, readonly TicketStatus[]]>).flatMap(
+    ([from, targets]) => targets.map((to) => [from, to] as const),
+  );
+
+  it.each(steps)(
+    'accepts %s -> %s once the ticket is already there, writing nothing: no conflict, as for an edit to the stored value',
+    (from, to) => {
+      const stored = ticket(to);
+      const tx = new FakeTx([['ticket', TICKET, stored]]);
+      MUTATORS['ticket.setStatus'].apply(tx, { id: TICKET, siteId: SITE, from, to });
+      expect(tx.get('ticket', TICKET)).toBe(stored);
+    },
+  );
+
+  it('still rejects a step the state machine does not have, whatever the ticket holds now', () => {
+    const tx = new FakeTx([['ticket', TICKET, ticket('in_progress')]]);
+    const err = rejectionOf(() =>
+      MUTATORS['ticket.setStatus'].apply(tx, { id: TICKET, siteId: SITE, from: 'done', to: 'in_progress' }),
+    );
+    expect(err.code).toBe('STATUS_CONFLICT');
+  });
 });
 
 describe('part mutators', () => {
@@ -216,6 +242,25 @@ describe('part mutators', () => {
     const tx = new FakeTx([['part', PART, { id: PART, quantity: 1 }]]);
     MUTATORS['part.adjust'].apply(tx, { id: PART, siteId: SITE, delta: 3 });
     expect(tx.get('part', PART)?.quantity).toBe(4);
+  });
+
+  it('writes nothing for an adjustment by zero', () => {
+    const stored = { id: PART, quantity: 4 };
+    const tx = new FakeTx([['part', PART, stored]]);
+    MUTATORS['part.adjust'].apply(tx, { id: PART, siteId: SITE, delta: 0 });
+    expect(tx.get('part', PART)).toBe(stored);
+  });
+
+  it(`takes a quantity up to ${MAX_PART_QUANTITY} and refuses more, as a new part does`, () => {
+    const tx = new FakeTx([['part', PART, { id: PART, quantity: MAX_PART_QUANTITY - 2 }]]);
+    MUTATORS['part.adjust'].apply(tx, { id: PART, siteId: SITE, delta: 2 });
+    expect(tx.get('part', PART)?.quantity).toBe(MAX_PART_QUANTITY);
+    const err = rejectionOf(() => MUTATORS['part.adjust'].apply(tx, { id: PART, siteId: SITE, delta: 1 }));
+    expect({ code: err.code, details: err.details }).toEqual({
+      code: 'QUANTITY_TOO_LARGE',
+      details: { quantity: MAX_PART_QUANTITY, delta: 1, max: MAX_PART_QUANTITY },
+    });
+    expect(tx.get('part', PART)?.quantity).toBe(MAX_PART_QUANTITY);
   });
 });
 
@@ -281,8 +326,16 @@ describe('ticket.update merges edits of different fields', () => {
     });
   });
 
-  it('does not conflict when the edit writes the value already stored', () => {
-    expect(update({ title: 'Pump', base: { title: 'Old' } })).toMatchObject({ title: 'Pump' });
+  it('does not conflict when the edit writes the value already stored, and writes nothing then', () => {
+    expect(update({ title: 'Pump', base: { title: 'Old' } })).toBe(stored);
+  });
+
+  it('writes the fields that differ when another one of the edit holds the stored value', () => {
+    expect(update({ title: 'Pump', description: 'Dry' })).toMatchObject({
+      title: 'Pump',
+      description: 'Dry',
+      updatedAt: TX_TIME,
+    });
   });
 
   it.each([
