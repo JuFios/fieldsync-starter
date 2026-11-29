@@ -126,6 +126,59 @@ test('signing out counts the changes another tab stored before this tab was told
   }
 });
 
+test('signing out asks again when another tab queued a change while the question was open', async ({
+  browser,
+  world,
+}) => {
+  const site = await world.site('Sign out, a change meanwhile');
+  const tech = await world.technician(site);
+  const context = await browser.newContext();
+  try {
+    const here = await context.newPage();
+    await signIn(here, tech.token);
+    const other = await context.newPage();
+    await other.goto('/');
+    await expect(other.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+    await context.setOffline(true);
+    const create = async (title: string) => {
+      await other.getByPlaceholder('New ticket title').fill(title);
+      await other.locator('form input').nth(1).fill(site);
+      await other.getByRole('button', { name: 'Create' }).click();
+      await expect(other.getByRole('link', { name: title })).toBeVisible();
+    };
+    await create('First offline change');
+
+    const asked: string[] = [];
+    here.on('dialog', (dialog) => {
+      asked.push(dialog.message());
+      // While the first question is open, the other tab queues one more change; the user agrees to
+      // lose the one they were told of, not the new one.
+      void (async () => {
+        if (asked.length === 1) {
+          await create('Made while asked');
+          await dialog.accept();
+        } else {
+          await dialog.dismiss();
+        }
+      })();
+    });
+    await here.getByRole('button', { name: 'Sign out' }).click();
+    await expect
+      .poll(() => asked)
+      .toEqual([
+        '1 changes are not synced yet and will be lost. Sign out?',
+        '2 changes are not synced yet and will be lost. Sign out?',
+      ]);
+    // Declined the second time: still signed in, and both changes are kept.
+    await expect(here.getByRole('button', { name: 'Sign out' })).toBeEnabled();
+    await expect(here.getByRole('link', { name: 'Made while asked' })).toBeVisible();
+    await expect(here.getByRole('link', { name: 'First offline change' })).toBeVisible();
+    await expect(here.getByText('2 pending')).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
 for (const who of ['another user', 'the same user'] as const) {
   test(`a tab that learns of a sign-out late keeps the session ${who} started since`, async ({ browser, world }) => {
     const site = await world.site(`Late sign-out, ${who}`);

@@ -149,6 +149,24 @@ export interface IdbOpenOptions {
   onClosed?: (reason: StorageClosedReason) => void;
   /** Local schema version to open (defaults to {@link LOCAL_SCHEMA_VERSION}); for upgrade tests. */
   version?: number;
+  /**
+   * The browser's Web Locks (`navigator.locks`). With them, every change is queued holding the
+   * database's {@link queueLockName} lock shared: whoever holds it exclusive (signing out) knows that
+   * no tab queues anything meanwhile. Without them nothing is locked.
+   */
+  locks?: QueueLocks | undefined;
+}
+
+/** What {@link IdbOpenOptions.locks} needs of a `LockManager`. */
+export type QueueLocks = Pick<LockManager, 'request'>;
+
+/**
+ * The Web Lock of a database's queue: queueing a change holds it shared; holding it exclusive
+ * (`navigator.locks.request(queueLockName(name), callback)`) keeps every tab from queueing anything
+ * until the callback ends, for example while the unsynced changes are counted and the data deleted.
+ */
+export function queueLockName(databaseName: string): string {
+  return `${databaseName}:queue`;
 }
 
 /**
@@ -213,7 +231,10 @@ function cursorOf(value: unknown): Version | null {
  * deletes the database (signing out).
  */
 export class IdbSyncStorage implements SyncStorage {
-  private constructor(private readonly db: IDBPDatabase<SyncDb>) {}
+  private constructor(
+    private readonly db: IDBPDatabase<SyncDb>,
+    private readonly queueLock: { locks: QueueLocks; name: string } | undefined,
+  ) {}
 
   static async open(name: string, options: IdbOpenOptions = {}): Promise<IdbSyncStorage> {
     const target = options.version ?? LOCAL_SCHEMA_VERSION;
@@ -245,7 +266,7 @@ export class IdbSyncStorage implements SyncStorage {
       if (found === undefined || found <= target) throw err;
       throw new LocalSchemaTooNew(found, target);
     });
-    const storage = new IdbSyncStorage(db);
+    const storage = new IdbSyncStorage(db, options.locks && { locks: options.locks, name: queueLockName(name) });
     await storage.finishLegacyImport(options.legacy);
     return storage;
   }
@@ -311,7 +332,15 @@ export class IdbSyncStorage implements SyncStorage {
     });
   }
 
-  async enqueue(entry: NewMutation): Promise<StoredMutation> {
+  enqueue(entry: NewMutation): Promise<StoredMutation> {
+    if (!this.queueLock) return this.write(entry);
+    const { locks, name } = this.queueLock;
+    // The lock is held until the write completes; `request` resolves with what the write resolves
+    // with (its declared type keeps the callback's promise, which `then` unwraps).
+    return locks.request(name, { mode: 'shared' }, () => this.write(entry)).then((queued) => queued);
+  }
+
+  private async write(entry: NewMutation): Promise<StoredMutation> {
     const tx = this.db.transaction(['meta', 'pending'], 'readwrite', { durability: 'strict' });
     return writeAll(tx, async () => {
       const meta = await tx.objectStore('meta').get(META_KEY);
