@@ -100,8 +100,11 @@ for published in "postgres 5432" "server 3001" "web 3000"; do
 done
 
 curl --fail --silent "http://localhost:$SERVER_PORT/health" >/dev/null || fail "server /health did not answer"
-# Every sync route checks the protocol version the client speaks (FieldSync-Protocol, see README 3.3.7).
-curl --fail --silent -H 'authorization: Bearer tech-a-token' -H 'FieldSync-Protocol: 1' \
+# Every sync route checks the protocol version the client speaks (FieldSync-Protocol, see README 3.3.7);
+# the version the code speaks, read from its source, so this check follows every protocol change.
+protocol=$(sed -n 's/^export const PROTOCOL_VERSION = \([0-9][0-9]*\);$/\1/p' packages/sync-core/src/types.ts)
+[ -n "$protocol" ] || fail "PROTOCOL_VERSION not found in packages/sync-core/src/types.ts"
+curl --fail --silent -H 'authorization: Bearer tech-a-token' -H "FieldSync-Protocol: $protocol" \
   "http://localhost:$SERVER_PORT/me" >/dev/null ||
   fail "server /me did not answer for the demo technician"
 curl --fail --silent "http://localhost:$WEB_PORT/" >/dev/null || fail "web did not answer"
