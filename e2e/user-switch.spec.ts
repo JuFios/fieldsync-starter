@@ -229,6 +229,40 @@ test('a tab showing the sign-in form takes up a session signed in in another tab
   }
 });
 
+test('a sign-in sent while another tab holds a session takes that session up instead of replacing it', async ({
+  browser,
+  world,
+}) => {
+  const aliceSite = await world.site('Alice, sign-in race');
+  const alice = await world.technician(aliceSite);
+  const bob = await world.technician(await world.site('Bob, sign-in race'));
+  const context = await browser.newContext();
+  try {
+    const first = await context.newPage();
+    const second = await context.newPage();
+    // The second tab does not hear of the first tab's sign-in in time (its storage event is lost).
+    await second.addInitScript(() => {
+      const add = window.addEventListener.bind(window);
+      window.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject, options?: unknown) => {
+        if (type !== 'storage') add(type, listener, options as AddEventListenerOptions | undefined);
+      }) as typeof window.addEventListener;
+    });
+    await second.goto('/');
+    await signIn(first, alice.token);
+    await expect(first.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+    await expect(second.getByRole('button', { name: 'Sign in' })).toBeVisible();
+
+    await second.getByPlaceholder('token').fill(bob.token);
+    await second.getByRole('button', { name: 'Sign in' }).click();
+    // Alice's session, not Bob's: Bob signing out later would delete Alice's work.
+    await expect(second.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+    await expect(second.getByLabel('Site')).toContainText('Alice, sign-in race');
+    expect(await second.evaluate(() => localStorage.getItem('fs_token'))).toBe(alice.token);
+  } finally {
+    await context.close();
+  }
+});
+
 for (const who of ['another user', 'the same user'] as const) {
   test(`a tab that learns of a sign-out late keeps the session ${who} started since`, async ({ browser, world }) => {
     const site = await world.site(`Late sign-out, ${who}`);

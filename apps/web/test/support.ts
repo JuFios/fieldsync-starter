@@ -93,15 +93,24 @@ export class FakeServer implements Transport {
   }
 }
 
-/** A real sync client on a memory storage, syncing only when asked (no stream, no timers of its own). */
+const clients: SyncClient[] = [];
+
+/** Disposes every client a test made, so no retry timer of one outlives its test (see setup.ts). */
+export function disposeClients(): void {
+  for (const client of clients.splice(0)) client.dispose();
+}
+
+/** A real sync client on a memory storage, syncing only when asked (no stream); disposed after the test. */
 export function clientOf(server: FakeServer, storage = new MemoryStorage()): SyncClient {
-  return new SyncClient({
+  const client = new SyncClient({
     clientId: CLIENT,
     transport: server,
     storage,
     live: false,
     requestTimeoutMs: Number.POSITIVE_INFINITY,
   });
+  clients.push(client);
+  return client;
 }
 
 /**

@@ -47,8 +47,9 @@ function EditForm({ client, ticket }: { client: SyncClient; ticket: Row }) {
     setRefused(false);
     client
       .mutate('ticket.update', args)
-      // Stored: the form shows the ticket again (with the edit applied), unless typing went on.
-      .then(() => setDraft((current) => (current === draft ? null : current)))
+      // Stored: the form shows the ticket again (with the edit applied). Typing went on meanwhile: the
+      // values just stored are the base of what follows, as the user sees them now.
+      .then(() => setDraft((current) => (current === draft ? null : current && { ...current, base: draft.typed })))
       // Not stored: the draft stays, to be saved again.
       .catch(() => setRefused(true))
       .finally(() => setSaving(false));

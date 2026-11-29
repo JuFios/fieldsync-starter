@@ -54,15 +54,31 @@ export function useAppUpdate(): { update: AppUpdate; reload: () => Promise<void>
   useEffect(() => {
     const serwist = typeof window === 'undefined' ? undefined : window.serwist;
     if (!serwist) return;
-    const onWaiting = () => setUpdate('ready');
+    let stopped = false;
+    let watched: ServiceWorkerRegistration | undefined;
+    // A worker that waits: one found when the page started, or one that installs while it is open.
+    // Watched on the registration itself (MDN "ServiceWorkerRegistration: updatefound"): Serwist tells
+    // only pages a worker controls, and a page of the first visit is not one.
+    const check = () => {
+      if (!stopped && watched?.waiting) setUpdate('ready');
+    };
+    // The worker that installs, also one that started before this page listened (a navigation looks
+    // for a new worker before the page's scripts run).
+    const onUpdateFound = () => watched?.installing?.addEventListener('statechange', check);
     const onControlling = (event: { isExternal?: boolean }) => {
       if (event.isExternal) setUpdate('activated');
     };
-    serwist.addEventListener('waiting', onWaiting);
     serwist.addEventListener('controlling', onControlling);
-    void registration();
+    void registration().then((reg) => {
+      if (stopped || !reg) return;
+      watched = reg;
+      reg.addEventListener('updatefound', onUpdateFound);
+      onUpdateFound();
+      check();
+    });
     return () => {
-      serwist.removeEventListener('waiting', onWaiting);
+      stopped = true;
+      watched?.removeEventListener('updatefound', onUpdateFound);
       serwist.removeEventListener('controlling', onControlling);
     };
   }, []);
@@ -73,8 +89,21 @@ export function useAppUpdate(): { update: AppUpdate; reload: () => Promise<void>
       // The newest version, if the network allows; offline, one downloaded before may wait already.
       await reg.update().catch(() => undefined);
       if (reg.installing) await installed(reg.installing);
-      if (reg.waiting) {
-        navigator.serviceWorker.addEventListener('controllerchange', () => window.location.reload(), { once: true });
+      const waiting = reg.waiting;
+      if (waiting) {
+        let reloaded = false;
+        const reloadOnce = () => {
+          if (reloaded) return;
+          reloaded = true;
+          window.location.reload();
+        };
+        // A page a worker controls switches to the new one (controllerchange); a page none controls
+        // (opened before the first worker was active) never gets that event, so it reloads once the
+        // new worker is active.
+        navigator.serviceWorker.addEventListener('controllerchange', reloadOnce, { once: true });
+        waiting.addEventListener('statechange', () => {
+          if (waiting.state === 'activated' && !navigator.serviceWorker.controller) reloadOnce();
+        });
         window.serwist?.messageSkipWaiting();
         return;
       }

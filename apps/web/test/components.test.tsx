@@ -153,6 +153,43 @@ describe('the ticket card', () => {
     expect(screen.getByText(/This ticket is not on this device/)).toBeInTheDocument();
   });
 
+  it('bases what the user types while an edit is stored on that edit, so it does not conflict with it', async () => {
+    const server = new FakeServer();
+    server.put('ticket', ticket(T, 'Pump', { description: 'Leaks' }));
+    const storage = new MemoryStorage();
+    const client = clientOf(server, storage);
+    await client.sync();
+    server.online = false;
+    // The first edit's write is slow: the user types on meanwhile.
+    let release: () => void = () => undefined;
+    const slow = new Promise<void>((resolve) => (release = resolve));
+    const enqueue = storage.enqueue.bind(storage);
+    jest.spyOn(storage, 'enqueue').mockImplementationOnce(async (entry) => {
+      await slow;
+      return enqueue(entry);
+    });
+    const user = userEvent.setup();
+    render(<TicketCard client={client} id={T} />);
+    await user.clear(screen.getByLabelText('Title'));
+    await user.type(screen.getByLabelText('Title'), 'Valve');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await user.type(screen.getByLabelText('Description'), ' again');
+    await act(async () => {
+      release();
+      await slow;
+    });
+    await waitFor(async () => expect((await storage.loadQueue()).pending).toHaveLength(1));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(async () => expect((await storage.loadQueue()).pending).toHaveLength(2));
+    const [, second] = (await storage.loadQueue()).pending;
+    expect(second?.mutation.args).toEqual({
+      id: T,
+      siteId: NORTH,
+      description: 'Leaks again',
+      base: { description: 'Leaks' },
+    });
+  });
+
   it('sends only the fields the user changed, based on what they saw', async () => {
     const server = new FakeServer();
     server.put('ticket', ticket(T, 'Pump', { description: 'Leaks' }));
