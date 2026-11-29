@@ -78,6 +78,21 @@ export function Providers({ children }: { children: ReactNode }) {
     setSession(sessions().current());
   }, []);
 
+  // One session per browser: signing out deletes the data of everyone signed in, so a tab must not
+  // let a second user sign in while another tab holds a session. A tab that shows the sign-in form
+  // takes up a session signed in in another tab, as a reload would (MDN: the `storage` event reaches
+  // the other documents of the origin).
+  useEffect(() => {
+    if (session !== null) return;
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea !== localStorage) return;
+      const now = sessionAfter(left.current, sessions().current());
+      if (now) setSession(now);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [session]);
+
   useEffect(() => {
     if (session === undefined) return;
     if (session === null) {
@@ -244,8 +259,11 @@ export function Providers({ children }: { children: ReactNode }) {
           e.preventDefault();
           const value = new FormData(e.currentTarget).get('token');
           if (typeof value === 'string' && value) {
+            // Someone signed in in another tab meanwhile: that session is taken up, not replaced (one
+            // session per browser, see above).
+            const stored = sessionAfter(left.current, sessions().current());
             left.current = null;
-            setSession(sessions().signIn(value));
+            setSession(stored ?? sessions().signIn(value));
           }
         }}
       >

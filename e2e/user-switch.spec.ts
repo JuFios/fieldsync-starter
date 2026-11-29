@@ -179,6 +179,48 @@ test('signing out asks again when another tab queued a change while the question
   }
 });
 
+test('a tab showing the sign-in form takes up a session signed in in another tab: one per browser', async ({
+  browser,
+  world,
+}) => {
+  const aliceSite = await world.site('Alice, one session');
+  const alice = await world.technician(aliceSite);
+  const context = await browser.newContext();
+  try {
+    // Both tabs were open on the sign-in form before anyone signed in.
+    const first = await context.newPage();
+    const second = await context.newPage();
+    await first.goto('/');
+    await second.goto('/');
+    await expect(second.getByRole('button', { name: 'Sign in' })).toBeVisible();
+
+    await first.getByPlaceholder('token').fill(alice.token);
+    await first.getByRole('button', { name: 'Sign in' }).click();
+    await expect(first.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+    // The second tab now shows Alice's session: nobody else can sign in alongside her, so no sign-out
+    // of another user can delete her offline work.
+    await expect(second.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+    await expect(second.getByRole('button', { name: 'Sign in' })).toHaveCount(0);
+
+    await context.setOffline(true);
+    await first.getByPlaceholder('New ticket title').fill('Alice offline');
+    await first.locator('form input').nth(1).fill(aliceSite);
+    await first.getByRole('button', { name: 'Create' }).click();
+    await expect(first.getByText('1 pending')).toBeVisible();
+    // Signing out in the second tab is signing Alice out: it asks about her change.
+    const asked: string[] = [];
+    second.on('dialog', (dialog) => {
+      asked.push(dialog.message());
+      void dialog.dismiss();
+    });
+    await second.getByRole('button', { name: 'Sign out' }).click();
+    await expect.poll(() => asked).toEqual(['1 changes are not synced yet and will be lost. Sign out?']);
+    await expect(first.getByRole('link', { name: 'Alice offline' })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
 for (const who of ['another user', 'the same user'] as const) {
   test(`a tab that learns of a sign-out late keeps the session ${who} started since`, async ({ browser, world }) => {
     const site = await world.site(`Late sign-out, ${who}`);
