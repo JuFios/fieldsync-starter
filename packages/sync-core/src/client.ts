@@ -391,8 +391,12 @@ export class SyncClient {
   private cursor: Version = asVersion(0);
   private lastMutationId: LastMutationId = 0;
   private pending: StoredMutation[] = [];
-  /** UTF-8 bytes of each queued mutation's JSON, by queue position, for splitting the queue into pushes. */
-  private readonly bytes = new Map<number, number>();
+  /**
+   * UTF-8 bytes of each queued mutation's JSON, for splitting the queue into pushes. Keyed by the
+   * mutation itself, so an entry goes with its mutation once that leaves the queue (or the queue is
+   * read again, or renumbered), however long the page stays open.
+   */
+  private readonly bytes = new WeakMap<Mutation, number>();
   /**
    * Whether `base` and `cursor` hold a state read from the server. A client without one, and one
    * whose cursor the server no longer serves (410 RESET_REQUIRED), loads a snapshot instead of
@@ -1047,7 +1051,6 @@ export class SyncClient {
     this.id = fresh;
     this.retiring = null;
     this.pending = state.pending;
-    this.bytes.clear();
     this.lastMutationId = 0;
     this.emit();
   }
@@ -1090,7 +1093,6 @@ export class SyncClient {
     if (this.disposed) throw new ClientDisposed();
     this.id = fresh;
     this.pending = state.pending;
-    this.bytes.clear();
     this.lastMutationId = 0;
     this.emit();
   }
@@ -1107,10 +1109,10 @@ export class SyncClient {
   }
 
   private bytesOf(q: StoredMutation): number {
-    let bytes = this.bytes.get(q.seq);
+    let bytes = this.bytes.get(q.mutation);
     if (bytes === undefined) {
       bytes = jsonBytes(q.mutation);
-      this.bytes.set(q.seq, bytes);
+      this.bytes.set(q.mutation, bytes);
     }
     return bytes;
   }
