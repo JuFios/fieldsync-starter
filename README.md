@@ -1129,7 +1129,8 @@ start too (e2e `offline-shell.spec.ts`).
 
 **New versions.** A new worker waits (no `skipWaiting`, MDN "Using Service Workers"): the app says
 that a new version is ready and reloads into it when the user says so (`SKIP_WAITING`, then a reload
-once it controls the page), so no page runs scripts of two builds; a tab that sees another tab take
+once it controls the page, or once it is active for a page of the first visit, which no worker
+controls), so no page runs scripts of two builds; a tab that sees another tab take
 the new version says so. The previous build's cache is removed once the new one is active. The queue
 and the rest of the data are in IndexedDB and are not touched (e2e `app-update.spec.ts`: a change
 made with the old version is still queued after the update).
@@ -1170,20 +1171,23 @@ from 1 under a new client id.
 
 **Subscriptions.** Components read the client through `useSyncExternalStore` with a `subscribe`
 that keeps its identity while the client does (React subscribes again for every new function) and
-the client's change counter as the snapshot. Tests count the client's listeners: one per component
-while mounted, none after unmounting the list and the card, none left on a client replaced by another.
+the client's change counter as the snapshot. Tests count the client's listeners: a component
+subscribes once however often it renders, none is left after unmounting the list and the card, and
+none on a client replaced by another.
 
 **Evidence.** Web unit tests (`apps/web/test`): every rejection code and its actions, the panel with
 two rejections of one mutation id, an action stored atomically and a failed one kept, list and card
 states, an edit that sends only the changed fields, the listener counts. E2e: `offline-shell.spec.ts`
 (cold start offline: list, card, a ticket created offline, a reload of its card; a status conflict
-between two devices with its explanation and an action), `app-update.spec.ts`, and the existing
+between two devices with its explanation and an action), `app-update.spec.ts` (a reload while the
+new version waits keeps the old one; a page of the first visit reloads into the new one), and the existing
 suites, which now run against the served export.
 
 **Limitations.** Inline styles are allowed by the CSP (`style-src 'unsafe-inline'`): the pages use
 style attributes, which a policy cannot allow by hash. Whether the browser keeps the data under
 storage pressure (`navigator.storage.persist()`) is asked for and not shown: without it the browser
-may clear the site's data, the unsynced queue with it, when the device runs out of space.
+may clear the site's data, the unsynced queue with it, when the device runs out of space. Links of
+the original app (`/tickets/<id>`) are redirected by the server only: offline they do not open.
 
 ## Found issues
 
