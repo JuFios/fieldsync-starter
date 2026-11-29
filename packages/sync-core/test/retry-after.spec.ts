@@ -89,6 +89,24 @@ describe('a server that asks the client to wait (429 with Retry-After)', () => {
     expect(c.indicator).toBe('synced');
   });
 
+  it('still sends what waits when the retry timer fires a moment before the time asked for', async () => {
+    // Timers may fire a little early by the clock that tells the time (Node and browsers round them).
+    class EarlyClock extends ManualClock {
+      override setTimeout(callback: () => void, ms: number) {
+        return super.setTimeout(callback, Math.max(0, ms - 1));
+      }
+    }
+    const server = new LimitedServer();
+    const clock = new EarlyClock();
+    const c = client(server, clock);
+    await create(c, 1);
+    await clock.advance(0);
+    expect(server.pushes).toEqual([[1]]);
+    await clock.advance(30_000);
+    expect(server.pushes).toEqual([[1], [1]]);
+    expect(c.indicator).toBe('synced');
+  });
+
   it('sends a change at once again after the wait is over', async () => {
     const server = new LimitedServer();
     const clock = new ManualClock();

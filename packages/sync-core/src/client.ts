@@ -759,7 +759,11 @@ export class SyncClient {
    */
   private start(): Promise<void> {
     if (this.disposed) return Promise.resolve();
-    if (!this.inFlight && this.clock.now() < this.notBefore) return Promise.resolve();
+    if (!this.inFlight && this.clock.now() < this.notBefore) {
+      // Held: the retry timer sends what waits once the time is up (one is always set while held).
+      this.retryTimer ??= this.clock.setTimeout(() => this.retry(), this.notBefore - this.clock.now());
+      return Promise.resolve();
+    }
     if (!this.inFlight) {
       this.inFlight = this.runSync().finally(() => {
         this.inFlight = undefined;
@@ -1542,10 +1546,17 @@ export class SyncClient {
     this.failures += 1;
     // The timer is due no earlier than this (the delay is at least the one asked for).
     this.notBefore = retryAfterMs > 0 ? this.clock.now() + retryAfterMs : 0;
-    this.retryTimer = this.clock.setTimeout(() => {
-      this.retryTimer = undefined;
-      void this.sync();
-    }, delay);
+    this.retryTimer = this.clock.setTimeout(() => this.retry(), delay);
+  }
+
+  /**
+   * The retry timer: set for no sooner than the wait the server asked for, it ends the wait itself,
+   * also when it fires a moment early by the clock (timers may be rounded).
+   */
+  private retry(): void {
+    this.retryTimer = undefined;
+    this.notBefore = 0;
+    void this.sync();
   }
 
   private emit(): void {
