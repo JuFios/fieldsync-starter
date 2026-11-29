@@ -16,7 +16,7 @@ export class Api {
   async request<T = unknown>(
     method: 'GET' | 'POST' | 'DELETE',
     path: string,
-    opts: { token?: string; body?: unknown; protocol?: string | null } = {},
+    opts: { token?: string | undefined; body?: unknown; protocol?: string | null } = {},
   ): Promise<ApiResponse<T>> {
     const server = request(this.app.getHttpServer() as Server);
     let req = method === 'GET' ? server.get(path) : method === 'POST' ? server.post(path) : server.delete(path);

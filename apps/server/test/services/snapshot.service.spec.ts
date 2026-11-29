@@ -41,7 +41,7 @@ describe('SnapshotService', () => {
   it('reads a page in one read-only REPEATABLE READ transaction', async () => {
     await service.page(TECH, { limit: 500 });
     expect(db.tx).toHaveBeenCalledTimes(1);
-    expect(db.tx.mock.calls[0][1]).toEqual({ isolation: 'REPEATABLE READ', readOnly: true });
+    expect(db.tx.mock.calls[0]?.[1]).toEqual({ isolation: 'REPEATABLE READ', readOnly: true });
   });
 
   it('fixes the watermark at the head on the first page and asks for one row more than the page', async () => {

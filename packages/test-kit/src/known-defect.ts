@@ -53,6 +53,16 @@ export function precondition(condition: unknown, message: string): asserts condi
   if (!condition) throw new PreconditionError(message);
 }
 
+/**
+ * The first item of a list the test expects to hold one (a query's row, a push's result): its
+ * absence is a broken setup, reported as a precondition, never taken for the behaviour under test.
+ */
+export function firstOf<T>(items: readonly T[], what = 'the first item'): T {
+  const item = items[0];
+  if (item === undefined) throw new PreconditionError(`${what} is missing`);
+  return item;
+}
+
 /** True for failures raised by `expect(...)` (Jest) and by `node:assert`. */
 export function isAssertionError(err: unknown): boolean {
   if (typeof err !== 'object' || err === null) return false;

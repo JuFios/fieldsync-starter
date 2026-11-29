@@ -75,7 +75,7 @@ describe('PullService', () => {
   it('reads everything in one read-only REPEATABLE READ transaction', async () => {
     await pull.pull(TECH, 0, 500, CLIENT);
     expect(db.tx).toHaveBeenCalledTimes(1);
-    expect(db.tx.mock.calls[0][1]).toEqual({ isolation: 'REPEATABLE READ', readOnly: true });
+    expect(db.tx.mock.calls[0]?.[1]).toEqual({ isolation: 'REPEATABLE READ', readOnly: true });
     expect(db.query).not.toHaveBeenCalled();
   });
 

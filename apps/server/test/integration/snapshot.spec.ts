@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { asMutationId } from '@fieldsync/sync-core';
 import type { Mutation, PullResponse, PushResponse, Row, SnapshotPage } from '@fieldsync/sync-core';
-import { precondition } from '@fieldsync/test-kit';
+import { firstOf, precondition } from '@fieldsync/test-kit';
 import type { TestUser } from '../support/fixtures';
 import { describeWithDb, useIntegration } from '../support/integration';
 
@@ -80,8 +80,8 @@ describeWithDb('GET /sync/snapshot', () => {
     expect(first.status).toBe(200);
     expect(first.headers['cache-control']).toBe('no-store');
     expect(first.body).toEqual({
-      watermark: Number(head.rows[0].version),
-      head: Number(head.rows[0].version),
+      watermark: Number(firstOf(head.rows).version),
+      head: Number(firstOf(head.rows).version),
       rows: [{ entity: 'ticket', id: LOW(1), siteId: mine, data: expect.objectContaining({ title: 'T1' }) as Row }],
       next: { siteId: mine, entity: 'ticket', id: LOW(1) },
       sites: [mine],
@@ -121,7 +121,7 @@ describeWithDb('GET /sync/snapshot', () => {
       [LOW(11), 'before, deleted'],
       [HIGH(10), 'after, edited'],
       [HIGH(11), 'after, deleted'],
-    ]) {
+    ] as const) {
       await push(tech, writer, [create(next(), site, ticket, title)]);
     }
     const { state } = await load(tech, 2, async (n) => {
@@ -167,7 +167,7 @@ describeWithDb('GET /sync/snapshot', () => {
           live.add(t);
           await push(tech, clientId, [create((mid += 1), site, t, `w${w} ${mid}`)]);
         } else {
-          const t = [...live][mid % live.size];
+          const t = firstOf([...live].slice(mid % live.size), 'a live ticket');
           if (roll === 1) {
             await push(tech, clientId, [
               {
@@ -216,11 +216,11 @@ describeWithDb('GET /sync/snapshot', () => {
     async function withFloorAtHead(body: (floor: number) => Promise<void>): Promise<void> {
       const before = await ctx.db.query<{ version: string }>('SELECT version FROM log_floor');
       const head = await ctx.db.query<{ version: string }>('SELECT version FROM log_head');
-      await ctx.db.query('UPDATE log_floor SET version = $1', [head.rows[0].version]);
+      await ctx.db.query('UPDATE log_floor SET version = $1', [firstOf(head.rows).version]);
       try {
-        await body(Number(head.rows[0].version));
+        await body(Number(firstOf(head.rows).version));
       } finally {
-        await ctx.db.query('UPDATE log_floor SET version = $1', [before.rows[0].version]);
+        await ctx.db.query('UPDATE log_floor SET version = $1', [firstOf(before.rows).version]);
       }
     }
 
@@ -278,9 +278,9 @@ describeWithDb('GET /sync/snapshot', () => {
     it('answers 410 RESET_REQUIRED for a watermark ahead of the log (the database went back to an older state)', async () => {
       const tech = await ctx.fixtures.technician(await ctx.fixtures.site());
       const head = await ctx.db.query<{ version: string }>('SELECT version FROM log_head');
-      const res = await page(tech, { watermark: Number(head.rows[0].version) + 1 });
+      const res = await page(tech, { watermark: Number(firstOf(head.rows).version) + 1 });
       expect(res.status).toBe(410);
-      expect(res.body).toMatchObject({ code: 'RESET_REQUIRED', details: { head: Number(head.rows[0].version) } });
+      expect(res.body).toMatchObject({ code: 'RESET_REQUIRED', details: { head: Number(firstOf(head.rows).version) } });
     });
 
     it('needs a token', async () => {

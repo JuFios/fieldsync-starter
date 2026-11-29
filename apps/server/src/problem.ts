@@ -103,7 +103,7 @@ function bodyParserError(e: unknown): { status: number; type: string } | undefin
 }
 
 /** The problem an exception is answered with, and the Retry-After it needs, if any. */
-export function problemOf(exception: unknown): { problem: Problem; retryAfterSeconds?: number } {
+export function problemOf(exception: unknown): { problem: Problem; retryAfterSeconds?: number | undefined } {
   const make = (status: number, code: ProblemCode, detail: string, extra: Partial<Problem> = {}): Problem => ({
     type: 'about:blank',
     title: TITLES[status] ?? 'Error',

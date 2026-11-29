@@ -111,6 +111,6 @@ export function commandsArb(profile: Profile, replayPath?: string): fc.Arbitrary
   return fc.commands([stepArb(profile).map((step) => new StepCommand(step))], {
     maxCommands: profile.maxCommands,
     size: 'max',
-    replayPath,
+    ...(replayPath === undefined ? {} : { replayPath }),
   });
 }

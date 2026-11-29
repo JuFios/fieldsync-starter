@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { asVersion, type EntityName, type Row, type SnapshotKey, type SnapshotPage } from '@fieldsync/sync-core';
 import { AccessService } from './access';
 import type { AuthUser } from './auth';
-import { Db, type TxSql } from './db';
+import { Db, onlyRow, type TxSql } from './db';
 import { isTransient } from './db-errors';
 import { retryLater } from './problem';
 import { aheadOfLog, resetRequired } from './log-floor';
@@ -28,8 +28,8 @@ interface EntityRow {
 
 /** What a snapshot page asks for, as the controller validated it. */
 export interface SnapshotQuery {
-  watermark?: number;
-  after?: SnapshotKey;
+  watermark?: number | undefined;
+  after?: SnapshotKey | undefined;
   limit: number;
   /** Only these sites, as far as the user can access them (a client loading sites it was granted). */
   sites?: readonly string[];
@@ -76,8 +76,9 @@ export class SnapshotService {
     const ends = await c.query<{ head: string; floor: string }>(
       `SELECT h.version AS head, f.version AS floor FROM log_head h, log_floor f WHERE h.id = 1 AND f.id = 1`,
     );
-    const head = Number(ends.rows[0].head);
-    const floor = Number(ends.rows[0].floor);
+    const logEnds = onlyRow(ends, 'the head and floor of the log');
+    const head = Number(logEnds.head);
+    const floor = Number(logEnds.floor);
     const watermark = query.watermark ?? head;
     if (watermark < floor) throw resetRequired(floor);
     if (watermark > head) throw aheadOfLog(floor, head);

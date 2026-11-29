@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { PullResponse, PushResponse } from '@fieldsync/sync-core';
 import { describeWithDb, useIntegration } from '../support/integration';
+import { firstOf } from '@fieldsync/test-kit';
 
 /**
  * The shape of push bodies and pull query strings is checked before any handler code runs: a value
@@ -84,7 +85,7 @@ describeWithDb('request validation', () => {
         `SELECT data FROM entities WHERE entity = 'ticket' AND id = $1`,
         [id],
       );
-      expect(rows[0].data).toMatchObject({ title: 'Pump', description: 'Leak' });
+      expect(firstOf(rows).data).toMatchObject({ title: 'Pump', description: 'Leak' });
     });
   });
 });

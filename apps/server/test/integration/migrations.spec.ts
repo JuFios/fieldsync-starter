@@ -10,6 +10,7 @@ import { InitialSchema1795564800000 } from '../../src/database/migrations/179556
 import { MIGRATION_LOCK_KEY, pendingMigrations, runMigrations } from '../../src/database/migrator';
 import { createTestDatabase, type TestDatabase } from '../support/database';
 import { describeWithDb } from '../support/integration';
+import { firstOf } from '@fieldsync/test-kit';
 
 const STARTER_SCHEMA = readFileSync(join(__dirname, '../support/starter-schema.sql'), 'utf8');
 const INITIAL = 'InitialSchema1795564800000';
@@ -178,7 +179,7 @@ describeWithDb('database migrations', () => {
          ('00000000-0000-4000-8000-0000000000a1', 'ticket', '11111111-1111-4111-8111-111111111111', 'del')
        RETURNING version`,
     );
-    expect(Number(next[0].version)).toBe(3);
+    expect(Number(firstOf(next).version)).toBe(3);
   });
 
   it('runs a migration that must not run inside a transaction', async () => {
@@ -281,7 +282,7 @@ describeWithDb('database migrations', () => {
              (SELECT oid FROM pg_database WHERE datname = current_database())`,
           );
           if (rows.length) {
-            await c.query('SELECT pg_terminate_backend($1)', [rows[0].pid]);
+            await c.query('SELECT pg_terminate_backend($1)', [firstOf(rows).pid]);
             return;
           }
           await new Promise((resolve) => setTimeout(resolve, 10));

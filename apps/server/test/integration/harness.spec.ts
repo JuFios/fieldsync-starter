@@ -1,4 +1,5 @@
 import { describeWithDb, useIntegration } from '../support/integration';
+import { firstOf } from '@fieldsync/test-kit';
 
 describeWithDb('integration harness', () => {
   const ctx = useIntegration();
@@ -8,7 +9,7 @@ describeWithDb('integration harness', () => {
     expect(health.status).toBe(200);
     expect(health.body.status).toBe('ok');
     const { rows } = await ctx.db.query<{ db: string }>('SELECT current_database() AS db');
-    expect(rows[0].db).toBe(ctx.database.name);
+    expect(firstOf(rows).db).toBe(ctx.database.name);
   });
 
   it('creates users whose tokens the server accepts', async () => {

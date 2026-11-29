@@ -11,8 +11,8 @@ export interface CliOptions {
   profiles: CliProfile[];
   seed: number;
   runs: number;
-  path?: string;
-  replayPath?: string;
+  path?: string | undefined;
+  replayPath?: string | undefined;
   shrinkMs: number;
   trace: boolean;
 }

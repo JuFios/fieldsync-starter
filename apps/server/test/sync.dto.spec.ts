@@ -46,7 +46,7 @@ describe('PushRequestDto', () => {
       { clientId, mutations: [{ id: 1, name: 'ticket.create', args }] },
       body,
     )) as PushRequestDto;
-    expect(dto.mutations[0].args).toBe(args);
+    expect(dto.mutations[0]?.args).toBe(args);
   });
 
   it('strips properties the protocol does not define, outside the arguments', async () => {

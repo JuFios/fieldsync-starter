@@ -9,7 +9,7 @@ import {
 } from '@fieldsync/sync-core';
 import { AccessService, clientForbidden } from './access';
 import type { AuthUser } from './auth';
-import { Db, type TxSql } from './db';
+import { Db, onlyRow, type TxSql } from './db';
 import { isTransient } from './db-errors';
 import { retryLater } from './problem';
 import { aheadOfLog, resetRequired } from './log-floor';
@@ -75,8 +75,9 @@ export class PullService {
     const ends = await c.query<{ head: string; floor: string }>(
       `SELECT h.version AS head, f.version AS floor FROM log_head h, log_floor f WHERE h.id = 1 AND f.id = 1`,
     );
-    const headVersion = Number(ends.rows[0].head);
-    const floor = Number(ends.rows[0].floor);
+    const logEnds = onlyRow(ends, 'the head and floor of the log');
+    const headVersion = Number(logEnds.head);
+    const floor = Number(logEnds.floor);
     if (cursor < floor) throw resetRequired(floor);
     if (cursor > headVersion) throw aheadOfLog(floor, headVersion);
     // Every page is filtered, whatever the cursor: the original filtered only the first one (F-07).
@@ -111,7 +112,8 @@ export class PullService {
 
     return {
       changes,
-      nextCursor: hasMore ? changes[changes.length - 1].version : asVersion(headVersion),
+      // A page with more after it is full, so it has a last change.
+      nextCursor: hasMore ? (changes.at(-1)?.version ?? asVersion(cursor)) : asVersion(headVersion),
       hasMore,
       lastMutationId,
       head: asVersion(headVersion),

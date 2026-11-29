@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { asMutationId } from '@fieldsync/sync-core';
 import type { Mutation, PushResponse } from '@fieldsync/sync-core';
-import { precondition } from '@fieldsync/test-kit';
+import { firstOf, precondition } from '@fieldsync/test-kit';
 import type { TestUser } from '../support/fixtures';
 import { describeWithDb, useIntegration } from '../support/integration';
 
@@ -31,7 +31,7 @@ describeWithDb('merging concurrent edits of a ticket', () => {
       `SELECT data FROM entities WHERE entity = 'ticket' AND id = $1`,
       [id],
     );
-    return { title: rows[0].data.title, description: rows[0].data.description };
+    return { title: firstOf(rows).data.title, description: firstOf(rows).data.description };
   }
 
   const update = (args: Record<string, unknown>): Mutation => ({ id: asMutationId(1), name: 'ticket.update', args });

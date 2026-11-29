@@ -1985,5 +1985,3 @@ work.
   `transaction = false` and reverts in a transaction, which `DROP INDEX CONCURRENTLY` cannot run in;
   reverting by hand (as the migration tests do) needs `{ transaction: 'none' }`.
 - The OpenAPI document is 3.0 (`@nestjs/swagger` 8, the last version for NestJS 10).
-- `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes` are on for `sync-core` only, the
-  shared protocol code; the server and the web app follow when they are next reworked.

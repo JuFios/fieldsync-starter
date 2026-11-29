@@ -18,7 +18,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 
 interface Loaded {
   row: Row | undefined;
-  siteId?: string;
+  /** The site of the stored row; undefined when there is none. */
+  siteId: string | undefined;
   /** The stored row is of a site the user cannot access: to the mutator it does not exist. */
   hidden?: boolean;
 }

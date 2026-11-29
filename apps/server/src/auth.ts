@@ -38,8 +38,9 @@ export class AuthGuard implements CanActivate {
     if (!token) throw new UnauthorizedException();
     const hash = tokenHash(token);
     const { rows } = await this.db.query<AuthUser>(`SELECT id, role FROM users WHERE token_hash = $1`, [hash]);
-    if (rows.length === 0) throw new UnauthorizedException();
-    req.user = rows[0];
+    const [user] = rows;
+    if (!user) throw new UnauthorizedException();
+    req.user = user;
     req.tokenHash = hash;
     return true;
   }

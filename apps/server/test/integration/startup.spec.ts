@@ -96,7 +96,7 @@ describeWithDb('server startup', () => {
           '/sync/snapshot',
           '/sync/stream',
         ]);
-        expect(res.body.components.securitySchemes.bearer.scheme).toBe('bearer');
+        expect(res.body.components.securitySchemes.bearer?.scheme).toBe('bearer');
         // A token in the URL ends up in logs and history; the docs must not recommend it.
         expect(JSON.stringify(res.body.paths['/sync/stream'])).not.toMatch(/token=/);
         expect((await new Api(server.app).get('/docs')).status).toBe(200);
@@ -112,11 +112,11 @@ describeWithDb('server startup', () => {
           paths: Record<string, Record<string, { responses: Record<string, { content?: unknown }> }>>;
           components: { schemas: Record<string, { required?: string[]; properties: Record<string, unknown> }> };
         }>('/docs-json');
-        expect(res.body.paths['/me'].get.responses['200'].content).toEqual({
+        expect(res.body.paths['/me']?.get?.responses['200']?.content).toEqual({
           'application/json': { schema: { $ref: '#/components/schemas/MeResponseDto' } },
         });
         const { MeResponseDto: me, SiteDto: site } = res.body.components.schemas;
-        expect([me.required?.sort(), site.required?.sort()]).toEqual([
+        expect([me?.required?.sort(), site?.required?.sort()]).toEqual([
           ['id', 'role', 'sites'],
           ['id', 'name'],
         ]);
@@ -131,7 +131,9 @@ describeWithDb('server startup', () => {
         const res = await new Api(server.app).get<{
           paths: Record<string, Record<string, { responses: Record<string, { description: string }> }>>;
         }>('/docs-json');
-        expect(res.body.paths['/sync/clients/{clientId}'].delete.responses['400'].description).toContain('BAD_REQUEST');
+        expect(res.body.paths['/sync/clients/{clientId}']?.delete?.responses['400']?.description).toContain(
+          'BAD_REQUEST',
+        );
       } finally {
         await server.close();
       }
@@ -147,7 +149,7 @@ describeWithDb('server startup', () => {
           >;
           components: { schemas: Record<string, { required?: string[]; properties: Record<string, unknown> }> };
         }>('/docs-json');
-        const pull = res.body.paths['/sync/pull'].get.parameters ?? [];
+        const pull = res.body.paths['/sync/pull']?.get?.parameters ?? [];
         expect(pull.map((p) => [p.name, p.in, p.required ?? false]).sort()).toEqual([
           ['FieldSync-Protocol', 'header', true],
           ['clientId', 'query', false],
@@ -156,7 +158,8 @@ describeWithDb('server startup', () => {
         ]);
         const responses = (path: string, method: string) =>
           Object.keys(
-            (res.body.paths[path][method] as unknown as { responses: Record<string, unknown> }).responses,
+            ((res.body.paths[path]?.[method] ?? { responses: {} }) as unknown as { responses: Record<string, unknown> })
+              .responses,
           ).sort();
         expect(responses('/sync/push', 'post')).toEqual([
           '201',
@@ -172,7 +175,7 @@ describeWithDb('server startup', () => {
         ]);
         expect(responses('/sync/pull', 'get')).toEqual(['200', '400', '401', '403', '410', '429', '500', '503']);
         expect(responses('/sync/snapshot', 'get')).toEqual(['200', '400', '401', '410', '429', '500', '503']);
-        const snapshot = res.body.paths['/sync/snapshot'].get.parameters ?? [];
+        const snapshot = res.body.paths['/sync/snapshot']?.get?.parameters ?? [];
         expect(snapshot.map((p) => [p.name, p.in, p.required ?? false]).sort()).toEqual([
           ['FieldSync-Protocol', 'header', true],
           ['afterEntity', 'query', false],
@@ -183,7 +186,7 @@ describeWithDb('server startup', () => {
           ['watermark', 'query', false],
         ]);
         const { PushRequestDto, MutationDto } = res.body.components.schemas;
-        expect([PushRequestDto.required, MutationDto.required]).toEqual([
+        expect([PushRequestDto?.required, MutationDto?.required]).toEqual([
           ['clientId', 'mutations'],
           ['id', 'name', 'args'],
         ]);

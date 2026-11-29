@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { Clock } from './clock';
 import type { EnvironmentVariables } from './config';
-import { Db, type TxSql } from './db';
+import { Db, onlyRow, type TxSql } from './db';
 
 /** Name of the change-log GC interval in the SchedulerRegistry. */
 export const GC_INTERVAL_NAME = 'changelog-gc';
@@ -149,11 +149,12 @@ export class GcService implements OnModuleInit, OnModuleDestroy {
     const locked = await c.query<{ version: string }>(
       `SELECT version FROM log_floor WHERE id = 1 FOR UPDATE SKIP LOCKED`,
     );
-    if (locked.rows.length === 0) return undefined;
-    const floor = Number(locked.rows[0].version);
+    const [lockedFloor] = locked.rows;
+    if (!lockedFloor) return undefined;
+    const floor = Number(lockedFloor.version);
 
     // The next `size` versions; the batch ends before the first one at or after the cutoff.
-    const { rows } = await c.query<{ stop: string | null; full: boolean; young: boolean }>(
+    const upcoming = await c.query<{ stop: string | null; full: boolean; young: boolean }>(
       `WITH next AS (
          SELECT version, created_at FROM change_log WHERE version > $1 ORDER BY version LIMIT $3
        )
@@ -162,7 +163,8 @@ export class GcService implements OnModuleInit, OnModuleDestroy {
               EXISTS (SELECT 1 FROM next WHERE created_at >= $2) AS young`,
       [floor, cutoff, size],
     );
-    const stop = rows[0].stop === null ? floor : Number(rows[0].stop);
+    const next = onlyRow(upcoming, 'the next GC batch');
+    const stop = next.stop === null ? floor : Number(next.stop);
     if (stop <= floor) return { log: 0, results: 0, floor, more: false };
 
     // One statement: its data-modifying CTEs all run to completion on one snapshot (PostgreSQL 16, 7.8.4).
@@ -179,18 +181,20 @@ export class GcService implements OnModuleInit, OnModuleDestroy {
        SELECT (SELECT count(*) FROM log) AS log, (SELECT count(*) FROM results) AS results`,
       [floor, stop],
     );
-    const r = removed.rows[0];
+    const r = onlyRow(removed, 'a GC batch');
     return {
       log: Number(r.log),
       results: Number(r.results),
       floor: stop,
-      more: rows[0].full && !rows[0].young,
+      more: next.full && !next.young,
     };
   }
 
   private async floor(): Promise<number> {
-    const { rows } = await this.db.query<{ version: string }>(`SELECT version FROM log_floor WHERE id = 1`);
-    return Number(rows[0].version);
+    return Number(
+      onlyRow(await this.db.query<{ version: string }>(`SELECT version FROM log_floor WHERE id = 1`), 'the log floor')
+        .version,
+    );
   }
 
   /**

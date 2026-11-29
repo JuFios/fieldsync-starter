@@ -27,9 +27,8 @@ const MIGRATIONS_HINT = 'the migrations table for duplicate entries and the sche
 /** Names of the migrations not yet applied to the database, oldest first. */
 export async function pendingMigrations(ds: DataSource): Promise<string[]> {
   const table = ds.options.migrationsTableName ?? 'migrations';
-  const [{ present }] = await ds.query<Array<{ present: boolean }>>(`SELECT to_regclass($1) IS NOT NULL AS present`, [
-    table,
-  ]);
+  const [found] = await ds.query<Array<{ present: boolean }>>(`SELECT to_regclass($1) IS NOT NULL AS present`, [table]);
+  const present = found?.present === true;
   const applied = present
     ? new Set((await ds.query<Array<{ name: string }>>(`SELECT name FROM "${table}"`)).map((r) => r.name))
     : new Set<string>();

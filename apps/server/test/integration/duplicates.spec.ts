@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { asMutationId } from '@fieldsync/sync-core';
 import type { Mutation, PushResponse } from '@fieldsync/sync-core';
-import { precondition } from '@fieldsync/test-kit';
+import { firstOf, precondition } from '@fieldsync/test-kit';
 import type { Problem } from '../../src/problem';
 import type { TestUser } from '../support/fixtures';
 import type { ApiResponse } from '../support/http';
@@ -81,7 +81,7 @@ describeWithDb('parallel duplicates of one mutation', () => {
       `SELECT (data->>'quantity')::int AS q FROM entities WHERE entity = 'part' AND id = $1`,
       [part],
     );
-    return rows[0].q;
+    return firstOf(rows).q;
   }
 
   it(`applies an adjustment pushed ${COPIES} times at once exactly once, in each of ${ROUNDS} rounds`, async () => {

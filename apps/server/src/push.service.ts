@@ -14,7 +14,7 @@ import {
 import { AccessService, clientForbidden } from './access';
 import type { AuthUser } from './auth';
 import { Clock } from './clock';
-import { Db, type TxSql } from './db';
+import { Db, onlyRow, type TxSql } from './db';
 import { isTransient } from './db-errors';
 import { ProblemException, retryLater } from './problem';
 import { applyMutation, finishMutation, type LogEntry } from './server-tx';
@@ -35,7 +35,10 @@ interface StoredResult {
 }
 
 /** The result the client receives for a mutation the mutator refused. */
-function rejected(id: MutationId, rejection: Rejection): MutationResult {
+function rejected(
+  id: MutationId,
+  rejection: Pick<Rejection, 'code' | 'message'> & { details?: Rejection['details'] | undefined },
+): MutationResult {
   return {
     id,
     status: 'rejected',
@@ -96,8 +99,9 @@ export class PushService {
       .catch((err: unknown) => {
         throw isTransient(err) ? retryLater() : err;
       });
-    if (rows.length === 0) throw this.refuse(user, clientId);
-    return { lastMutationId: asLastMutationId(Number(rows[0].last_mutation_id)) };
+    const [retired] = rows;
+    if (!retired) throw this.refuse(user, clientId);
+    return { lastMutationId: asLastMutationId(Number(retired.last_mutation_id)) };
   }
 
   /**
@@ -110,9 +114,10 @@ export class PushService {
       `SELECT last_mutation_id, user_id FROM clients WHERE client_id = $1`,
       [clientId],
     );
-    if (rows.length === 0) return 0;
-    if (rows[0].user_id !== user.id) throw this.refuse(user, clientId);
-    return asLastMutationId(Number(rows[0].last_mutation_id));
+    const [client] = rows;
+    if (!client) return 0;
+    if (client.user_id !== user.id) throw this.refuse(user, clientId);
+    return asLastMutationId(Number(client.last_mutation_id));
   }
 
   /**
@@ -204,12 +209,19 @@ export class PushService {
        ON CONFLICT (client_id) DO NOTHING`,
       [clientId, userId],
     );
-    const { rows } = await c.query<{ last_mutation_id: string; user_id: string; retired: boolean }>(
-      `SELECT last_mutation_id, user_id, retired_at IS NOT NULL AS retired FROM clients WHERE client_id = $1 FOR UPDATE`,
-      [clientId],
+    // The row exists: the statement before inserted it, or it was there.
+    const client = onlyRow(
+      await c.query<{ last_mutation_id: string; user_id: string; retired: boolean }>(
+        `SELECT last_mutation_id, user_id, retired_at IS NOT NULL AS retired FROM clients WHERE client_id = $1 FOR UPDATE`,
+        [clientId],
+      ),
+      'the client row',
     );
-    const last = asLastMutationId(Number(rows[0].last_mutation_id));
-    return { last, ownerId: rows[0].user_id, retired: rows[0].retired };
+    return {
+      last: asLastMutationId(Number(client.last_mutation_id)),
+      ownerId: client.user_id,
+      retired: client.retired,
+    };
   }
 
   /**
@@ -224,7 +236,11 @@ export class PushService {
     );
     const stored = rows[0];
     if (stored?.status === 'rejected' && stored.code !== null && stored.message !== null) {
-      return rejected(id, { code: stored.code, message: stored.message, details: stored.details ?? undefined });
+      return rejected(id, {
+        code: stored.code,
+        message: stored.message,
+        ...(stored.details === null ? {} : { details: stored.details }),
+      });
     }
     const version = stored?.version;
     return version === null || version === undefined

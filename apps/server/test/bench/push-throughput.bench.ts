@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { PushResponse } from '@fieldsync/sync-core';
 import { GcService } from '../../src/gc.service';
 import { describeWithDb, useIntegration } from '../support/integration';
+import { firstOf } from '@fieldsync/test-kit';
 
 /**
  * Write throughput of the push path on a real Postgres: CLIENTS clients push one mutation at a time,
@@ -17,7 +18,7 @@ const WARMUP = 200;
 const BACKLOG = Number(process.env.BENCH_BACKLOG ?? 200_000);
 
 function percentile(sorted: number[], p: number): number {
-  return sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)];
+  return sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)] ?? Number.NaN;
 }
 
 describeWithDb('push throughput', () => {
@@ -122,6 +123,6 @@ describeWithDb('push throughput', () => {
     const { rows } = await ctx.db.query<{ old: string }>(
       `SELECT count(*) AS old FROM change_log WHERE created_at < now() - interval '7 days'`,
     );
-    expect(rows[0].old).toBe('0');
+    expect(firstOf(rows).old).toBe('0');
   }, 600_000);
 });

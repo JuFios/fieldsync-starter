@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { PullResponse, PushResponse } from '@fieldsync/sync-core';
-import { precondition } from '@fieldsync/test-kit';
+import { firstOf, precondition } from '@fieldsync/test-kit';
 import type { TestUser } from '../support/fixtures';
 import { describeWithDb, useIntegration } from '../support/integration';
 
@@ -19,7 +19,7 @@ describeWithDb('pull pages and cursors', () => {
 
   async function head(): Promise<number> {
     const { rows } = await ctx.db.query<{ version: string }>('SELECT version FROM log_head');
-    return Number(rows[0].version);
+    return Number(firstOf(rows).version);
   }
 
   it('answers 410 RESET_REQUIRED to a cursor ahead of the log, as after a restore from an older backup', async () => {

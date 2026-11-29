@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fc from 'fast-check';
 import { asMutationId, MUTATORS } from '@fieldsync/sync-core';
 import type { Mutation, MutationResult, PushResponse } from '@fieldsync/sync-core';
-import { precondition } from '@fieldsync/test-kit';
+import { firstOf, precondition } from '@fieldsync/test-kit';
 import type { TestUser } from '../support/fixtures';
 import { describeWithDb, useIntegration } from '../support/integration';
 
@@ -150,13 +150,13 @@ describeWithDb('writes naming rows and sites the user cannot access (property)',
         });
 
         const before = await outside();
-        const [result] = await push(tech, [{ id: asMutationId(1), name, args: args(first, false) }]);
+        const result = firstOf(await push(tech, [{ id: asMutationId(1), name, args: args(first, false) }]));
         expect(await outside()).toEqual(before);
 
         const named = ID_FIELDS.filter(hides).map((f) => refs[f]);
         if (!named.some((r) => r.startsWith('foreign'))) return;
         // On fresh rows of the same shape: the first push may have changed the user's own rows.
-        const [hidden] = await push(tech, [{ id: asMutationId(1), name, args: args(await rows(), true) }]);
+        const hidden = firstOf(await push(tech, [{ id: asMutationId(1), name, args: args(await rows(), true) }]));
         expect(shape(result)).toEqual(shape(hidden));
       }),
       { numRuns: 150 },

@@ -1,5 +1,6 @@
 import ConnectionParameters from 'pg/lib/connection-parameters';
 import { createDataSource } from '../src/database/data-source';
+import { firstOf } from '@fieldsync/test-kit';
 
 // Capture the options TypeORM gives pg's Pool instead of connecting.
 jest.mock('pg', () => {
@@ -19,7 +20,7 @@ async function effectiveConnection(url: string): Promise<ConnectionParameters> {
   const ds = createDataSource({ url, poolSize: 1, applicationName: 'fieldsync-test' });
   await expect(ds.initialize()).rejects.toThrow('pool options captured');
   expect(Pool).toHaveBeenCalledTimes(1);
-  return new ConnectionParameters(Pool.mock.calls[0][0]);
+  return new ConnectionParameters(firstOf(Pool.mock.calls, 'the pool options')[0]);
 }
 
 describe('DATABASE_URL through TypeORM to pg', () => {

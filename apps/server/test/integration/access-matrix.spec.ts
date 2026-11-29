@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { asMutationId } from '@fieldsync/sync-core';
 import type { Mutation, MutationResult, PullResponse, PushResponse, SnapshotPage } from '@fieldsync/sync-core';
-import { precondition } from '@fieldsync/test-kit';
+import { firstOf, precondition } from '@fieldsync/test-kit';
 import type { TestUser } from '../support/fixtures';
 import { describeWithDb, useIntegration } from '../support/integration';
 import { eventually, listenOnLoopback, openStream } from '../support/stream';
@@ -53,7 +53,7 @@ describeWithDb('access matrix: path × role × site', () => {
   ): Promise<MutationResult> => {
     const res = await push(user, [{ id: asMutationId(1), name, args }]);
     precondition(res.status === 201, `${name} answered ${res.status} ${JSON.stringify(res.body)}`);
-    return res.body.results[0];
+    return firstOf(res.body.results, `the result of ${name}`);
   };
 
   /** A fresh ticket with one part in `site`, written by an admin, so no test depends on another's rows. */
@@ -234,7 +234,7 @@ describeWithDb('access matrix: path × role × site', () => {
       'ticket.create by the %s in a %s site',
       async (role, target) => {
         const user = users[role];
-        const site = target === 'accessible' ? accessible(role)[0] : target === 'foreign' ? west : randomUUID();
+        const site = target === 'accessible' ? firstOf(accessible(role)) : target === 'foreign' ? west : randomUUID();
         const id = randomUUID();
         const before = await siteState(site);
         const result = await one(user, 'ticket.create', { id, siteId: site, title: 'New', description: '' });
@@ -266,7 +266,7 @@ describeWithDb('access matrix: path × role × site', () => {
           );
           return;
         }
-        const site = target === 'accessible' ? accessible(role)[0] : (foreignSite(role) as string);
+        const site = target === 'accessible' ? firstOf(accessible(role)) : (foreignSite(role) as string);
         const row = await ticketWithPart(site);
         const before = await siteState(site);
         // The client may claim any site; the server goes by the stored row.
@@ -301,7 +301,7 @@ describeWithDb('access matrix: path × role × site', () => {
     it.each(MOVES)('ticket.move by the %s from a %s site to a %s site: %s', async (role, from, to, outcome) => {
       const user = users[role];
       const mine = accessible(role);
-      const fromSite = from === 'accessible' ? mine[0] : (foreignSite(role) as string);
+      const fromSite = from === 'accessible' ? firstOf(mine) : (foreignSite(role) as string);
       const toSite =
         to === 'accessible' ? (mine.find((s) => s !== fromSite) as string) : to === 'foreign' ? west : randomUUID();
       const row = await ticketWithPart(fromSite);

@@ -4,7 +4,7 @@ import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { PROTOCOL_HEADER, PROTOCOL_VERSION, type PushResponse } from '@fieldsync/sync-core';
-import { precondition } from '@fieldsync/test-kit';
+import { firstOf, precondition } from '@fieldsync/test-kit';
 import { describeWithDb, TEST_APPLICATION_NAME, useIntegration } from '../support/integration';
 
 const SERVER_DIR = join(__dirname, '../..');
@@ -184,12 +184,12 @@ describeWithDb('a server process killed in the middle of a mutation', () => {
        RETURNING (SELECT version - $2 + 1 FROM head) AS first`,
       [site, n],
     );
-    return Number(rows[0].first);
+    return Number(firstOf(rows).first);
   }
 
   const gcState = async () => ({
-    floor: (await ctx.db.query<{ version: string }>('SELECT version FROM log_floor')).rows[0].version,
-    log: (await ctx.db.query<{ n: string }>('SELECT count(*) AS n FROM change_log')).rows[0].n,
+    floor: firstOf((await ctx.db.query<{ version: string }>('SELECT version FROM log_floor')).rows).version,
+    log: firstOf((await ctx.db.query<{ n: string }>('SELECT count(*) AS n FROM change_log')).rows).n,
   });
 
   const serverSessions = async (where: string) =>

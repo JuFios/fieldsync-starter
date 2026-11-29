@@ -12,6 +12,17 @@ export interface SqlResult<T> {
 }
 
 /**
+ * The row of a statement that returns exactly one by construction (an aggregate, the one row of the
+ * log's head and floor, a row the same transaction has just written): none means a broken invariant,
+ * reported as such instead of a TypeError further on.
+ */
+export function onlyRow<T>(result: SqlResult<T>, what: string): T {
+  const row = result.rows[0];
+  if (row === undefined) throw new Error(`${what}: the statement returned no row`);
+  return row;
+}
+
+/**
  * Runs one SQL statement with positional parameters. Implemented by {@link Db} (a pooled
  * connection per statement) and by the transaction handle {@link Db.tx} passes to its callback.
  * The result has the same shape for every statement type.

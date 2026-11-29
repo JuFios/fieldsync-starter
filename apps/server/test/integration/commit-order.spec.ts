@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { PullResponse, PushResponse } from '@fieldsync/sync-core';
-import { precondition } from '@fieldsync/test-kit';
+import { firstOf, precondition } from '@fieldsync/test-kit';
 import { describeWithDb, TEST_APPLICATION_NAME, useIntegration } from '../support/integration';
 
 /**
@@ -83,7 +83,7 @@ describeWithDb('change-log order under concurrent commits', () => {
     let writing = true;
     // Earlier tests of this file wrote to the log too: start where it ends now.
     const head = await ctx.db.query<{ version: string }>(`SELECT version FROM log_head`);
-    const start = Number(head.rows[0].version);
+    const start = Number(firstOf(head.rows).version);
 
     const writers = Array.from({ length: WRITERS }, async () => {
       const clientId = randomUUID();
@@ -137,7 +137,7 @@ describeWithDb('change-log order under concurrent commits', () => {
     const { rows } = await ctx.db.query<{ version: string }>(`SELECT version FROM change_log WHERE entity_id = $1`, [
       ticket,
     ]);
-    const version = Number(rows[0].version);
+    const version = Number(firstOf(rows).version);
     expect([first.body.results, copy.body.results]).toEqual([
       [
         { id: 1, status: 'applied', version },

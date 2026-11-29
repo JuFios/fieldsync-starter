@@ -6,12 +6,12 @@ const SEED = 20301;
 async function search(
   name: keyof typeof PROFILES,
   options: {
-    defects?: Defect[];
-    runs?: number;
-    seed?: number;
-    path?: string;
-    replayPath?: string;
-    shrinkTimeMs?: number;
+    defects?: Defect[] | undefined;
+    runs?: number | undefined;
+    seed?: number | undefined;
+    path?: string | undefined;
+    replayPath?: string | undefined;
+    shrinkTimeMs?: number | undefined;
   } = {},
 ): Promise<CheckReport> {
   return checkProfile({

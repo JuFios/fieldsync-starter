@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { asMutationId } from '@fieldsync/sync-core';
 import type { Mutation, PullResponse, PushResponse } from '@fieldsync/sync-core';
 import type { TestUser } from '../support/fixtures';
+import { firstOf } from '@fieldsync/test-kit';
 import { describeWithDb, useIntegration } from '../support/integration';
 
 describeWithDb('write access is checked against the stored data', () => {
@@ -30,7 +31,7 @@ describeWithDb('write access is checked against the stored data', () => {
       `SELECT data, site_id FROM entities WHERE entity = 'ticket' AND id = $1`,
       [id],
     );
-    return rows[0];
+    return firstOf(rows, `ticket ${id}`);
   }
 
   it('does not write a ticket for a site the user names but cannot access', async () => {
