@@ -58,9 +58,10 @@ previous one to be healthy (or, for `migrate`, finished). Settings and host port
 environment or a `.env` file in the repository root (see `.env.example`). Postgres data lives in
 the `postgres-data` volume; `docker compose down -v` removes it.
 
-The images are multi-stage builds installed with `npm ci`; their runtime stages hold the server's
-production dependencies or the web app's Next.js standalone output, run as `node` and have
-healthchecks. `.dockerignore` keeps local `.env` files out of them. The original images ran as root
+The images are multi-stage builds installed with `npm ci`. The server's runtime stage holds its
+production dependencies and runs as `node`; the web app's is the static export of the Next.js app
+served by `nginx-unprivileged` (uid 101, port 8080; no Next.js server runs, see
+[Frontend](#frontend-339)). Both have healthchecks. `.dockerignore` keeps local `.env` files out of them. The original images ran as root
 and copied whole package directories, local `.env` files included, and the original compose file
 had no migration step; `scripts/docker-smoke.sh` plants canary `.env` files and checks all of this.
 
@@ -79,6 +80,9 @@ npm start -w @fieldsync/server
 npm run dev -w @fieldsync/web
 ```
 
+The development server has no service worker (it is built for production only), so the app does
+not open offline there; the e2e tests and the Docker image serve the production export.
+
 The server refuses to start while migrations are pending; run `npm run migrate` after pulling
 changes that add migrations.
 
@@ -93,13 +97,13 @@ With `API_DOCS_ENABLED=true` the server describes its API at <http://localhost:3
 | `npm run lint` | ESLint with type information for all packages, the server, e2e and (via `next lint`) the web app; warnings fail | |
 | `npm run format:check` | Prettier check (`npm run format` applies it); Markdown is formatted by hand | |
 | `npm run typecheck` | `tsc --noEmit` for sync-core, test-kit, sim, server, web and e2e | |
-| `npm run test:unit` | Unit tests of test-kit, sync-core, the simulation engine and the server (every service method, with its collaborators replaced in the Nest testing module) | |
+| `npm run test:unit` | Unit tests of test-kit, sync-core, the web app (React Testing Library in jsdom, with a real sync client on a memory storage), the simulation engine and the server (every service method, with its collaborators replaced in the Nest testing module) | |
 | `npm run test:integration` | Server tests on a real Postgres | `DATABASE_URL` |
 | `npm run test:sim` | The simulation corpus against the real server on Postgres (see [Simulation](#simulation)) | `DATABASE_URL` |
 | `npm run test:bench` | Push throughput through the change log's head (16 clients, 2000 mutations; `BENCH_CLIENTS`, `BENCH_MUTATIONS`): checks each mutation is applied once and prints mutations/s and latency percentiles; not part of `npm test` | `DATABASE_URL` |
 | `npm run sim -- --help` | Local simulation search over any number of scenarios, with shrinking (see [Simulation](#simulation)) | `DATABASE_URL` |
 | `npm test` | Unit, integration and simulation tests; database suites are skipped (with a notice) without `DATABASE_URL` | |
-| `npm run test:e2e` | Playwright, Chromium, against the production builds | `npm run build`, `DATABASE_URL`, `npx playwright install chromium` once |
+| `npm run test:e2e` | Playwright, Chromium, against the production builds (the web app in the nginx image the Docker image uses) | `npm run build`, `DATABASE_URL`, `npx playwright install chromium` once, Docker |
 | `scripts/docker-smoke.sh` | Builds the images, checks them (non-root, no `.env` files, resource limits) and starts the compose stack | Docker |
 | `scripts/scan-images.sh IMAGE...` | Known vulnerabilities of the images (Trivy, report only; CI puts it in the job summary) | Docker |
 | `scripts/audit-starter-tests.sh` | Reproduces the audit of the rewritten starter tests on two fixed versions (see [Changes to starter tests](#changes-to-starter-tests)) | `DATABASE_URL`, git history (not a shallow clone), npm: it installs its own dependencies |
@@ -125,8 +129,10 @@ check are separate jobs.
   the run instead of skipping the suites.
 - **E2e tests** recreate and migrate a dedicated database (`E2E_DATABASE`, default
   `fieldsync_e2e`; the name must end with `_e2e`, so no other database can be dropped by mistake)
-  on every run, start the built server and web app, and give every test its own
-  sites and users. The web bundle has the API URL compiled in, so build with the default
+  on every run, start the built server, serve a copy of the web export with the nginx configuration of
+  the Docker image (in a container, `nginxinc/nginx-unprivileged`), and give every test its own
+  sites and users. The test of a new web version runs last (its own Playwright project), since it
+  changes the served service worker the way a deployment does. The web bundle has the API URL compiled in, so build with the default
   `NEXT_PUBLIC_API_URL` (`http://localhost:3001`); ports 3000 and 3001 must be free.
 - **Known-defect tests.** A defect that is reproduced but fixed by a later change is tracked with
   `knownDefect({ id, owner, reason }, name, body)` (the owner is the area whose change fixes it, e.g. `access-control`) from `@fieldsync/test-kit`. The body asserts the
@@ -203,7 +209,8 @@ origin, `http://localhost:${WEB_PORT}`) and `NEXT_PUBLIC_API_URL` (all with defa
 `.env.example`). Ports are published on `127.0.0.1` unless `BIND_ADDRESS` says
 otherwise, since the defaults include a well-known database password and demo tokens; the web
 bundle calls the API on `SERVER_PORT` unless `NEXT_PUBLIC_API_URL` is set. The web app has one setting, `NEXT_PUBLIC_API_URL`, compiled into the bundle at
-build time (`apps/web/.env.example`).
+build time (`apps/web/.env.example`); the web image also puts that origin in its
+Content-Security-Policy (`connect-src`), so the pages can call that API and no other server.
 
 Test settings (`DATABASE_URL`, `REQUIRE_DB`, `E2E_DATABASE`, `E2E_WEB_PORT`) are described in the
 root `.env.example`.
@@ -915,6 +922,11 @@ connection without a `versionchange` handler, and a tab that acts as the next re
 test raises the version it asks for by one; the queued change survives the upgrade and is sent
 once).
 
+**With the service worker.** The worker can serve a page of an older build than the data on the
+device (the user has not reloaded since an update): that page says that a newer version stored the
+data, and its Reload button takes the new version, installed and waiting by then, or looks for it
+first (see [Frontend](#frontend-339)). The queue is not touched on the way.
+
 **Remaining limitations.** The original client, which sends no version, cannot understand the
 answer: it shows offline and retries; only a reload with the new app helps. The browser sends `blocked` only to the open request that is first in line: tabs of the newer app
 opened while one already waits show "Loading…" without the notice until the older tab is closed.
@@ -1089,6 +1101,89 @@ token format. Tokens must come from a cryptographic random generator with at lea
 tokens are short and well known, which is why `SEED_DEMO` is for development only and logs a warning.
 The migration hashes the existing tokens in place; reverting it cannot restore them, so every user
 then needs a new token.
+
+### Frontend (3.3.9)
+
+**Context.** The original web app had a server-rendered page per ticket (`/tickets/[id]`), no
+service worker, a site field that took a UUID, the reason of a rejection as a line of text and no
+loading, empty or error states; it opened only online.
+
+**Delivery: options.** (1) A static export of the Next.js app (`output: 'export'`), served as files
+(chosen). (2) The Next.js server (`next start`, the standalone output). Every page reads its data in
+the browser (IndexedDB, then the API), so nothing needs a server: with the export the web image is
+nginx and files, and no Next.js server code runs, so none of the flaws of Next.js 14's server can be
+reached (see [Limitations](#limitations--what-wed-do-differently)). The ticket page is one page for
+every ticket, `/ticket?id=…` (a static export has no dynamic route without `generateStaticParams`,
+Next.js "Static Exports"), which also opens a ticket created offline; old `/tickets/<id>` links are
+redirected by nginx. The image serves the export with OWASP's security headers and a
+Content-Security-Policy that allows the build's inline scripts by hash only
+(`apps/web/scripts/csp-script-hashes.mjs`), `no-cache` for pages and the service worker, and
+`immutable` for the hashed scripts.
+
+**Offline shell.** A service worker built with Serwist (`@serwist/next` 9) precaches the pages
+(`/`, `/ticket`, `/404`), the payloads Next.js fetches between them and the hashed scripts of the
+build, nothing else: no route caches responses at run time, so no answer of the API, and no data of
+any site, is kept outside the user's IndexedDB database. Serwist's default runtime caching is not used
+for that reason. After the first visit the list and every card open without a network, from a cold
+start too (e2e `offline-shell.spec.ts`).
+
+**New versions.** A new worker waits (no `skipWaiting`, MDN "Using Service Workers"): the app says
+that a new version is ready and reloads into it when the user says so (`SKIP_WAITING`, then a reload
+once it controls the page), so no page runs scripts of two builds; a tab that sees another tab take
+the new version says so. The previous build's cache is removed once the new one is active. The queue
+and the rest of the data are in IndexedDB and are not touched (e2e `app-update.spec.ts`: a change
+made with the old version is still queued after the update).
+
+**States.** Before anyone is signed in: "Starting", then the sign-in form. The app: the storage
+cannot be used (private mode), another tab keeps an older local schema open, the data is newer than
+the app, a newer app is open in another tab, each with what to do. The list: loading, not on this
+device yet (offline before the first snapshot), empty, the tickets. The card: no ticket chosen,
+loading, not on this device (deleted, moved to another site, or access revoked), the ticket. A page
+that fails to render shows an error boundary (`error.tsx`, `global-error.tsx`) that says the changes
+are kept. The status line shows the indicator (3.3.3) and the number of queued changes, with what
+the state means; `update-required` comes with a button that takes the new version.
+
+**Sites.** A ticket is created in a site picked by name. The names come from `/me`, read when the
+replicated sites change and kept with the client's state, so they are there offline; a user who
+signs in for the first time without a network cannot create a ticket until they are known.
+
+**Rejected changes.** Every rejection is listed with what the change was and why the server
+refused it, and with what can be done, acting on the data as it is now:
+
+| Code | Explanation | Actions |
+|---|---|---|
+| `STATUS_CONFLICT` | Someone set the status first | each step allowed from the status now; keep it |
+| `INVALID_TRANSITION` | The state machine has no such step | each step allowed now; dismiss |
+| `FIELD_CONFLICT` | Someone changed the same fields: both values are shown | keep mine (an edit based on the values now); keep current |
+| `NEGATIVE_QUANTITY`, `QUANTITY_TOO_LARGE` | The quantity now, and the limit | take all of it / raise to the limit; dismiss |
+| `NOT_FOUND` | Deleted, moved, or no longer in the user's sites | dismiss |
+| `FORBIDDEN` | No access to the site (never had it, or revoked) | for a new ticket, create it in another site of the user; dismiss |
+| `ID_CONFLICT` | The id exists | create it again under a new id; dismiss |
+| `INTERNAL` | The server failed | try again; dismiss |
+| `BAD_ARGS`, `UNKNOWN_MUTATOR` | The values, or the kind of change, were not accepted | dismiss |
+| any, after a revocation | The reason is withheld ([3.3.4](#partial-replication-and-access-334)) | dismiss |
+
+An action queues another change that names the rejection (`mutate(…, { resolves: seq })`): the
+rejection is removed in the transaction that queues it, so an answer is queued once whatever the
+page does in between. Rejections are keyed by their storage `seq`, since mutation ids start again
+from 1 under a new client id.
+
+**Subscriptions.** Components read the client through `useSyncExternalStore` with a `subscribe`
+that keeps its identity while the client does (React subscribes again for every new function) and
+the client's change counter as the snapshot. Tests count the client's listeners: one per component
+while mounted, none after unmounting the list and the card, none left on a client replaced by another.
+
+**Evidence.** Web unit tests (`apps/web/test`): every rejection code and its actions, the panel with
+two rejections of one mutation id, an action stored atomically and a failed one kept, list and card
+states, an edit that sends only the changed fields, the listener counts. E2e: `offline-shell.spec.ts`
+(cold start offline: list, card, a ticket created offline, a reload of its card; a status conflict
+between two devices with its explanation and an action), `app-update.spec.ts`, and the existing
+suites, which now run against the served export.
+
+**Limitations.** Inline styles are allowed by the CSP (`style-src 'unsafe-inline'`): the pages use
+style attributes, which a policy cannot allow by hash. Whether the browser keeps the data under
+storage pressure (`navigator.storage.persist()`) is asked for and not shown: without it the browser
+may clear the site's data, the unsynced queue with it, when the device runs out of space.
 
 ## Found issues
 
@@ -1912,16 +2007,13 @@ work.
   - Swagger builds the API description from the code's decorators at start-up, so no input reaches
     `lodash` or `js-yaml`; `postcss` and `eslint-config-next` run only at build time.
 
-  Of the flaws of `next`, the web app has none of the features most of them need (middleware,
-  rewrites, Server Actions, the Pages Router with i18n, WebSocket upgrades), and its image optimizer
-  is turned off (`images.unoptimized`, so `/_next/image` answers 404). What stays reachable is denial
-  of service of the web server through React Server Component requests, fixed only in Next.js 15: it
-  stops new page loads, not the API, the data or the pages already open, which work offline. The
+  None of the flaws of `next` can be reached: the web app is a static export served by nginx, so no
+  Next.js server code runs ([Frontend](#frontend-339)); `next` runs only at build time. The
   upgrade path is Node 22 or 24 LTS, NestJS 11 and a current Next.js release, each with its own
   change and the full test suite as the safety net.
 - `typeorm` is flagged (moderate) through its `glob` dependency's command-line tool, which is never
   run: migrations are listed explicitly, not globbed.
-- Docker base images use the `node:20.19-alpine` tag, not a digest. CI reports the images' known
+- Docker base images use the `node:20.19-alpine` and `nginxinc/nginx-unprivileged:1.28-alpine` tags, not digests. CI reports the images' known
   vulnerabilities (Trivy, HIGH and CRITICAL) in the job summary without failing the build; most of
   them come from the kept runtime versions and from the npm copy in the Node base image.
 - The web app must be served from a secure context (HTTPS, or `localhost`): like the original
