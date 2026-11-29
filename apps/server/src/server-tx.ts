@@ -135,17 +135,27 @@ export interface LogEntry {
   data: Row | null;
 }
 
-/** Locks are taken in one order everywhere (entity, then id), so two mutations never deadlock. */
-function byKey(a: { entity: string; id: string }, b: { entity: string; id: string }): number {
-  return a.entity === b.entity ? (a.id < b.id ? -1 : a.id > b.id ? 1 : 0) : a.entity < b.entity ? -1 : 1;
+/**
+ * The order rows are locked in, the same in every mutation so that two never wait for each other:
+ * tickets before parts, then by id. A ticket is locked before its parts wherever both are (the parts
+ * of `partsOf` come after the ticket read, `part.add` inserts under a locked ticket), so the rows a
+ * mutator names are sorted the same way: a mutator that named a part and its ticket would still lock
+ * the ticket first.
+ */
+const LOCK_RANK: Readonly<Record<EntityName, number>> = { ticket: 0, part: 1 };
+
+function byKey(a: { entity: EntityName; id: string }, b: { entity: EntityName; id: string }): number {
+  const rank = LOCK_RANK[a.entity] - LOCK_RANK[b.entity];
+  return rank !== 0 ? rank : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
 /**
  * Applies one mutation inside the caller's transaction and returns the changes it made, for the
  * change log. `at` is the server time of the mutation (the mutator's `tx.now()`).
  *
- * The rows the mutator reads are locked first, in key order; the mutator runs on them; its writes
- * are then made to `entities`, also in key order (an insert locks the new key). The change log is
+ * The rows the mutator reads are locked first, in lock order (tickets, then parts, see `byKey`); the
+ * mutator runs on them; its writes are then made to `entities` in the same order (an insert locks the
+ * new key). The change log is
  * not touched here: the caller appends the returned entries as the last step of the transaction
  * ({@link finishMutation}), so the log's ordering lock is held only for the end of the transaction.
  */

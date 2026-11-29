@@ -65,20 +65,20 @@ describeWithDb('moving a ticket to another site', () => {
       `SELECT version, site_id, entity, entity_id, op FROM change_log WHERE version > $1 ORDER BY version`,
       [head],
     );
-    // Parts before the ticket (key order), each row deleted in North, then written in South.
+    // The ticket before its parts (lock order), each row deleted in North, then written in South.
     expect(log.rows.map((r) => [r.entity, r.entity_id, r.site_id, r.op])).toEqual([
+      ['ticket', w.ticket, w.north, 'del'],
+      ['ticket', w.ticket, w.south, 'put'],
       ['part', w.parts[0], w.north, 'del'],
       ['part', w.parts[0], w.south, 'put'],
       ['part', w.parts[1], w.north, 'del'],
       ['part', w.parts[1], w.south, 'put'],
-      ['ticket', w.ticket, w.north, 'del'],
-      ['ticket', w.ticket, w.south, 'put'],
     ]);
     // Every row is stamped with the version of its write in the new site, not of its deletion.
     expect(await stored(w.ticket)).toEqual([
-      { entity: 'part', site_id: w.south, version: String(head + 2) },
       { entity: 'part', site_id: w.south, version: String(head + 4) },
-      { entity: 'ticket', site_id: w.south, version: String(head + 6) },
+      { entity: 'part', site_id: w.south, version: String(head + 6) },
+      { entity: 'ticket', site_id: w.south, version: String(head + 2) },
     ]);
   });
 
@@ -92,11 +92,11 @@ describeWithDb('moving a ticket to another site', () => {
 
     const north = await pull(w.techNorth, northBefore.body.nextCursor);
     expect(north.body.changes.map((c) => [c.id, c.op, c.data])).toEqual(
-      [...w.parts, w.ticket].map((id) => [id, 'del', null]),
+      [w.ticket, ...w.parts].map((id) => [id, 'del', null]),
     );
     const south = await pull(w.techSouth, southBefore.body.nextCursor);
     expect(south.body.changes.map((c) => [c.id, c.op, c.siteId])).toEqual(
-      [...w.parts, w.ticket].map((id) => [id, 'put', w.south]),
+      [w.ticket, ...w.parts].map((id) => [id, 'put', w.south]),
     );
   });
 

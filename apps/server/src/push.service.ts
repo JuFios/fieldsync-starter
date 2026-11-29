@@ -120,7 +120,8 @@ export class PushService {
    * mutation (and different mutations of one client) run one after another: the copy that gets the
    * lock second sees the last applied id the first one committed. The mutator then runs in a
    * savepoint, taken after the lock so that rolling back to it keeps the lock (PostgreSQL 13.3.2).
-   * Locks are always taken in this order: client row, entity rows by key, `log_head` last.
+   * Locks are always taken in this order: client row, entity rows (tickets, then parts, by id),
+   * `log_head` last.
    */
   private async applyOne(c: TxSql, user: AuthUser, clientId: ClientId, m: ReceivedMutation): Promise<Outcome> {
     const { last, ownerId, retired } = await this.lockClient(c, clientId, user.id);

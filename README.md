@@ -1117,7 +1117,7 @@ F-39 and F-40 in [3.3.3](#offline-first-client-333).
   the transaction ends), inserts the log rows and stamps the changed entities. Every writer holds
   the head from that statement to its commit, so versions are assigned and become visible in commit
   order and without gaps; a reader can never see version 6 before 5. All other locks (the client's
-  row, the entity rows in key order) are taken before, so the head is held only for the end of the
+  row, the entity rows: tickets before parts, each by id) are taken before, so the head is held only for the end of the
   transaction. The migration starts the head after the last version the sequence handed out (rows of
   rolled-back inserts or the newest rows removed by the GC may have taken one, and a client may hold
   it as its cursor) and drops the sequence. Also covered by a stress test: 16 writers and 4 readers
