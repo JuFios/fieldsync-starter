@@ -368,6 +368,9 @@ export class IdbSyncStorage implements SyncStorage {
     for (const q of change.pending?.put ?? []) work.push(pending.put(q));
     const rejections = tx.objectStore('rejections');
     if (change.rejections?.clear) work.push(rejections.clear());
+    for (const r of change.rejections?.update ?? []) {
+      work.push(rejections.getKey(r.seq).then((stored) => (stored === undefined ? undefined : rejections.put(r))));
+    }
     for (const r of change.rejections?.add ?? []) work.push(rejections.add(r as StoredRejection));
   }
 

@@ -120,6 +120,15 @@ export interface RejectionDetails {
 /** The ticket fields `ticket.update` edits. */
 export type EditableTicketField = 'title' | 'description';
 
+/**
+ * The message of a rejection whose own message and details could show rows of a site the user no
+ * longer has access to (task 3.3.4): the server answers copies of it so, and the client puts it in
+ * place of the kept reason once the site is revoked. The code stays: it is the outcome of the
+ * user's own mutation.
+ */
+export const WITHHELD_REJECTION_MESSAGE =
+  'This change was rejected; the reason is not shown because you no longer have access to its site';
+
 export interface Rejection {
   code: RejectionCode;
   /** For people; not for parsing. */

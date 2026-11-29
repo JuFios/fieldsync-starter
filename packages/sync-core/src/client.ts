@@ -30,6 +30,7 @@ import {
   type Rejection,
   type Row,
   type Version,
+  WITHHELD_REJECTION_MESSAGE,
 } from './types';
 
 /**
@@ -217,6 +218,37 @@ function keepSites(state: Map<string, Row>, sites: ReadonlySet<string>): void {
     const site = siteOfRow(row);
     if (site === undefined || !sites.has(site)) state.delete(key);
   }
+}
+
+const ENTITIES: readonly EntityName[] = ['ticket', 'part'];
+
+/**
+ * Whether a rejection concerns one of the `lost` sites: an argument names one, or names a row of
+ * `base` in one (a part's adjustment names the part only, a moved ticket's arguments an old site).
+ */
+function concernsSites(
+  r: Pick<RejectedMutation, 'mutation'>,
+  base: ReadonlyMap<string, Row>,
+  lost: ReadonlySet<string>,
+) {
+  return Object.values(r.mutation.args).some((value) => {
+    if (typeof value !== 'string') return false;
+    if (lost.has(value)) return true;
+    return ENTITIES.some((entity) => {
+      const row = base.get(`${entity}/${value}`);
+      const site = row === undefined ? undefined : siteOfRow(row);
+      return site !== undefined && lost.has(site);
+    });
+  });
+}
+
+/** A rejection with the server's reason withheld: see {@link WITHHELD_REJECTION_MESSAGE}. */
+function withheld<R extends RejectedMutation>({ details: _details, ...r }: R): Omit<R, 'details'> {
+  return { ...r, message: WITHHELD_REJECTION_MESSAGE };
+}
+
+function isWithheld(r: RejectedMutation): boolean {
+  return r.message === WITHHELD_REJECTION_MESSAGE && r.details === undefined;
 }
 
 function intersect(a: ReadonlySet<string>, b: readonly string[]): Set<string> {
@@ -1253,13 +1285,16 @@ export class SyncClient {
       const settled = this.settled(resp, resp.nextCursor, first.head, first);
       const { loaded, added } = this.coverage(resp.sites);
       const effect = pageEffect(this.base, resp, loaded);
+      const reasons = await this.withholdRejections(resp.sites);
       await this.commitSynced({
         base: stored(effect),
         pending: { delete: settled.dropped },
+        ...(reasons.update.length > 0 ? { rejections: { update: reasons.update } } : {}),
         meta: { cursor: resp.nextCursor, sites: sorted(loaded), ...settled.meta },
         // Lost on a crash, the page is pulled again: the cursor is written with it.
         durability: 'relaxed',
       });
+      this.withholdKept(reasons.lost);
       applyEffect(this.base, effect);
       this.cursor = resp.nextCursor;
       this.sites = loaded;
@@ -1272,6 +1307,33 @@ export class SyncClient {
   }
 
   /** Of the sites a page lists, those whose rows this client holds and those it still has to load. */
+  /**
+   * What losing access to sites does to the kept rejections (task 3.3.4): the server's message and
+   * details of one that concerns a site the user can no longer access may show that site's rows, so
+   * they give way to {@link WITHHELD_REJECTION_MESSAGE}; the code, the outcome of the user's own
+   * mutation, stays. Read from the storage, so that a rejection another tab dismissed meanwhile is
+   * not written back. Asked before the page that drops the sites' rows is applied.
+   */
+  private async withholdRejections(live: readonly string[]): Promise<{ update: StoredRejection[]; lost: Set<string> }> {
+    const known = new Set(this.sites);
+    for (const row of this.base.values()) {
+      const site = siteOfRow(row);
+      if (site !== undefined) known.add(site);
+    }
+    const stays = new Set(live);
+    const lost = new Set([...known].filter((site) => !stays.has(site)));
+    if (lost.size === 0) return { update: [], lost };
+    const { rejections } = await this.readQueue();
+    const update = rejections.filter((r) => !isWithheld(r) && concernsSites(r, this.base, lost)).map(withheld);
+    return { update, lost };
+  }
+
+  /** The same for the rejections in memory, once the stored ones are written (before the rows change). */
+  private withholdKept(lost: ReadonlySet<string>): void {
+    if (lost.size === 0) return;
+    this.rejected = this.rejected.map((r) => (!isWithheld(r) && concernsSites(r, this.base, lost) ? withheld(r) : r));
+  }
+
   private coverage(live: readonly string[]): { loaded: Set<string>; added: string[] } {
     return { loaded: intersect(this.sites, live), added: live.filter((s) => !this.sites.has(s)) };
   }
@@ -1329,12 +1391,15 @@ export class SyncClient {
         for (const [key, row] of staged) effect.set(key, row);
       }
       const covered = done ? new Set([...loaded, ...wanted]) : loaded;
+      const reasons = await this.withholdRejections(resp.sites);
       await this.commitSynced({
         base: stored(effect),
         pending: { delete: settled.dropped },
+        ...(reasons.update.length > 0 ? { rejections: { update: reasons.update } } : {}),
         meta: { cursor: resp.nextCursor, sites: sorted(covered), ...settled.meta },
         durability: 'relaxed',
       });
+      this.withholdKept(reasons.lost);
       applyEffect(this.base, effect);
       this.cursor = resp.nextCursor;
       this.sites = covered;
@@ -1437,12 +1502,15 @@ export class SyncClient {
     // What waited for a pull was handled before the first page of the snapshot was read.
     const settled = this.settled(last, cursor, consistentAt, first);
     keepSites(staged, covered);
+    const reasons = await this.withholdRejections(last.sites);
     await this.commitSynced({
       base: { replace: true, put: [...staged] },
       pending: { delete: settled.dropped },
+      ...(reasons.update.length > 0 ? { rejections: { update: reasons.update } } : {}),
       meta: { cursor, sites: sorted(covered), ...settled.meta },
       durability: 'relaxed',
     });
+    this.withholdKept(reasons.lost);
     this.base = staged;
     this.cursor = cursor;
     this.sites = covered;

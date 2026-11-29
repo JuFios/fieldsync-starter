@@ -10,6 +10,7 @@ import {
   type PushResponse,
   type ReceivedMutation,
   type Rejection,
+  WITHHELD_REJECTION_MESSAGE,
 } from '@fieldsync/sync-core';
 import { AccessService, clientForbidden } from './access';
 import type { AuthUser } from './auth';
@@ -35,9 +36,6 @@ interface StoredResult {
   sites: string[] | null;
   version: string | null;
 }
-
-/** The message of a rejection whose own message and details showed a site the user lost access to. */
-const WITHHELD = 'This change was rejected; the reason is not shown because you no longer have access to its site';
 
 /** The result the client receives for a mutation the mutator refused. */
 function rejected(
@@ -259,7 +257,7 @@ export class PushService {
     const stored = rows[0];
     if (stored?.status === 'rejected' && stored.code !== null && stored.message !== null) {
       if (!(await this.stillVisible(c, user, stored.sites))) {
-        return rejected(id, { code: stored.code, message: WITHHELD });
+        return rejected(id, { code: stored.code, message: WITHHELD_REJECTION_MESSAGE });
       }
       return rejected(id, {
         code: stored.code,

@@ -111,7 +111,15 @@ export interface StateChange {
   };
   /** Queue entries by `seq`: `put` replaces stored entries (it never adds one), `delete` removes them. */
   pending?: { put?: readonly StoredMutation[]; delete?: readonly number[] };
-  rejections?: { add?: ReadonlyArray<Omit<StoredRejection, 'seq'>>; clear?: boolean };
+  /**
+   * Kept rejections: `clear` removes every one first, `add` appends, `update` replaces stored ones by
+   * `seq` (it never adds one: a rejection dismissed meanwhile stays removed).
+   */
+  rejections?: {
+    add?: ReadonlyArray<Omit<StoredRejection, 'seq'>>;
+    clear?: boolean;
+    update?: readonly StoredRejection[];
+  };
   /**
    * `strict` (the default) waits until the write is on disk where the storage can tell (IndexedDB
    * durability); `relaxed` is enough for what the server can send again (pull pages, snapshots).
@@ -252,6 +260,8 @@ export class MemoryStorage implements SyncStorage {
     const removed = new Set(c.pending?.delete ?? []);
     this.pending = this.pending.filter((q) => !removed.has(q.seq)).map((q) => replaced.get(q.seq) ?? q);
     if (c.rejections?.clear) this.rejections = [];
+    const updated = new Map((c.rejections?.update ?? []).map((r) => [r.seq, r]));
+    this.rejections = this.rejections.map((r) => updated.get(r.seq) ?? r);
     for (const r of c.rejections?.add ?? []) {
       this.seq += 1;
       this.rejections.push({ ...r, seq: this.seq });
