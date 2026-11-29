@@ -862,6 +862,9 @@ export class SyncClient {
         failures = 0;
         continue;
       }
+      // The server answers but holds no stream for this client (the user has as many open as it
+      // allows): no poke will say when to pull, so every attempt to reopen pulls, until one opens.
+      if (failure instanceof TransportError && failure.status === 429) void this.sync();
       const retryAfterMs = failure instanceof TransportError ? (failure.retryAfterSeconds ?? 0) * 1000 : 0;
       const delay = backoffDelay(failures, this.backoff, this.random, retryAfterMs);
       failures += 1;
