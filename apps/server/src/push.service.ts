@@ -74,7 +74,7 @@ export class PushService {
       if (touched.length > 0) this.streams.notify(touched);
       results.push(result);
     }
-    return { results, lastMutationId: await this.lastMutationId(req.clientId) };
+    return { results, lastMutationId: await this.lastMutationId(user, req.clientId) };
   }
 
   /**
@@ -100,12 +100,19 @@ export class PushService {
     return { lastMutationId: asLastMutationId(Number(rows[0].last_mutation_id)) };
   }
 
-  async lastMutationId(clientId: ClientId): Promise<LastMutationId> {
-    const { rows } = await this.db.query<{ last_mutation_id: string }>(
-      `SELECT last_mutation_id FROM clients WHERE client_id = $1`,
+  /**
+   * The last mutation id the user's client has applied: 0 for an id nobody has used. Another user's
+   * client id is refused here too (F-33), so that a batch without mutations, which never reaches
+   * {@link applyOne}, cannot read it.
+   */
+  async lastMutationId(user: AuthUser, clientId: ClientId): Promise<LastMutationId> {
+    const { rows } = await this.db.query<{ last_mutation_id: string; user_id: string }>(
+      `SELECT last_mutation_id, user_id FROM clients WHERE client_id = $1`,
       [clientId],
     );
-    return rows.length ? asLastMutationId(Number(rows[0].last_mutation_id)) : 0;
+    if (rows.length === 0) return 0;
+    if (rows[0].user_id !== user.id) throw this.refuse(user, clientId);
+    return asLastMutationId(Number(rows[0].last_mutation_id));
   }
 
   /**

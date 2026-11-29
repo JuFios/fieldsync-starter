@@ -65,7 +65,7 @@ class FakeTables {
       return result([{ last_mutation_id: String(this.last ?? 0), user_id: this.owner, retired: this.retired }]);
     }
     if (sql.includes('FROM clients')) {
-      return result(this.last === undefined ? [] : [{ last_mutation_id: String(this.last) }]);
+      return result(this.last === undefined ? [] : [{ last_mutation_id: String(this.last), user_id: this.owner }]);
     }
     if (sql.includes('FROM mutation_results')) {
       const stored = this.results.get(params[1] as number);
@@ -120,12 +120,24 @@ describe('PushService', () => {
 
   describe('lastMutationId', () => {
     it('is 0 for an unknown client', async () => {
-      await expect(push.lastMutationId(CLIENT)).resolves.toBe(0);
+      await expect(push.lastMutationId(USER, CLIENT)).resolves.toBe(0);
     });
 
     it('converts the stored bigint to a number', async () => {
       tables.last = 42;
-      await expect(push.lastMutationId(CLIENT)).resolves.toBe(42);
+      tables.owner = USER.id;
+      await expect(push.lastMutationId(USER, CLIENT)).resolves.toBe(42);
+    });
+
+    it("refuses another user's client with CLIENT_FORBIDDEN", async () => {
+      tables.last = 42;
+      tables.owner = 'someone-else';
+      const run = push.lastMutationId(USER, CLIENT);
+      await expect(run).rejects.toBeInstanceOf(ProblemException);
+      await expect(run.catch((e: ProblemException) => [e.getStatus(), e.code])).resolves.toEqual([
+        403,
+        'CLIENT_FORBIDDEN',
+      ]);
     });
   });
 
@@ -199,7 +211,7 @@ describe('PushService', () => {
         'SELECT last_mutation_id, user_id,',
         'mutator',
         'finish mutation',
-        'SELECT last_mutation_id FROM',
+        'SELECT last_mutation_id, user_id',
       ]);
       expect(finish).toHaveBeenCalledWith(db.inTx, {
         clientId: CLIENT,
@@ -298,6 +310,7 @@ describe('PushService', () => {
 
     it('answers an empty batch with the stored last mutation id', async () => {
       tables.last = 5;
+      tables.owner = USER.id;
       await expect(push.push(USER, { clientId: CLIENT, mutations: [] })).resolves.toEqual({
         results: [],
         lastMutationId: 5,
