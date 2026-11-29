@@ -455,7 +455,8 @@ rejection (`code`, `message`, `details`) is recorded like an application: the cl
 mutation id moves on and the mutations behind it are applied. Any other error of the mutator would
 fail the same way on every retry, so it is rejected as `INTERNAL` and logged with its stack. Errors
 of the moment (SQLSTATE classes 08, 40, 53, 57, and 55P03, 25P03) apply nothing and answer 503 with
-`Retry-After`. A gap in the mutation ids answers 409 `MUTATION_OUT_OF_ORDER` with the id expected.
+`Retry-After`, on every route: the services answer their own, and the error filter maps any other,
+such as a lock wait in the authentication guard (`problems.spec.ts`). A gap in the mutation ids answers 409 `MUTATION_OUT_OF_ORDER` with the id expected.
 Every error answer is a problem document (RFC 9457) with a stable `code`, which the client keeps as
 `syncError`. Timeouts for locks, statements and idle transactions (`DB_LOCK_TIMEOUT_MS`,
 `DB_STATEMENT_TIMEOUT_MS`, `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS`) keep a stuck transaction that holds
@@ -530,10 +531,15 @@ on the user's screen (`ticketEdit()` in `sync-core`, used by the ticket page and
 The server applies it if the stored value is still that one, or already the one typed; otherwise it
 rejects with `FIELD_CONFLICT` and, per field, `current` and `yours`. An edit without `base` (queued
 by the original client) writes its fields, last write in server order winning. Quantity changes
-are deltas, so concurrent adjustments both count in any order, and only one that would take the
-quantity below zero is rejected (`NEGATIVE_QUANTITY` with the stored quantity and the delta). A
-status change names the status it starts from: `STATUS_CONFLICT` carries the current status and the
-transitions it allows, `INVALID_TRANSITION` the allowed ones. Deleting a ticket deletes its parts in
+are deltas, so concurrent adjustments both count in any order, as long as the quantity stays within
+0 to 1000, the most a part is added with: one that would take it below zero is rejected
+(`NEGATIVE_QUANTITY` with the stored quantity and the delta), one above (`QUANTITY_TOO_LARGE`, also
+with the maximum). A status change names the status it starts from: `STATUS_CONFLICT` carries the
+current status and the transitions it allows, `INVALID_TRANSITION` the allowed ones. A status change
+that finds the ticket already where it leads (another user made the same step first) is no conflict,
+as an edit to the value a field holds is none: it is applied without a write (the original
+answered `STATUS_CONFLICT`, telling the second user of a conflict that left the ticket as they wanted). Neither an edit that
+changes nothing nor an adjustment by zero writes anything to the log (`merge.spec.ts`). Deleting a ticket deletes its parts in
 the same transaction (locked ticket first, then the parts by id), so a concurrent part edit is
 rejected as `NOT_FOUND`.
 
@@ -591,6 +597,12 @@ finds it taken and stops instead of waiting or removing the same rows. `log_floo
 own, not a column of `log_head`, so the GC never holds the row every writer updates. On shutdown the
 GC stops between batches and the application waits for the batch in progress before the database
 pool closes (NestJS lifecycle events).
+
+A cursor (or snapshot watermark) ahead of the head is answered the same way, with `details.head`:
+the server only hands out versions up to its head, so such a cursor means the database went back to
+an older state (a restore, a replica that lagged), and the versions after the head, once given to new
+changes, would be taken by the client for ones it has and skipped for good. Before, pull kept such a
+cursor and a snapshot answered 400, which the client cannot act on (`pull-snapshot.spec.ts`).
 
 A pull with a cursor below the floor is answered **410 Gone** with the problem code
 `RESET_REQUIRED` and `details.floor`: the history after the cursor is gone for good, which is what
@@ -783,7 +795,12 @@ is used without a grace period: a request that never ends (a body that never arr
 process until the process manager kills it (Docker: after 10 s by default).
 
 **Status.** `indicator`: `synced`, `pending`, `offline`, `rejected` (until the user dismisses the
-rejections), plus `loading`, `error` (the storage refuses writes) and `update-required`. The pages get
+rejections), plus `loading`, `error` (the storage refuses writes), `update-required` and
+`unauthorized`. A 401, or a 403 other than `CLIENT_FORBIDDEN`, is no network failure: the client
+shows `unauthorized`, keeps its queue, makes no request of its own (no retry timer, no stream
+reconnection) until a sync the user starts is accepted, and the web app says to sign in again; before,
+it showed `offline` and retried for ever while new changes waited in the queue of a token that would
+never sync (`credentials.spec.ts`, e2e "says the token is not accepted, instead of offline"). The pages get
 the client once it has loaded the stored state, so signing out can ask the queue; a change
 the browser refuses to store goes back into its form, to be saved again (e2e
 `offline-client.spec.ts`).
@@ -792,9 +809,12 @@ the browser refuses to store goes back into its form, to be saved again (e2e
 client id that the client no longer has. Renumbering them under the same id could let a late copy of
 an old request apply one twice, so the client gives the id up: it stores the intent, retires the id
 on the server (`DELETE /sync/clients/:clientId`, owner only; from then on the id applies nothing new,
-410 `CLIENT_RETIRED`, while copies of handled mutations still get their results) and continues under
-a new id: unsent mutations up to the last id handled under the old one wait for a pull, the others
-are renumbered from 1.
+410 `CLIENT_RETIRED`, while copies of handled mutations still get their results), sends the
+mutations up to the last id the server handled under the old id again under that id to learn their
+outcome (a rejection there reaches the user's list; before, they were all taken as applied, and such a
+rejection vanished), and continues under a new id, the others renumbered from 1. A copy whose result
+has expired (`MUTATION_RESULT_RETENTION_SECONDS`) is answered `duplicate` and waits for a pull
+(`versioning.spec.ts`, `client-retirement.spec.ts` on Postgres).
 
 *Deliberately not hardened.* The last id `DELETE` answers is final only while every instance that
 accepts pushes knows retired ids: an instance of a release before them would still apply a late copy
