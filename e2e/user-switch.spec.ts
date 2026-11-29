@@ -228,3 +228,22 @@ test('a tab that still reads the old token when it learns of a sign-out signs ou
     await context.close();
   }
 });
+
+test('says the token is not accepted, instead of offline, and keeps a change made meanwhile', async ({ browser }) => {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    // A token nobody has (a typo, or one an administrator replaced).
+    await signIn(page, `no-such-token-${randomUUID()}`);
+    const status = page.getByRole('status');
+    await expect(status).toContainText('not signed in: the server does not accept this token');
+    await page.getByPlaceholder('New ticket title').fill('Typed anyway');
+    await page.locator('form input').nth(1).fill(randomUUID());
+    await page.getByRole('button', { name: 'Create' }).click();
+    await expect(page.getByRole('link', { name: 'Typed anyway' })).toBeVisible();
+    await expect(status).toContainText('not signed in');
+    await expect(status).toContainText('1 pending');
+  } finally {
+    await context.close();
+  }
+});

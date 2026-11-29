@@ -36,16 +36,19 @@ import {
  * retrying. `loading`: the client is reading a snapshot of the server's state (it has none yet, or its cursor
  * fell behind the collected part of the change log); its view still shows the previous state.
  */
-export type SyncStatus = 'idle' | 'syncing' | 'loading' | 'offline' | 'error' | 'update-required';
+export type SyncStatus = 'idle' | 'syncing' | 'loading' | 'offline' | 'error' | 'update-required' | 'unauthorized';
 
 /**
  * What the status line shows (task 3.3.3): `synced` (nothing waits for the server), `pending` (local
  * changes are not applied yet), `offline` (the server cannot be reached), `rejected` (the server
  * refused changes; they are listed until dismissed), plus `loading` (reading a snapshot), `error` (the
- * local storage refuses writes) and `update-required` (the server no longer speaks this app's
- * protocol: the app has to be updated; the queue is kept for the updated app).
+ * local storage refuses writes), `update-required` (the server no longer speaks this app's
+ * protocol: the app has to be updated; the queue is kept for the updated app) and `unauthorized`
+ * (the server does not accept the user's token: nothing syncs until the user signs in again; the
+ * queue is kept, and signing out says how much of it is lost).
  */
-export type SyncIndicator = 'synced' | 'pending' | 'offline' | 'rejected' | 'loading' | 'error' | 'update-required';
+export type SyncIndicator =
+  'synced' | 'pending' | 'offline' | 'rejected' | 'loading' | 'error' | 'update-required' | 'unauthorized';
 
 /** Changes and snapshot rows per request. */
 const PAGE_SIZE = 500;
@@ -94,10 +97,29 @@ function syncErrorOf(err: unknown): SyncError {
   return { status: 0, code: err instanceof RequestTimeout ? 'TIMEOUT' : 'NETWORK' };
 }
 
-const STATUSES: readonly SyncStatus[] = ['idle', 'syncing', 'loading', 'offline', 'error', 'update-required'];
+const STATUSES: readonly SyncStatus[] = [
+  'idle',
+  'syncing',
+  'loading',
+  'offline',
+  'error',
+  'update-required',
+  'unauthorized',
+];
 
 function isSyncStatus(value: string): value is SyncStatus {
   return (STATUSES as readonly string[]).includes(value);
+}
+
+/**
+ * The server does not accept the user's credentials: 401 (an unknown, replaced or revoked token), or
+ * a 403 other than for a client id of another user (which the client handles by taking a new id).
+ * Retrying cannot help, so the client stops instead of showing "offline" and trying for ever.
+ */
+function isUnauthorized(err: unknown): boolean {
+  return (
+    err instanceof TransportError && (err.status === 401 || (err.status === 403 && err.code !== 'CLIENT_FORBIDDEN'))
+  );
 }
 
 /** The server will not apply this client id's next mutation: a gap in its ids, or a retired id. */
@@ -380,6 +402,8 @@ export class SyncClient {
   private sites: ReadonlySet<string> = new Set();
   private listeners = new Set<() => void>();
   private currentStatus: SyncStatus = 'idle';
+  /** What waits for the server to accept the credentials again (see untilCredentialsAccepted). */
+  private readonly credentialWaiters = new Set<() => void>();
   private rejected: RejectedMutation[] = [];
   private lastError: SyncError | undefined;
   private changeCount = 0;
@@ -568,6 +592,7 @@ export class SyncClient {
   get indicator(): SyncIndicator {
     switch (this.currentStatus) {
       case 'update-required':
+      case 'unauthorized':
       case 'error':
       case 'loading':
       case 'offline':
@@ -692,7 +717,7 @@ export class SyncClient {
         this.again = false;
         // After a failed sync the retry timer runs the next one, with its delay.
         // Nor after a sync that cannot run (an update is required): it would only start again at once.
-        const failed = ['offline', 'error', 'update-required'].includes(this.currentStatus);
+        const failed = ['offline', 'error', 'update-required', 'unauthorized'].includes(this.currentStatus);
         if ((again || this.unsent().length > 0) && !failed) void this.start();
       });
     }
@@ -807,6 +832,15 @@ export class SyncClient {
         await this.requireUpdate(failure);
         return;
       }
+      if (isUnauthorized(failure)) {
+        // Reconnecting cannot help: the stream opens again once a sync is accepted (the user signed in
+        // again with a token the server takes), without a backoff delay.
+        this.lastError = syncErrorOf(failure);
+        this.setStatus('unauthorized');
+        await this.untilCredentialsAccepted();
+        failures = 0;
+        continue;
+      }
       const retryAfterMs = failure instanceof TransportError ? (failure.retryAfterSeconds ?? 0) * 1000 : 0;
       const delay = backoffDelay(failures, this.backoff, this.random, retryAfterMs);
       failures += 1;
@@ -820,6 +854,26 @@ export class SyncClient {
         this.leadership.signal.addEventListener('abort', done, { once: true });
       });
     }
+  }
+
+  /**
+   * Resolves once a sync succeeds after the server refused the credentials, or the client stops
+   * syncing (the loop that waits then ends at its next check).
+   */
+  private untilCredentialsAccepted(): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        this.leadership.signal.removeEventListener('abort', done);
+        this.credentialWaiters.delete(done);
+        resolve();
+      };
+      this.credentialWaiters.add(done);
+      this.leadership.signal.addEventListener('abort', done, { once: true });
+    });
+  }
+
+  private credentialsAccepted(): void {
+    for (const done of [...this.credentialWaiters]) done();
   }
 
   /** A timer of the stream, cleared on dispose. */
@@ -897,6 +951,7 @@ export class SyncClient {
       this.lastError = undefined;
       this.failures = 0;
       this.setStatus('idle');
+      this.credentialsAccepted();
     } catch (err) {
       // A disposed client has nobody to report to and nothing to retry; neither has one that stopped
       // syncing while this sync ran.
@@ -904,6 +959,14 @@ export class SyncClient {
       this.lastError = syncErrorOf(err);
       if (err instanceof TransportError && err.code === 'CLIENT_UPDATE_REQUIRED') {
         await this.requireUpdate(err);
+        return;
+      }
+      if (isUnauthorized(err)) {
+        // No retry: the next sync is the user's (a change, a reload) and gets the same answer until the
+        // token is accepted again. The stream waits for that too (see runStream).
+        if (this.retryTimer) this.clock.clearTimeout(this.retryTimer);
+        this.retryTimer = undefined;
+        this.setStatus('unauthorized');
         return;
       }
       // What the server said was not stored: the client is not in sync, whatever the network does.
