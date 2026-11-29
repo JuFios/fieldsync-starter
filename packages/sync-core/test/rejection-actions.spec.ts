@@ -156,6 +156,27 @@ describe('kept rejections', () => {
 });
 
 describe('the profile', () => {
+  it('is optional for a sync: a failing /me leaves the sync successful and is asked again next time', async () => {
+    const server = new RejectingServer();
+    server.reject = undefined;
+    const me = jest.spyOn(server, 'me').mockRejectedValueOnce(new TransportError(503, 'TRANSIENT', 'busy'));
+    const c = client(server);
+    await c.sync();
+    expect(c.status).toBe('idle');
+    expect(c.profile).toBeNull();
+    await c.sync();
+    expect(me).toHaveBeenCalledTimes(2);
+    expect(c.profile?.sites.map((s) => s.name)).toEqual(['North']);
+  });
+
+  it('stops the sync when /me says the token is not accepted', async () => {
+    const server = new RejectingServer();
+    jest.spyOn(server, 'me').mockRejectedValue(new TransportError(401, 'UNAUTHORIZED', 'no'));
+    const c = client(server);
+    await c.sync();
+    expect(c.status).toBe('unauthorized');
+  });
+
   it('is read at the first sync, kept with the state, and read again only when the sites change', async () => {
     const server = new RejectingServer();
     const { name, storage } = await idb();

@@ -1319,9 +1319,9 @@ export class SyncClient {
     });
     const replaced = new Map(updated.map((q) => [q.seq, q]));
     this.pending = this.pending.filter((q) => !done.has(q.seq)).map((q) => replaced.get(q.seq) ?? q);
-    // Read back for the `seq` the storage gave each.
-    if (rejections.length > 0) this.rejected = (await this.readQueue()).rejections;
     this.lastMutationId = lastMutationId;
+    // Read back for the `seq` the storage gave each (last: the state above is stored already).
+    if (rejections.length > 0) this.rejected = (await this.readQueue()).rejections;
     this.emit();
   }
 
@@ -1401,7 +1401,16 @@ export class SyncClient {
     const named = sorted((this.me?.sites ?? []).map((s) => s.id));
     const replicated = sorted(this.sites);
     if (this.me !== null && named.join() === replicated.join()) return;
-    const profile = await this.request((init) => me(init));
+    let profile: Profile;
+    try {
+      profile = await this.request((init) => me(init));
+    } catch (err) {
+      // The names are for display: without them the sync still succeeded, and the next one asks
+      // again. What says the client cannot sync (credentials, an update, dispose) still counts.
+      if (err instanceof ClientDisposed || isUnauthorized(err)) throw err;
+      if (err instanceof TransportError && err.code === 'CLIENT_UPDATE_REQUIRED') throw err;
+      return;
+    }
     await this.commitSynced({ meta: { profile } });
     this.me = profile;
     this.emit();
