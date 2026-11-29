@@ -312,6 +312,16 @@ describe('PushService', () => {
       ]);
     });
 
+    it('says the mutations were handled when the database fails only after the last of them', async () => {
+      db.query.mockRejectedValueOnce(Object.assign(new Error('connection lost'), { code: '08006' }));
+      await expect(push.push(USER, { clientId: CLIENT, mutations: [mutation(1)] })).rejects.toMatchObject({
+        code: 'TRANSIENT',
+        status: 503,
+        message: expect.stringContaining('the mutations were handled') as unknown,
+      });
+      expect(tables.last).toBe(1);
+    });
+
     it('answers a mutation that changed nothing without a version', async () => {
       apply.mockResolvedValueOnce([]);
       const res = await push.push(USER, { clientId: CLIENT, mutations: [mutation(1)] });

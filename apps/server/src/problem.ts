@@ -80,15 +80,14 @@ const TITLES: Partial<Record<number, string>> = {
   503: 'Service Unavailable',
 };
 
-/** The 503 answer for a transient failure: nothing of the failed work was applied. */
-export function retryLater(): ProblemException {
-  return new ProblemException(
-    HttpStatus.SERVICE_UNAVAILABLE,
-    'TRANSIENT',
-    'The database is busy or unavailable; nothing was applied, retry later',
-    undefined,
-    RETRY_AFTER_SECONDS,
-  );
+/**
+ * The 503 answer for a transient failure. By default nothing of the failed work was applied; a caller
+ * whose work was partly done says what was (`detail`).
+ */
+export function retryLater(
+  detail = 'The database is busy or unavailable; nothing was applied, retry later',
+): ProblemException {
+  return new ProblemException(HttpStatus.SERVICE_UNAVAILABLE, 'TRANSIENT', detail, undefined, RETRY_AFTER_SECONDS);
 }
 
 /**

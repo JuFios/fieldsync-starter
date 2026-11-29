@@ -82,7 +82,16 @@ export class PushService {
       if (touched.length > 0) this.streams.notify(touched);
       results.push(result);
     }
-    return { results, lastMutationId: await this.lastMutationId(user, req.clientId) };
+    // Every mutation of the request is handled by now: a transient failure here must not say that
+    // nothing was applied. A retry gets the outcomes as copies.
+    const lastMutationId = await this.lastMutationId(user, req.clientId).catch((err: unknown) => {
+      throw isTransient(err)
+        ? retryLater(
+            'The database is busy or unavailable; the mutations were handled, send them again for their results',
+          )
+        : err;
+    });
+    return { results, lastMutationId };
   }
 
   /**
