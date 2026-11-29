@@ -1062,7 +1062,8 @@ per user and group of routes (writes, reads, stream connections), a one-second b
 window. RFC 6585 leaves the key to the server; the user is the natural one, and the address only
 where no user is known. Each limit has one count per user and group, shared by every route of the
 group (the library's own key names the route, which would give each of pull, snapshot and `/me` the
-whole read limit), and one count per address over every route. A request over a limit gets 429 with a problem document and the standard
+whole read limit), and one count per address over every route, once per request (a public route
+such as `/health` passes both registrations of the guard without a user). A request over a limit gets 429 with a problem document and the standard
 `Retry-After`, which the client already treats as the lower bound of its backoff; the library would
 send `Retry-After-<limit name>` for named limits, which no client reads, so the guard answers itself.
 

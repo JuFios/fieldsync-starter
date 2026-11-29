@@ -114,6 +114,17 @@ describeWithDb('request limits', () => {
       expect(statuses).toEqual([200, 200, 200, 200, 200, 429]);
     });
 
+    it('counts a request to a public route once', async () => {
+      const statuses: number[] = [];
+      for (let i = 0; i < 6; i += 1) {
+        const res = await request(ctx.server.app.getHttpServer() as Server)
+          .get('/health')
+          .set('x-forwarded-for', '198.51.100.30');
+        statuses.push(res.status);
+      }
+      expect(statuses).toEqual([200, 200, 200, 200, 200, 429]);
+    });
+
     it('counts signed-in requests of the address too', async () => {
       const tech = await ctx.fixtures.technician(await ctx.fixtures.site());
       const statuses: number[] = [];

@@ -1,7 +1,12 @@
 import { HttpStatus, Injectable, SetMetadata, type ExecutionContext } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
-import { ThrottlerGuard, type ThrottlerLimitDetail, type ThrottlerModuleOptions } from '@nestjs/throttler';
+import {
+  ThrottlerGuard,
+  type ThrottlerLimitDetail,
+  type ThrottlerModuleOptions,
+  type ThrottlerRequest,
+} from '@nestjs/throttler';
 import type { AuthedRequest } from './auth';
 import type { EnvironmentVariables } from './config';
 import { ProblemException } from './problem';
@@ -22,6 +27,17 @@ const SUSTAINED = 'sustained';
 /** The group of a route: its own, or else its controller's. */
 function groupOf(reflector: Reflector, context: ExecutionContext): RateGroup | undefined {
   return reflector.getAllAndOverride<RateGroup | undefined>(RATE_GROUP, [context.getHandler(), context.getClass()]);
+}
+
+/**
+ * Requests the address limit has counted. The guard runs twice (see {@link RateLimitGuard}); on a
+ * public route the token check sets no user, so without this the second run would count the request
+ * against its address again.
+ */
+const countedByAddress = new WeakSet<object>();
+
+function requestOf(context: ExecutionContext): object {
+  return context.switchToHttp().getRequest<object>();
 }
 
 function userOf(context: ExecutionContext): AuthedRequest['user'] | undefined {
@@ -63,7 +79,7 @@ export function rateLimitOptions(
         name: IP,
         ttl: 60_000,
         limit: config.get('THROTTLE_IP_PER_MINUTE', { infer: true }),
-        skipIf: (context) => userOf(context) !== undefined,
+        skipIf: (context) => userOf(context) !== undefined || countedByAddress.has(requestOf(context)),
       },
       {
         name: BURST,
@@ -105,6 +121,12 @@ export class RateLimitGuard extends ThrottlerGuard {
   protected override generateKey(context: ExecutionContext, tracker: string, name: string): string {
     const scope = name === IP ? 'all' : (groupOf(this.reflector, context) ?? 'none');
     return `${name}:${scope}:${tracker}`;
+  }
+
+  /** Counts a request, and notes that the address limit has counted it (once per request). */
+  protected override handleRequest(props: ThrottlerRequest): Promise<boolean> {
+    if (props.throttler.name === IP) countedByAddress.add(requestOf(props.context));
+    return super.handleRequest(props);
   }
 
   protected override throwThrottlingException(_context: ExecutionContext, limit: ThrottlerLimitDetail): Promise<void> {

@@ -116,6 +116,16 @@ describe('RateLimitGuard', () => {
     ]);
   });
 
+  it('counts a request once against its address, although both registrations of the guard see it without a user', async () => {
+    // A public route: the token check in between sets no user, so the second run sees what the first did.
+    const twice = async (ip: string) => {
+      const ctx = context('open', { ip });
+      const before = await answer(guard, ctx);
+      return before === true ? answer(guard, ctx) : before;
+    };
+    expect([await twice('10.0.0.7'), await twice('10.0.0.7'), await twice('10.0.0.7')]).toEqual([true, true, refused]);
+  });
+
   it('does not limit a known user on a route without a group (only the address limit, before sign-in, applies)', async () => {
     const answers = [];
     for (let i = 0; i < 5; i += 1) answers.push(await answer(guard, context('open', { ip: '10.0.0.4', user: alice })));
