@@ -8,7 +8,7 @@ import { eventually, listenOnLoopback, openStream } from '../support/stream';
 
 /**
  * Every path that reads or writes site data, for every kind of user, against an accessible site, a
- * site of others and a site that does not exist (ТЗ 3.3.4: "only the data of accessible sites, on
+ * site of others and a site that does not exist (task 3.3.4: "only the data of accessible sites, on
  * every path"). Each row of the tables below is one expectation; a path or a role missing here is a
  * gap in the access tests.
  */

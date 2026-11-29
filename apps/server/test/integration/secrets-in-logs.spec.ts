@@ -34,7 +34,7 @@ function forms(token: string): string[] {
 }
 
 /**
- * ТЗ 4: secrets stay out of the logs. Each path that logs about a request (refusals, the event
+ * Task 4: secrets stay out of the logs. Each path that logs about a request (refusals, the event
  * stream, failed queries, start-up with demo users) is taken with real tokens in the header; then no
  * form of any token appears in anything the application logged.
  */

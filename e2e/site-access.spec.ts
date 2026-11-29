@@ -6,7 +6,7 @@ import { TicketsPage } from './support/tickets-page';
 import { expect, test } from './support/world';
 
 /**
- * A change of access, or of a ticket's site, reaches the pages that are open (ТЗ 3.3.4): a revoked
+ * A change of access, or of a ticket's site, reaches the pages that are open (task 3.3.4): a revoked
  * site's tickets leave the list, a granted site's tickets come, a moved ticket leaves the old site's
  * technicians and reaches the new site's; and a reload shows the same.
  */

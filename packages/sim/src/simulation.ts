@@ -825,7 +825,7 @@ export class SimSystem {
 
   /**
    * The access oracle at the network: a pull or snapshot answer may carry data of the sites the user
-   * can access at the moment the server answers, and must list exactly those (ТЗ 3.3.4). Requests are
+   * can access at the moment the server answers, and must list exactly those (task 3.3.4). Requests are
    * handled one at a time and access changes only between steps, so "now" is when it was answered.
    */
   private checkAnswer(client: string, path: string, response: { status: number; body: string }): void {
