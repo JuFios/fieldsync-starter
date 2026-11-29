@@ -11,7 +11,7 @@ import { AccessService, clientForbidden } from './access';
 import type { AuthUser } from './auth';
 import { Db, type TxSql } from './db';
 import { isTransient, retryLater } from './db-errors';
-import { resetRequired } from './log-floor';
+import { aheadOfLog, resetRequired } from './log-floor';
 
 /**
  * A page of the log for some sites: changes after the cursor ($1) up to the head ($2) of the sites
@@ -52,8 +52,9 @@ export class PullService {
    * is that snapshot's head: a client that pulls until its cursor reaches the head of its first page
    * stops after a bounded number of pages however fast others write.
    *
-   * Throws 410 RESET_REQUIRED when the cursor is below the floor of the log: the changes after it are
-   * partly collected, so the client has to reload its state from a snapshot (see SnapshotService).
+   * Throws 410 RESET_REQUIRED when the cursor is below the floor of the log (the changes after it are
+   * partly collected) or above its head (the database went back to an older state): either way the
+   * client has to reload its state from a snapshot (see SnapshotService).
    */
   pull(user: AuthUser, cursor: number, limit: number, clientId?: ClientId): Promise<PullResponse> {
     return this.db
@@ -76,6 +77,7 @@ export class PullService {
     const headVersion = Number(ends.rows[0].head);
     const floor = Number(ends.rows[0].floor);
     if (cursor < floor) throw resetRequired(floor);
+    if (cursor > headVersion) throw aheadOfLog(floor, headVersion);
     // Every page is filtered, whatever the cursor: the original filtered only the first one (F-07).
     const sites = await this.access.sites(c, user);
 
@@ -108,8 +110,7 @@ export class PullService {
 
     return {
       changes,
-      // Never backwards: a cursor beyond the head stays where it is (a reset log is a later change).
-      nextCursor: hasMore ? changes[changes.length - 1].version : asVersion(Math.max(cursor, headVersion)),
+      nextCursor: hasMore ? changes[changes.length - 1].version : asVersion(headVersion),
       hasMore,
       lastMutationId,
       head: asVersion(headVersion),

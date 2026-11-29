@@ -22,6 +22,28 @@ describeWithDb('pull pages and cursors', () => {
     return Number(rows[0].version);
   }
 
+  it('answers 410 RESET_REQUIRED to a cursor ahead of the log, as after a restore from an older backup', async () => {
+    const site = await ctx.fixtures.site();
+    const tech = await ctx.fixtures.technician(site);
+    const clientId = randomUUID();
+    for (let id = 1; id <= 2; id += 1) await create(tech, clientId, id, site);
+    const seen = await head();
+    const pulled = await ctx.api.get<PullResponse>(`/sync/pull?cursor=${seen - 2}`, tech.token);
+    precondition(pulled.body.nextCursor === seen, `the client holds cursor ${pulled.body.nextCursor}`);
+    // The database goes back to before the last change: its version will be given to a new change,
+    // which a client holding cursor `seen` would take for one it has.
+    await ctx.db.query(`DELETE FROM change_log WHERE version = $1`, [seen]);
+    await ctx.db.query(`UPDATE log_head SET version = $1`, [seen - 1]);
+    const res = await ctx.api.get<{ code: string; details: unknown }>(`/sync/pull?cursor=${seen}`, tech.token);
+    expect({ status: res.status, code: res.body.code, details: res.body.details }).toEqual({
+      status: 410,
+      code: 'RESET_REQUIRED',
+      details: { floor: expect.any(Number) as number, head: seen - 1 },
+    });
+    // At the head itself, nothing is wrong.
+    expect((await ctx.api.get(`/sync/pull?cursor=${seen - 1}`, tech.token)).status).toBe(200);
+  });
+
   it('moves the cursor past changes the user cannot see', async () => {
     const mine = await ctx.fixtures.site();
     const other = await ctx.fixtures.site();

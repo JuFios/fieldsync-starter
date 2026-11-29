@@ -1,11 +1,10 @@
-import { HttpStatus, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { asVersion, type EntityName, type Row, type SnapshotKey, type SnapshotPage } from '@fieldsync/sync-core';
 import { AccessService } from './access';
 import type { AuthUser } from './auth';
 import { Db, type TxSql } from './db';
 import { isTransient, retryLater } from './db-errors';
-import { resetRequired } from './log-floor';
-import { ProblemException } from './problem';
+import { aheadOfLog, resetRequired } from './log-floor';
 
 /** The first page of a snapshot of the sites $1, at most $2 rows (index `entities_snapshot_idx`). */
 export const SNAPSHOT_FIRST_PAGE_SQL = `SELECT entity, id, site_id, data FROM entities
@@ -61,7 +60,8 @@ export class SnapshotService {
    * One page, read in one read-only REPEATABLE READ transaction with the head and floor of the log.
    * The page carries that head: every row of it holds no change after it, so once the client has
    * pulled the log up to the highest head of its pages, the rows and the log form one state of the
-   * server (see `SnapshotPage.head`). Throws 410 RESET_REQUIRED for a watermark below the floor and 400 for one above the head.
+   * server (see `SnapshotPage.head`). Throws 410 RESET_REQUIRED for a watermark below the floor of the
+   * log or above its head.
    */
   page(user: AuthUser, query: SnapshotQuery): Promise<SnapshotPage> {
     return this.db
@@ -78,12 +78,8 @@ export class SnapshotService {
     const head = Number(ends.rows[0].head);
     const floor = Number(ends.rows[0].floor);
     const watermark = query.watermark ?? head;
-    if (watermark > head) {
-      throw new ProblemException(HttpStatus.BAD_REQUEST, 'BAD_REQUEST', 'The watermark is ahead of the change log', {
-        head,
-      });
-    }
     if (watermark < floor) throw resetRequired(floor);
+    if (watermark > head) throw aheadOfLog(floor, head);
 
     const sites = await this.access.sites(c, user);
     // Asking for a site the user cannot access returns none of its rows: the filter is the access.

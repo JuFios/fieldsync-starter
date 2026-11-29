@@ -155,7 +155,8 @@ export class SyncController {
   @ApiForbiddenResponse({ description: 'The client id belongs to another user (CLIENT_FORBIDDEN).', type: ProblemDto })
   @ApiGoneResponse({
     description:
-      'The cursor is below the floor of the change log (RESET_REQUIRED, details.floor): reload the state from GET /sync/snapshot.',
+      'The cursor is below the floor of the change log, or ahead of its head after the database went back to an ' +
+      'older state (RESET_REQUIRED, details.floor, details.head): reload the state from GET /sync/snapshot.',
     type: ProblemDto,
   })
   @ApiServiceUnavailableResponse({
@@ -180,11 +181,13 @@ export class SyncController {
   })
   @ApiOkResponse({ type: SnapshotPageDto })
   @ApiBadRequestResponse({
-    description: 'An incomplete or invalid page key, a limit out of range, or a watermark ahead of the log.',
+    description: 'An incomplete or invalid page key, or a limit out of range.',
     type: ProblemDto,
   })
   @ApiGoneResponse({
-    description: 'The watermark fell below the floor of the change log (RESET_REQUIRED): start a new snapshot.',
+    description:
+      'The watermark fell below the floor of the change log, or is ahead of its head after the database went back ' +
+      'to an older state (RESET_REQUIRED): start a new snapshot.',
     type: ProblemDto,
   })
   @ApiServiceUnavailableResponse({

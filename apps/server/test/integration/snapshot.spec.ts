@@ -275,12 +275,12 @@ describeWithDb('GET /sync/snapshot', () => {
       expect(res.body).toMatchObject({ code: 'BAD_REQUEST' });
     });
 
-    it('answers 400 for a watermark ahead of the log', async () => {
+    it('answers 410 RESET_REQUIRED for a watermark ahead of the log (the database went back to an older state)', async () => {
       const tech = await ctx.fixtures.technician(await ctx.fixtures.site());
       const head = await ctx.db.query<{ version: string }>('SELECT version FROM log_head');
       const res = await page(tech, { watermark: Number(head.rows[0].version) + 1 });
-      expect(res.status).toBe(400);
-      expect(res.body).toMatchObject({ code: 'BAD_REQUEST', details: { head: Number(head.rows[0].version) } });
+      expect(res.status).toBe(410);
+      expect(res.body).toMatchObject({ code: 'RESET_REQUIRED', details: { head: Number(head.rows[0].version) } });
     });
 
     it('needs a token', async () => {

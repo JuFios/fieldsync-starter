@@ -101,9 +101,12 @@ describe('PullService', () => {
     await expect(pull.pull(TECH, 1, 500)).resolves.toMatchObject({ changes: [], nextCursor: 7, hasMore: false });
   });
 
-  it('never moves the cursor back', async () => {
+  it('answers 410 RESET_REQUIRED to a cursor ahead of the head: the log went back to an older state', async () => {
     logOf(1);
-    await expect(pull.pull(TECH, 5, 500)).resolves.toMatchObject({ changes: [], nextCursor: 5, hasMore: false });
+    const ahead = await pull.pull(TECH, 5, 500).catch((e: unknown) => e);
+    expect((ahead as ProblemException).getStatus()).toBe(410);
+    expect(ahead).toMatchObject({ code: 'RESET_REQUIRED', details: { head: 1 } });
+    await expect(pull.pull(TECH, 1, 500)).resolves.toMatchObject({ changes: [], nextCursor: 1, hasMore: false });
   });
 
   it("returns the snapshot's head, also when the page stops before it", async () => {

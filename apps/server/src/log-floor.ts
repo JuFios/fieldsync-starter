@@ -14,3 +14,19 @@ export function resetRequired(floor: number): ProblemException {
     { floor },
   );
 }
+
+/**
+ * The 410 answer for a cursor or snapshot watermark ahead of the head of the change log. The server
+ * only hands out versions up to its head, so such a cursor means the database went back to an older
+ * state (restored from a backup, failed over to a replica that lagged): the versions after its head
+ * will be given to new changes, which a client holding this cursor would take for ones it has and
+ * skip for good. The client reloads its state from a snapshot, as for a collected cursor.
+ */
+export function aheadOfLog(floor: number, head: number): ProblemException {
+  return new ProblemException(
+    HttpStatus.GONE,
+    'RESET_REQUIRED',
+    'The cursor is ahead of the change log: the server went back to an older state; reload the state from a snapshot',
+    { floor, head },
+  );
+}
