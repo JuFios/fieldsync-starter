@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { asMutationId } from '@fieldsync/sync-core';
 import type { Mutation, PullResponse, PushResponse } from '@fieldsync/sync-core';
 import type { TestUser } from '../support/fixtures';
-import { firstOf } from '@fieldsync/test-kit';
+import { firstOf, precondition } from '@fieldsync/test-kit';
 import { describeWithDb, useIntegration } from '../support/integration';
 
 describeWithDb('write access is checked against the stored data', () => {
@@ -194,6 +194,79 @@ describeWithDb('a copy of a rejected mutation after access changed', () => {
       { id: 1, status: 'rejected', code: 'FIELD_CONFLICT', message: expect.stringContaining('no longer have access') },
     ]);
     expect(JSON.stringify(copy.body)).not.toContain(secret);
+  });
+
+  /**
+   * Every code whose details show stored data, set up by an admin's rows in one site and a
+   * technician's mutation that the server rejects with that code.
+   */
+  const DETAILED: ReadonlyArray<
+    [string, (site: string) => { rows: Array<Omit<Mutation, 'id'>>; mutation: Omit<Mutation, 'id'> }]
+  > = [
+    [
+      'STATUS_CONFLICT',
+      (site) => {
+        const id = randomUUID();
+        return {
+          rows: [
+            { name: 'ticket.create', args: { id, siteId: site, title: 'Pump', description: '' } },
+            { name: 'ticket.setStatus', args: { id, siteId: site, from: 'open', to: 'in_progress' } },
+          ],
+          mutation: { name: 'ticket.setStatus', args: { id, siteId: site, from: 'open', to: 'cancelled' } },
+        };
+      },
+    ],
+    ...(
+      [
+        ['NEGATIVE_QUANTITY', 2, -5],
+        ['QUANTITY_TOO_LARGE', 999, 5],
+      ] as const
+    ).map(([code, quantity, delta]): (typeof DETAILED)[number] => [
+      code,
+      (site) => {
+        const ticket = randomUUID();
+        const part = randomUUID();
+        return {
+          rows: [
+            { name: 'ticket.create', args: { id: ticket, siteId: site, title: 'Pump', description: '' } },
+            { name: 'part.add', args: { id: part, ticketId: ticket, siteId: site, name: 'Seal', quantity } },
+          ],
+          mutation: { name: 'part.adjust', args: { id: part, siteId: site, delta } },
+        };
+      },
+    ]),
+  ];
+
+  it.each(DETAILED)('withholds the details of a %s from a copy once the site is revoked', async (code, setUp) => {
+    const site = await ctx.fixtures.site();
+    const admin = await ctx.fixtures.admin();
+    const tech = await ctx.fixtures.technician(site);
+    const { rows, mutation } = setUp(site);
+    const created = await push(
+      admin,
+      randomUUID(),
+      rows.map((m, i) => ({ ...m, id: asMutationId(i + 1) })),
+    );
+    precondition(
+      created.body.results.every((r) => r.status === 'applied'),
+      `setup answered ${JSON.stringify(created.body)}`,
+    );
+    const clientId = randomUUID();
+    const sent: Mutation = { ...mutation, id: asMutationId(1) };
+    const first = firstOf((await push(tech, clientId, [sent])).body.results);
+    precondition(
+      first.status === 'rejected' && first.code === code && first.details !== undefined,
+      `first answered ${JSON.stringify(first)}`,
+    );
+
+    await setAccess(tech, []);
+    const copy = firstOf((await push(tech, clientId, [sent])).body.results);
+    expect(copy).toEqual({
+      id: 1,
+      status: 'rejected',
+      code,
+      message: expect.stringContaining('no longer have access'),
+    });
   });
 
   it('answers it in full again once access is granted again', async () => {

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { TicketsPage } from './support/tickets-page';
 import { expect, signIn, test } from './support/world';
 
 /**
@@ -237,10 +238,7 @@ test('says the token is not accepted, instead of offline, and keeps a change mad
     await signIn(page, `no-such-token-${randomUUID()}`);
     const status = page.getByRole('status');
     await expect(status).toContainText('not signed in: the server does not accept this token');
-    await page.getByPlaceholder('New ticket title').fill('Typed anyway');
-    await page.locator('form input').nth(1).fill(randomUUID());
-    await page.getByRole('button', { name: 'Create' }).click();
-    await expect(page.getByRole('link', { name: 'Typed anyway' })).toBeVisible();
+    await new TicketsPage(page).create('Typed anyway', randomUUID());
     await expect(status).toContainText('not signed in');
     await expect(status).toContainText('1 pending');
   } finally {

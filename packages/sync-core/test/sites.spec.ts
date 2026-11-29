@@ -216,7 +216,7 @@ describe('partial replication in the client', () => {
     };
     await c.sync();
     expect(server.snapshots.at(-1)).toMatchObject({ sites: [SOUTH] });
-    await c.sync();
+    // Installed by the sync that found the grant, with the change made while it loaded.
     expect(titles(c)).toEqual([`${NORTH}:north`, `${SOUTH}:new`]);
   });
 

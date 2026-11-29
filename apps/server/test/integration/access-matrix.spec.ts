@@ -10,7 +10,8 @@ import { eventually, listenOnLoopback, openStream } from '../support/stream';
  * Every path that reads or writes site data, for every kind of user, against an accessible site, a
  * site of others and a site that does not exist (task 3.3.4: "only the data of accessible sites, on
  * every path"). Each row of the tables below is one expectation; a path or a role missing here is a
- * gap in the access tests.
+ * gap in the access tests. Copies of handled mutations, whose answer depends on the access when the
+ * copy arrives, are in `write-access.spec.ts`.
  */
 describeWithDb('access matrix: path × role × site', () => {
   const ctx = useIntegration({ STREAM_HEARTBEAT_MS: '1000' });

@@ -166,10 +166,6 @@ describe('the indicator', () => {
 });
 
 /**
- * A server that lost mutations of client OLD_ID after 2 (it expects 3, the client sends 4): it
- * answers 409 until the id is retired, then serves the new id.
- */
-/**
  * A server that handled mutations 1 and 2 of OLD_ID and misses the rest. As the real one, it answers
  * a copy of a handled mutation with its stored outcome (`outcomes`, by mutation id; `duplicate`
  * otherwise), also under a retired id, and refuses anything new under a retired id with 410.
