@@ -2,6 +2,7 @@ import { UnauthorizedException, type ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import { AuthGuard, type AuthedRequest } from '../../src/auth';
+import { tokenHash } from '../../src/token';
 import { Db } from '../../src/db';
 import { mockDb, result, type MockDb } from './support';
 
@@ -35,7 +36,9 @@ describe('AuthGuard', () => {
 
   beforeEach(async () => {
     db = mockDb();
-    db.query.mockImplementation((_sql, params) => Promise.resolve(result(params?.[0] === 'good-token' ? [USER] : [])));
+    db.query.mockImplementation((_sql, params) =>
+      Promise.resolve(result(tokenHash('good-token').equals(params?.[0] as Buffer) ? [USER] : [])),
+    );
     const moduleRef = await Test.createTestingModule({
       providers: [AuthGuard, Reflector, { provide: Db, useValue: db }],
     }).compile();
@@ -53,7 +56,10 @@ describe('AuthGuard', () => {
     const req = request({ authorization: 'Bearer good-token' });
     await expect(guard.canActivate(context(req))).resolves.toBe(true);
     expect(req.user).toEqual(USER);
-    expect(db.query).toHaveBeenCalledWith('SELECT id, role FROM users WHERE token = $1', ['good-token']);
+    // Looked up by the hash: the token itself never reaches the database (or its logs).
+    expect(db.query).toHaveBeenCalledWith('SELECT id, role FROM users WHERE token_hash = $1', [
+      tokenHash('good-token'),
+    ]);
   });
 
   it.each([
@@ -62,13 +68,8 @@ describe('AuthGuard', () => {
     ['another scheme', request({ authorization: 'Basic good-token' })],
     ['an empty bearer token', request({ authorization: 'Bearer ' })],
     ['a query token outside the stream', request({ path: '/me', token: 'good-token' })],
+    ['a query token on the event stream (F-41)', request({ path: '/sync/stream', token: 'good-token' })],
   ])('rejects a request with %s', async (_name, req) => {
     await expect(guard.canActivate(context(req))).rejects.toThrow(UnauthorizedException);
-  });
-
-  it('accepts the token as a query parameter on the event stream only', async () => {
-    const req = request({ path: '/sync/stream', token: 'good-token' });
-    await expect(guard.canActivate(context(req))).resolves.toBe(true);
-    expect(req.user).toEqual(USER);
   });
 });

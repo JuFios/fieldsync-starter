@@ -106,8 +106,9 @@ describe('SyncClient.syncError', () => {
           hasMore: false,
           lastMutationId: 0,
           head: asVersion(0),
+          sites: [],
         }),
-      snapshot: () => Promise.resolve({ watermark: asVersion(0), head: asVersion(0), rows: [], next: null }),
+      snapshot: () => Promise.resolve({ watermark: asVersion(0), head: asVersion(0), sites: [], rows: [], next: null }),
     };
     const client = new SyncClient({ clientId: CLIENT_ID, transport, storage: new MemoryStorage() });
     try {

@@ -40,7 +40,9 @@ export type Defect =
   /** The GC removes old changes but never raises the floor, so nobody is reset (like the original GC, F-34). */
   | 'compact-without-floor'
   /** Reports no handled mutations to the oracle, as if every queued mutation was dropped by its client. */
-  | 'forget-handled';
+  | 'forget-handled'
+  /** Ignores changes of access: answers with the sites a technician had when the run started. */
+  | 'stale-access';
 
 interface Entity {
   entity: EntityName;
@@ -123,6 +125,14 @@ export class MemoryServer implements SimServer {
     return Promise.resolve(removed);
   }
 
+  setAccess(userId: string, sites: readonly string[]): Promise<void> {
+    if (this.defects.has('stale-access')) return Promise.resolve();
+    for (const [token, user] of this.users) {
+      if (user.id === userId) this.users.set(token, { ...user, sites: [...sites] });
+    }
+    return Promise.resolve();
+  }
+
   handledMutations(): Promise<Map<string, number>> {
     if (this.defects.has('forget-handled')) return Promise.resolve(new Map<string, number>());
     return Promise.resolve(new Map(this.lastMutation));
@@ -160,6 +170,12 @@ export class MemoryServer implements SimServer {
     return Promise.resolve(json(404, { message: 'Not found' }));
   }
 
+  /** The sites an answer lists; the `foreign-rows` defect claims every site, as a leaking server would. */
+  private listed(user: SimUser): string[] {
+    const all = this.defects.has('foreign-rows') ? this.fixtures.sites.map((s) => s.id) : [...this.sites(user)];
+    return all.sort();
+  }
+
   private sites(user: SimUser): Set<string> {
     return new Set(user.role === 'admin' ? this.fixtures.sites.map((s) => s.id) : user.sites);
   }
@@ -189,7 +205,13 @@ export class MemoryServer implements SimServer {
         if (this.defects.has('rejection-500')) {
           return json(500, { message: 'Internal server error' }, [{ name: 'MutationRejected', code: err.code }]);
         }
-        results.push({ id: m.id, status: 'rejected', code: err.code, message: err.message, details: err.details });
+        results.push({
+          id: m.id,
+          status: 'rejected',
+          code: err.code,
+          message: err.message,
+          ...(err.details === undefined ? {} : { details: err.details }),
+        });
       }
       this.lastMutation.set(body.clientId, m.id);
     }
@@ -202,7 +224,8 @@ export class MemoryServer implements SimServer {
     if (!def) throw new MutationRejected('UNKNOWN_MUTATOR');
     const sites = this.sites(user);
     const target = (entity: EntityName, id: string) => this.entities.get(`${entity}/${id}`);
-    // Write access by the stored row's site, and by the target site for new rows.
+    // Write access by the stored row's site (a row of another site reads as missing), and by the
+    // site written to; the siteId the client names is not trusted.
     const allowed = (siteId: unknown) => typeof siteId === 'string' && sites.has(siteId);
     const writes: Array<{ op: 'put' | 'insert' | 'del'; entity: EntityName; id: string; row?: Row }> = [];
     const buffer = new Map<string, Row | undefined>();
@@ -238,13 +261,26 @@ export class MemoryServer implements SimServer {
           .filter((row): row is Row => row !== undefined)
           .sort((a, b) => (String(a.id) < String(b.id) ? -1 : 1)),
     };
-    if (!allowed(m.args.siteId)) throw new MutationRejected('FORBIDDEN');
     def.apply(tx, m.args);
     for (const w of writes) {
       const key = `${w.entity}/${w.id}`;
-      const siteId = w.row ? (w.row.siteId as string) : (target(w.entity, w.id)?.siteId ?? '');
-      const version = (this.head += 1);
+      const stored = this.entities.get(key);
+      const siteId = w.row ? (w.row.siteId as string) : (stored?.siteId ?? '');
       this.first ??= { entity: w.entity, id: w.id };
+      // A row that changes site leaves the old one: its clients get a delete (ticket.move).
+      if (w.row && stored && !stored.deleted && stored.siteId !== siteId) {
+        const version = (this.head += 1);
+        this.log.push({
+          version,
+          at: this.now(),
+          siteId: stored.siteId,
+          entity: w.entity,
+          id: w.id,
+          op: 'del',
+          data: null,
+        });
+      }
+      const version = (this.head += 1);
       const op = w.op === 'del' ? 'del' : 'put';
       const data = w.row ? (JSON.parse(JSON.stringify(w.row)) as Row) : null;
       this.log.push({ version, at: this.now(), siteId, entity: w.entity, id: w.id, op, data });
@@ -272,8 +308,10 @@ export class MemoryServer implements SimServer {
       ? `${params.get('afterSite')}/${params.get('afterEntity')}/${params.get('afterId')}`
       : undefined;
     const sites = this.sites(user);
+    const named = params.get('sites')?.split(',');
+    const read = new Set([...sites].filter((s) => named === undefined || named.includes(s)));
     const rows = [...this.entities.values()]
-      .filter((e) => !e.deleted && e.data && sites.has(e.siteId) && !this.dropped(e.entity, e.id))
+      .filter((e) => !e.deleted && e.data && read.has(e.siteId) && !this.dropped(e.entity, e.id))
       .map((e) => ({ key: `${e.siteId}/${e.entity}/${e.id}`, e }))
       .filter((r) => after === undefined || r.key > after)
       .sort((a, b) => (a.key < b.key ? -1 : 1));
@@ -284,6 +322,7 @@ export class MemoryServer implements SimServer {
       head: this.head,
       rows: page.map(({ e }) => ({ entity: e.entity, id: e.id, siteId: e.siteId, data: this.shown(e.entity, e.data) })),
       next: rows.length > limit && last ? { siteId: last.siteId, entity: last.entity, id: last.id } : null,
+      sites: this.listed(user),
     });
   }
 
@@ -313,6 +352,7 @@ export class MemoryServer implements SimServer {
       hasMore: page.length === limit,
       lastMutationId: clientId ? (this.lastMutation.get(clientId) ?? 0) : 0,
       head,
+      sites: this.listed(user),
     });
   }
 }

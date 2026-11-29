@@ -1,6 +1,4 @@
-import { HttpStatus } from '@nestjs/common';
 import { MutationRejected } from '@fieldsync/sync-core';
-import { ProblemException } from './problem';
 
 /**
  * SQLSTATE classes and codes after which the same transaction can succeed if it is simply run again
@@ -56,15 +54,4 @@ export function isTransient(err: unknown): boolean {
     }
     return code === undefined && typeof message === 'string' && TRANSIENT_MESSAGES.has(message);
   });
-}
-
-/** The 503 answer for a transient failure: nothing of the failed work was applied. */
-export function retryLater(): ProblemException {
-  return new ProblemException(
-    HttpStatus.SERVICE_UNAVAILABLE,
-    'TRANSIENT',
-    'The database is busy or unavailable; nothing was applied, retry later',
-    undefined,
-    RETRY_AFTER_SECONDS,
-  );
 }

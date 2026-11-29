@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { asMutationId } from '@fieldsync/sync-core';
 import type { Mutation, PushResponse } from '@fieldsync/sync-core';
-import { precondition } from '@fieldsync/test-kit';
+import { firstOf, precondition } from '@fieldsync/test-kit';
 import { Clock } from '../../src/clock';
 import { GcService } from '../../src/gc.service';
 import type { TestUser } from '../support/fixtures';
@@ -117,7 +117,7 @@ describeWithDb('retention of tombstones and mutation results', () => {
       name: 'ticket.update',
       args: { id: randomUUID(), siteId: site, title: 'x' },
     };
-    precondition((await push(tech, client, [bad])).body.results[0].status === 'rejected', 'not rejected');
+    precondition((await push(tech, client, [bad])).body.results[0]?.status === 'rejected', 'not rejected');
 
     await collectAfterDays(LOG_RETENTION_DAYS + 1);
     const within = await push(tech, client, [bad]);
@@ -134,9 +134,9 @@ describeWithDb('retention of tombstones and mutation results', () => {
     const tech = await ctx.fixtures.technician(site);
     const client = randomUUID();
     const m = create(1, site, randomUUID(), 'applied');
-    const first = await push(tech, client, [m]);
-    precondition(first.body.results[0].status === 'applied', 'not applied');
-    const version = first.body.results[0].status === 'applied' ? first.body.results[0].version : undefined;
+    const applied = firstOf((await push(tech, client, [m])).body.results);
+    precondition(applied.status === 'applied', 'not applied');
+    const version = applied.version;
 
     const kept = await push(tech, client, [m]);
     expect(kept.body.results[0]).toEqual({ id: 1, status: 'duplicate', version });

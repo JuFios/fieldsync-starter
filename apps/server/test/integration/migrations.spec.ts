@@ -1,4 +1,5 @@
 import { Logger } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from 'pg';
@@ -9,6 +10,7 @@ import { InitialSchema1795564800000 } from '../../src/database/migrations/179556
 import { MIGRATION_LOCK_KEY, pendingMigrations, runMigrations } from '../../src/database/migrator';
 import { createTestDatabase, type TestDatabase } from '../support/database';
 import { describeWithDb } from '../support/integration';
+import { firstOf } from '@fieldsync/test-kit';
 
 const STARTER_SCHEMA = readFileSync(join(__dirname, '../support/starter-schema.sql'), 'utf8');
 const INITIAL = 'InitialSchema1795564800000';
@@ -177,7 +179,7 @@ describeWithDb('database migrations', () => {
          ('00000000-0000-4000-8000-0000000000a1', 'ticket', '11111111-1111-4111-8111-111111111111', 'del')
        RETURNING version`,
     );
-    expect(Number(next[0].version)).toBe(3);
+    expect(Number(firstOf(next).version)).toBe(3);
   });
 
   it('runs a migration that must not run inside a transaction', async () => {
@@ -280,7 +282,7 @@ describeWithDb('database migrations', () => {
              (SELECT oid FROM pg_database WHERE datname = current_database())`,
           );
           if (rows.length) {
-            await c.query('SELECT pg_terminate_backend($1)', [rows[0].pid]);
+            await c.query('SELECT pg_terminate_backend($1)', [firstOf(rows).pid]);
             return;
           }
           await new Promise((resolve) => setTimeout(resolve, 10));
@@ -455,6 +457,25 @@ describeWithDb('database migrations', () => {
         `SELECT client_id, pg_typeof(client_id)::text AS type FROM clients`,
       );
       expect(rows).toEqual([{ client_id: '0b7f3c1e-2a4d-4e5f-8a6b-7c8d9e0f1a2b', type: 'uuid' }]);
+    });
+
+    it('keep the hashes of existing tokens only, so the tokens still sign in and the database no longer holds them', async () => {
+      const db = await starterDatabase();
+      await sql(db, (c) =>
+        c.query(
+          `INSERT INTO users VALUES ('00000000-0000-4000-8000-000000000002', 'Tom', 'technician', 'tech-a-token')`,
+        ),
+      );
+      const ds = await dataSource(db, MIGRATIONS);
+      await runMigrations(ds);
+      const columns = await ds.query<Array<{ column_name: string }>>(
+        `SELECT column_name FROM information_schema.columns WHERE table_name = 'users' ORDER BY ordinal_position`,
+      );
+      expect(columns.map((c) => c.column_name)).toEqual(['id', 'name', 'role', 'token_hash']);
+      const found = await ds.query<Array<{ id: string }>>(`SELECT id FROM users WHERE token_hash = $1`, [
+        createHash('sha256').update('tech-a-token', 'utf8').digest(),
+      ]);
+      expect(found).toEqual([{ id: '00000000-0000-4000-8000-000000000002' }]);
     });
 
     it('revert to the first schema', async () => {

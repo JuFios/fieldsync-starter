@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import request from 'supertest';
 import { describeWithDb, useIntegration } from '../support/integration';
+import { firstOf } from '@fieldsync/test-kit';
 
 /**
  * The global guard and validation pipe (APP_GUARD, APP_PIPE). The pipe checks the DTO-typed
@@ -48,7 +49,7 @@ describeWithDb('request pipeline', () => {
       `SELECT data FROM entities WHERE entity = 'ticket' AND id = $1`,
       [id],
     );
-    expect(rows[0].data).toMatchObject({ title: 'Pump', description: 'Leak' });
+    expect(firstOf(rows).data).toMatchObject({ title: 'Pump', description: 'Leak' });
   });
 
   it('refuses a non-numeric cursor instead of reading it as 0', async () => {
@@ -78,6 +79,6 @@ describeWithDb('request pipeline', () => {
       `SELECT data FROM entities WHERE entity = 'ticket' AND id = $1`,
       [id],
     );
-    expect(rows[0].data.title).toBe('Pump');
+    expect(firstOf(rows).data.title).toBe('Pump');
   });
 });

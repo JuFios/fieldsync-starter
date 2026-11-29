@@ -55,8 +55,10 @@ class Server {
           hasMore: false,
           lastMutationId: 0,
           head: asVersion(cursor),
+          sites: [SITE],
         })),
-      snapshot: () => this.answer(() => ({ watermark: asVersion(0), head: asVersion(0), rows: [], next: null })),
+      snapshot: () =>
+        this.answer(() => ({ watermark: asVersion(0), head: asVersion(0), sites: [SITE], rows: [], next: null })),
     };
   }
 }

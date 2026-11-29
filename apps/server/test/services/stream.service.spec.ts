@@ -8,11 +8,23 @@ const NORTH = 'site-north';
 const SOUTH = 'site-south';
 const HEARTBEAT_MS = 10_000;
 
-/** A client of one stream; `stuck` makes its writes back up, `dropped` counts the server closing it. */
-function client(sites: string[]) {
-  const state = { stuck: false, dropped: 0 };
+/**
+ * A client of one stream; `stuck` makes its writes back up, `dropped` counts the server closing it,
+ * `sites` is what the next access check returns (null: the token is no longer valid).
+ */
+function client(sites: string[], user = 'user-1') {
+  const state: { stuck: boolean; dropped: number; sites: string[] | null; checks: number } = {
+    stuck: false,
+    dropped: 0,
+    sites,
+    checks: 0,
+  };
   const stream: StreamClient = {
-    sites: () => Promise.resolve(sites),
+    user,
+    sites: () => {
+      state.checks += 1;
+      return Promise.resolve(state.sites);
+    },
     backedUp: () => state.stuck,
     drop: () => {
       state.dropped += 1;
@@ -48,7 +60,7 @@ describe('StreamService', () => {
         StreamService,
         {
           provide: ConfigService,
-          useValue: { get: (key: string) => (key === 'STREAM_HEARTBEAT_MS' ? HEARTBEAT_MS : undefined) },
+          useValue: { get: (key: string) => ({ STREAM_HEARTBEAT_MS: HEARTBEAT_MS, STREAMS_PER_USER: 3 })[key] },
         },
       ],
     }).compile();
@@ -123,6 +135,105 @@ describe('StreamService', () => {
       await jest.advanceTimersByTimeAsync(2 * HEARTBEAT_MS);
       expect(state.dropped).toBe(1);
       expect(types(l)).toEqual(['ready', 'heartbeat']);
+    });
+  });
+
+  describe('access checks', () => {
+    it('checks the access again at every heartbeat, with one query each', async () => {
+      const c = client([NORTH]);
+      listen(streams, c.stream);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(c.state.checks).toBe(1);
+      await jest.advanceTimersByTimeAsync(3 * HEARTBEAT_MS);
+      expect(c.state.checks).toBe(4);
+    });
+
+    it('ends the stream once the token no longer signs the user in', async () => {
+      const c = client([NORTH]);
+      const l = listen(streams, c.stream);
+      await jest.advanceTimersByTimeAsync(0);
+      c.state.sites = null;
+      await jest.advanceTimersByTimeAsync(HEARTBEAT_MS);
+      expect({ completed: l.completed, count: streams.count, own: streams.countOf('user-1') }).toEqual({
+        completed: true,
+        count: 0,
+        own: 0,
+      });
+    });
+
+    it('opens no stream for a token that is no longer valid when the stream starts', async () => {
+      const c = client([NORTH]);
+      c.state.sites = null;
+      const l = listen(streams, c.stream);
+      await jest.advanceTimersByTimeAsync(0);
+      expect({ completed: l.completed, events: types(l), count: streams.count }).toEqual({
+        completed: true,
+        events: [],
+        count: 0,
+      });
+    });
+
+    it('pokes a stream whose sites changed, and from then on only for the new sites', async () => {
+      const c = client([NORTH]);
+      const l = listen(streams, c.stream);
+      await jest.advanceTimersByTimeAsync(0);
+      c.state.sites = [SOUTH];
+      await jest.advanceTimersByTimeAsync(HEARTBEAT_MS);
+      expect(types(l)).toEqual(['ready', 'heartbeat', 'poke']);
+      await jest.advanceTimersByTimeAsync(POKE_WINDOW_MS);
+      streams.notify([NORTH]);
+      await jest.advanceTimersByTimeAsync(POKE_WINDOW_MS);
+      expect(types(l).filter((t) => t === 'poke')).toHaveLength(1);
+      streams.notify([SOUTH]);
+      await jest.advanceTimersByTimeAsync(POKE_WINDOW_MS);
+      expect(types(l).filter((t) => t === 'poke')).toHaveLength(2);
+    });
+
+    it('ends the stream, and logs why, when the access cannot be checked', async () => {
+      const logged = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      const c = client([NORTH]);
+      let failing = false;
+      const l = listen(streams, {
+        ...c.stream,
+        sites: () => (failing ? Promise.reject(new Error('connection lost')) : c.stream.sites()),
+      });
+      await jest.advanceTimersByTimeAsync(0);
+      failing = true;
+      await jest.advanceTimersByTimeAsync(HEARTBEAT_MS);
+      expect(l.completed).toBe(true);
+      expect(logged).toHaveBeenCalledWith(
+        'A notification stream could not check its access: connection lost',
+        expect.any(String),
+      );
+      logged.mockRestore();
+    });
+  });
+
+  describe('streams per user', () => {
+    it('refuses a stream beyond the limit with 429 before it starts, and counts per user', async () => {
+      listen(streams, client([NORTH]).stream);
+      listen(streams, client([NORTH]).stream);
+      listen(streams, client([NORTH]).stream);
+      expect(() => streams.events(client([NORTH]).stream)).toThrow(
+        expect.objectContaining({ code: 'TOO_MANY_REQUESTS', retryAfterSeconds: HEARTBEAT_MS / 1000 }) as Error,
+      );
+      // Another user is not affected.
+      listen(streams, client([NORTH], 'user-2').stream);
+      await jest.advanceTimersByTimeAsync(0);
+      expect([streams.countOf('user-1'), streams.countOf('user-2')]).toEqual([3, 1]);
+    });
+
+    it('gives the place back when a stream ends, however it ends', async () => {
+      const first = listen(streams, client([NORTH]).stream);
+      const ending = client([NORTH]);
+      listen(streams, ending.stream);
+      await jest.advanceTimersByTimeAsync(0);
+      first.subscription?.unsubscribe();
+      ending.state.sites = null;
+      await jest.advanceTimersByTimeAsync(HEARTBEAT_MS);
+      expect(streams.countOf('user-1')).toBe(0);
+      for (let i = 0; i < 3; i += 1) listen(streams, client([NORTH]).stream);
+      expect(streams.countOf('user-1')).toBe(3);
     });
   });
 

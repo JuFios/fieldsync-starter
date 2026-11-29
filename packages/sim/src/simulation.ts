@@ -51,7 +51,11 @@ export type Step =
   /** The notification stream of a client delivers a poke the server sent it (a change of a site). */
   | { kind: 'poke'; pick: number }
   /** The notification stream of a client breaks; it reconnects with its backoff. */
-  | { kind: 'drop-stream'; client: number };
+  | { kind: 'drop-stream'; client: number }
+  /** An administrator takes one of a technician's sites away (picks: among technicians, among their sites). */
+  | { kind: 'revoke'; user: number; site: number }
+  /** An administrator gives a technician one more site (picks: among technicians, among the sites they lack). */
+  | { kind: 'grant'; user: number; site: number };
 
 export type Violation =
   | { signature: 'divergence' | 'foreign-site-rows'; client: string; detail: Divergence }
@@ -59,7 +63,8 @@ export type Violation =
   | { signature: 'client-error'; detail: string }
   | { signature: 'unexpected-rejection'; clients: string[]; detail: string }
   | { signature: 'lost-edit'; detail: string[] }
-  | { signature: 'lost-mutation'; clients: string[]; detail: string };
+  | { signature: 'lost-mutation'; clients: string[]; detail: string }
+  | { signature: 'foreign-site-answer'; clients: string[]; detail: string[] };
 
 export interface RunResult {
   profile: string;
@@ -114,6 +119,9 @@ export function describeStep(step: Step): string {
       return `${step.kind} c${step.client}`;
     case 'poke':
       return `poke #${step.pick}`;
+    case 'revoke':
+    case 'grant':
+      return `${step.kind} u#${step.user} s#${step.site}`;
   }
 }
 
@@ -183,6 +191,25 @@ function pushResults(status: number, body: string): Array<{ id: number; status: 
     );
   } catch {
     return [];
+  }
+}
+
+/**
+ * The sites of the data a pull or snapshot answer carries, and the sites it lists; undefined for
+ * any other answer (an error, a push, a body that is not such an answer).
+ */
+function answeredSites(path: string, status: number, body: string): { data: string[]; listed: unknown } | undefined {
+  if (status !== 200) return undefined;
+  const pull = path.startsWith('/sync/pull');
+  if (!pull && !path.startsWith('/sync/snapshot')) return undefined;
+  try {
+    const parsed = JSON.parse(body) as { changes?: unknown; rows?: unknown; sites?: unknown };
+    const items = pull ? parsed.changes : parsed.rows;
+    if (!Array.isArray(items)) return undefined;
+    const data = items.map((item: { siteId?: unknown }) => String(item.siteId));
+    return { data: [...new Set(data)].sort(), listed: parsed.sites };
+  } catch {
+    return undefined;
   }
 }
 
@@ -350,6 +377,15 @@ export class SimSystem {
   private readonly lastWriter = new Map<string, string>();
   /** Mutations each client queued (its `mutate` calls that returned): the server must handle every one. */
   private readonly queued = new Map<string, number>();
+  /** The request path of every exchange, to know what an answer is. */
+  private readonly paths = new Map<number, string>();
+  /**
+   * The sites each technician can access now, as the administrator set them: the oracle's view of
+   * access, kept here independently of the server (which gets every change through `setAccess`).
+   */
+  private readonly access = new Map<string, Set<string>>();
+  /** Every pull or snapshot answer that held or listed a site the user could not access when it was answered. */
+  private readonly foreignAnswers: Array<{ client: string; detail: string }> = [];
   private ids = 0;
   private steps = 0;
 
@@ -359,6 +395,9 @@ export class SimSystem {
     private readonly fixtures: Fixtures,
   ) {
     this.trace = [`profile ${profile.name}`];
+    for (const user of fixtures.users) {
+      if (user.role === 'technician') this.access.set(user.id, new Set(user.sites));
+    }
     this.network = new SimNetwork(server, (event) => this.onNetwork(event));
     this.clients = profile.clients.map((spec, index) => {
       const user = fixtures.users[spec.user];
@@ -415,7 +454,13 @@ export class SimSystem {
           this.ids += 1;
           return simUuid(4, this.ids);
         });
+        if (action === undefined) {
+          // A user without sites and without rows has nothing to act on.
+          this.trace.push(`${label} skipped ${describeStep(step)}: no site`);
+          return;
+        }
         this.trace.push(`${label} act ${sim.name} ${action.name} ${canonicalJson(action.args)}`);
+        if (action.name === 'ticket.move') this.stats.add('moves');
         // The user acts in one of the device's open tabs.
         const tab = sim.tabs[step.params.pick % sim.tabs.length] ?? sim.client;
         await guardAsync(() => tab.mutate(action.name, action.args));
@@ -530,6 +575,30 @@ export class SimSystem {
         this.stats.add('streamDrops', dropped);
         break;
       }
+      case 'revoke':
+      case 'grant': {
+        const technicians = this.fixtures.users.filter((u) => u.role === 'technician');
+        const user = technicians[step.user % Math.max(technicians.length, 1)];
+        const sites = user && this.access.get(user.id);
+        const candidates =
+          user && sites
+            ? step.kind === 'revoke'
+              ? [...sites].sort()
+              : this.fixtures.sites.map((s) => s.id).filter((id) => !sites.has(id))
+            : [];
+        if (!user || !sites || !this.traceOrSkip(label, step, candidates)) return;
+        const site = candidates[step.site % candidates.length] as string;
+        if (step.kind === 'revoke') sites.delete(site);
+        else sites.add(site);
+        await this.server.setAccess(user.id, [...sites].sort());
+        this.trace.push(`${label} ${step.kind} ${user.name} ${site} -> [${[...sites].sort().join(',')}]`);
+        this.stats.add(step.kind === 'revoke' ? 'revokes' : 'grants');
+        // The server's stream checks access at its next heartbeat and pokes the user's open streams.
+        for (const device of this.clients) {
+          if (device.user.id === user.id && device.streams.size > 0) device.pokeWaiting = true;
+        }
+        break;
+      }
     }
     await this.settle();
   }
@@ -637,6 +706,13 @@ export class SimSystem {
         detail: this.unexpectedRejections.map((r) => `${r.client}: ${r.code}`).join(', '),
       });
     }
+    if (this.foreignAnswers.length > 0) {
+      violations.push({
+        signature: 'foreign-site-answer',
+        clients: [...new Set(this.foreignAnswers.map((a) => a.client))],
+        detail: this.foreignAnswers.map((a) => `${a.client}: ${a.detail}`),
+      });
+    }
     const handled = await this.server.handledMutations();
     const lostMutations = checked.flatMap((sim) => {
       const queued = this.queued.get(sim.name) ?? 0;
@@ -657,7 +733,7 @@ export class SimSystem {
     if (lost.length > 0) violations.push({ signature: 'lost-edit', detail: lost });
     for (const sim of checked) {
       const view = guard(() => sim.client.view());
-      const divergence = compareWithServer(rows, accessibleSites(sim.user, this.fixtures), view);
+      const divergence = compareWithServer(rows, this.sitesOf(sim.user), view);
       if (divergence) violations.push(...convergenceViolations(sim.name, divergence));
     }
     return violations;
@@ -729,15 +805,42 @@ export class SimSystem {
     return this.clients.filter((c) => c.client.pendingCount > 0 || c.client.status !== 'idle');
   }
 
-  /** What the user of a client sees and may act on. */
+  /** The sites a user can access now: every site for an admin, a technician's as last set. */
+  private sitesOf(user: SimUser): ReadonlySet<string> {
+    return this.access.get(user.id) ?? accessibleSites(user, this.fixtures);
+  }
+
+  /**
+   * What the user of a client sees and may act on: the rows the client shows, which may still hold a
+   * site whose access was revoked since its last pull (acting on them is what makes the server refuse
+   * queued writes), and the sites the user can access now to create or move a ticket in.
+   */
   private actorView(sim: SimClient) {
-    const sites = accessibleSites(sim.user, this.fixtures);
-    const mine = (row: Row) => typeof row.siteId === 'string' && sites.has(row.siteId);
     return {
-      sites: [...sites],
-      tickets: guard(() => sim.client.rows('ticket')).filter(mine),
-      parts: guard(() => sim.client.rows('part')).filter(mine),
+      sites: [...this.sitesOf(sim.user)].sort(),
+      tickets: guard(() => sim.client.rows('ticket')),
+      parts: guard(() => sim.client.rows('part')),
     };
+  }
+
+  /**
+   * The access oracle at the network: a pull or snapshot answer may carry data of the sites the user
+   * can access at the moment the server answers, and must list exactly those (task 3.3.4). Requests are
+   * handled one at a time and access changes only between steps, so "now" is when it was answered.
+   */
+  private checkAnswer(client: string, path: string, response: { status: number; body: string }): void {
+    const answered = answeredSites(path, response.status, response.body);
+    if (!answered) return;
+    const allowed = [...this.sitesOf(this.byName(client).user)].sort();
+    const outside = answered.data.filter((site) => !allowed.includes(site));
+    if (outside.length > 0)
+      this.foreignAnswers.push({ client, detail: `${path} carried sites [${outside.join(',')}]` });
+    if (canonicalJson(answered.listed) !== canonicalJson(allowed)) {
+      this.foreignAnswers.push({
+        client,
+        detail: `${path} listed ${canonicalJson(answered.listed)} instead of ${canonicalJson(allowed)}`,
+      });
+    }
   }
 
   private progress(): number {
@@ -833,6 +936,7 @@ export class SimSystem {
         // A snapshot starts with a page without a watermark: a new client, or one that was reset.
         if (event.path.startsWith('/sync/snapshot') && !event.path.includes('watermark=')) this.stats.add('snapshots');
         this.pushPaths.set(event.exchange, event.path.startsWith('/sync/push'));
+        this.paths.set(event.exchange, event.path);
         if (event.path.startsWith('/sync/push')) {
           const sent = sentPush(event.body);
           if (sent) this.sentPushes.set(event.exchange, sent);
@@ -842,6 +946,8 @@ export class SimSystem {
       case 'redelivered': {
         if (event.kind === 'delivered') this.stats.add(`requestFault:${event.fault}`);
         else this.stats.add('redelivered');
+        const path = this.paths.get(event.exchange);
+        if (path !== undefined) for (const r of event.responses) this.checkAnswer(event.client, path, r);
         this.stats.add('resets', event.responses.filter((r) => r.status === 410).length);
         const errors = event.responses.flatMap((r) => r.errors);
         // A rejection either fails the request (a recorded MutationRejected) or is reported per mutation.

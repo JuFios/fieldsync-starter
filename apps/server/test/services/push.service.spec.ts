@@ -1,5 +1,6 @@
 import { Test } from '@nestjs/testing';
 import { MutationRejected, rejectWith, type ReceivedMutation, asMutationId, asClientId } from '@fieldsync/sync-core';
+import { AccessService } from '../../src/access';
 import { Clock } from '../../src/clock';
 import { Db } from '../../src/db';
 import { ProblemException } from '../../src/problem';
@@ -33,7 +34,14 @@ class FakeTables {
   last: number | undefined;
   readonly results = new Map<
     number,
-    { status: string; code: string | null; message: string | null; details: unknown; version: string | null }
+    {
+      status: string;
+      code: string | null;
+      message: string | null;
+      details: unknown;
+      sites: readonly string[] | null;
+      version: string | null;
+    }
   >();
   /** The user the client row belongs to (set by its first push). */
   owner: string | undefined;
@@ -64,7 +72,7 @@ class FakeTables {
       return result([{ last_mutation_id: String(this.last ?? 0), user_id: this.owner, retired: this.retired }]);
     }
     if (sql.includes('FROM clients')) {
-      return result(this.last === undefined ? [] : [{ last_mutation_id: String(this.last) }]);
+      return result(this.last === undefined ? [] : [{ last_mutation_id: String(this.last), user_id: this.owner }]);
     }
     if (sql.includes('FROM mutation_results')) {
       const stored = this.results.get(params[1] as number);
@@ -81,6 +89,7 @@ class FakeTables {
       code: r.code,
       message: r.message,
       details: r.details ?? null,
+      sites: r.sites,
       version: version === undefined ? null : String(version),
     });
     this.last = r.mutationId;
@@ -93,10 +102,13 @@ describe('PushService', () => {
   let db: MockDb;
   let tables: FakeTables;
   let notify: jest.Mock;
+  /** The sites the user can access, as AccessService answers them. */
+  let access: string[];
 
   beforeEach(async () => {
     db = mockDb();
     tables = new FakeTables();
+    access = [NORTH];
     db.query.mockImplementation((sql, params) => Promise.resolve(tables.answer(sql, params)));
     db.inTx.query.mockImplementation((sql, params) => Promise.resolve(tables.answer(sql, params)));
     apply.mockReset().mockResolvedValue([ENTRY]);
@@ -111,6 +123,7 @@ describe('PushService', () => {
         { provide: Db, useValue: db },
         { provide: StreamService, useValue: { notify } },
         { provide: Clock, useValue: { now: () => NOW } },
+        { provide: AccessService, useValue: { sites: () => Promise.resolve(access) } },
       ],
     }).compile();
     push = moduleRef.get(PushService);
@@ -118,12 +131,24 @@ describe('PushService', () => {
 
   describe('lastMutationId', () => {
     it('is 0 for an unknown client', async () => {
-      await expect(push.lastMutationId(CLIENT)).resolves.toBe(0);
+      await expect(push.lastMutationId(USER, CLIENT)).resolves.toBe(0);
     });
 
     it('converts the stored bigint to a number', async () => {
       tables.last = 42;
-      await expect(push.lastMutationId(CLIENT)).resolves.toBe(42);
+      tables.owner = USER.id;
+      await expect(push.lastMutationId(USER, CLIENT)).resolves.toBe(42);
+    });
+
+    it("refuses another user's client with CLIENT_FORBIDDEN", async () => {
+      tables.last = 42;
+      tables.owner = 'someone-else';
+      const run = push.lastMutationId(USER, CLIENT);
+      await expect(run).rejects.toBeInstanceOf(ProblemException);
+      await expect(run.catch((e: ProblemException) => [e.getStatus(), e.code])).resolves.toEqual([
+        403,
+        'CLIENT_FORBIDDEN',
+      ]);
     });
   });
 
@@ -135,9 +160,9 @@ describe('PushService', () => {
       expect(tables.retired).toBe(true);
     });
 
-    it("answers 404 for another user's client and changes nothing", async () => {
+    it("refuses another user's client with 403 and changes nothing", async () => {
       tables.owner = 'someone-else';
-      await expect(push.retire(USER, CLIENT)).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+      await expect(push.retire(USER, CLIENT)).rejects.toMatchObject({ code: 'CLIENT_FORBIDDEN', status: 403 });
       expect(tables.retired).toBe(false);
     });
 
@@ -177,9 +202,10 @@ describe('PushService', () => {
         ],
         lastMutationId: 2,
       });
-      expect(apply.mock.calls.map(([, user, m, at]) => [user, m.id, at])).toEqual([
-        [USER, 1, NOW],
-        [USER, 2, NOW],
+      // Each mutation gets the user's sites as they are in its own transaction.
+      expect(apply.mock.calls.map(([, sites, m, at]) => [sites, m.id, at])).toEqual([
+        [[NORTH], 1, NOW],
+        [[NORTH], 2, NOW],
       ]);
       expect(db.tx).toHaveBeenCalledTimes(2);
       expect(notify.mock.calls).toEqual([[[NORTH]], [[NORTH]]]);
@@ -196,7 +222,7 @@ describe('PushService', () => {
         'SELECT last_mutation_id, user_id,',
         'mutator',
         'finish mutation',
-        'SELECT last_mutation_id FROM',
+        'SELECT last_mutation_id, user_id',
       ]);
       expect(finish).toHaveBeenCalledWith(db.inTx, {
         clientId: CLIENT,
@@ -205,6 +231,7 @@ describe('PushService', () => {
         code: null,
         message: null,
         details: undefined,
+        sites: null,
         entries: [ENTRY],
         at: NOW,
       });
@@ -260,11 +287,57 @@ describe('PushService', () => {
       expect([first.results, copy.results]).toEqual([[rejection], [rejection]]);
     });
 
+    it('answers a copy of a rejection with the code alone once the user lost a site the mutator saw', async () => {
+      apply.mockImplementationOnce((_c, _sites, _m, _at, seen) => {
+        seen?.add(NORTH);
+        return Promise.reject(
+          rejectWith('STATUS_CONFLICT', 'Status is now "done"', { current: 'done', allowed: ['open'] }),
+        );
+      });
+      const first = await push.push(USER, { clientId: CLIENT, mutations: [mutation(1)] });
+      expect(first.results).toEqual([
+        expect.objectContaining({ code: 'STATUS_CONFLICT', details: expect.anything() as unknown }),
+      ]);
+      expect(tables.results.get(1)?.sites).toEqual([NORTH]);
+
+      access = [];
+      const copy = await push.push(USER, { clientId: CLIENT, mutations: [mutation(1)] });
+      expect(copy.results).toEqual([
+        {
+          id: 1,
+          status: 'rejected',
+          code: 'STATUS_CONFLICT',
+          message: expect.stringContaining('no longer have access'),
+        },
+      ]);
+    });
+
+    it('says the mutations were handled when the database fails only after the last of them', async () => {
+      db.query.mockRejectedValueOnce(Object.assign(new Error('connection lost'), { code: '08006' }));
+      await expect(push.push(USER, { clientId: CLIENT, mutations: [mutation(1)] })).rejects.toMatchObject({
+        code: 'TRANSIENT',
+        status: 503,
+        message: expect.stringContaining('the mutations were handled') as unknown,
+      });
+      expect(tables.last).toBe(1);
+    });
+
     it('answers a mutation that changed nothing without a version', async () => {
       apply.mockResolvedValueOnce([]);
       const res = await push.push(USER, { clientId: CLIENT, mutations: [mutation(1)] });
       expect(res.results).toEqual([{ id: 1, status: 'applied' }]);
       expect(notify).not.toHaveBeenCalled();
+    });
+
+    it("refuses a push under another user's client id before it applies anything", async () => {
+      tables.owner = 'someone-else';
+      tables.last = 1;
+      await expect(push.push(USER, { clientId: CLIENT, mutations: [mutation(2)] })).rejects.toMatchObject({
+        code: 'CLIENT_FORBIDDEN',
+        status: 403,
+      });
+      expect(apply).not.toHaveBeenCalled();
+      expect(tables.last).toBe(1);
     });
 
     it('answers a copy whose result has expired as a duplicate', async () => {
@@ -284,6 +357,7 @@ describe('PushService', () => {
 
     it('answers an empty batch with the stored last mutation id', async () => {
       tables.last = 5;
+      tables.owner = USER.id;
       await expect(push.push(USER, { clientId: CLIENT, mutations: [] })).resolves.toEqual({
         results: [],
         lastMutationId: 5,

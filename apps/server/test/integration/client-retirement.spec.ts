@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { asMutationId } from '@fieldsync/sync-core';
+import { asClientId, asMutationId, asVersion, HttpTransport, MemoryStorage, SyncClient } from '@fieldsync/sync-core';
 import type { Mutation, PushResponse } from '@fieldsync/sync-core';
 import { precondition } from '@fieldsync/test-kit';
 import type { TestUser } from '../support/fixtures';
 import { describeWithDb, useIntegration } from '../support/integration';
+import { listenOnLoopback } from '../support/stream';
 
 /**
  * Retiring a client id (`DELETE /sync/clients/:clientId`), the server's half of the recovery from a
@@ -82,7 +83,7 @@ describeWithDb('client retirement', () => {
     expect(push1.status).toBe(410);
   });
 
-  it("answers another user's id as unknown and leaves it working", async () => {
+  it("refuses another user's id and leaves it working", async () => {
     const { site, tech } = await setUp();
     const other = await ctx.fixtures.technician(site);
     const client = randomUUID();
@@ -91,8 +92,8 @@ describeWithDb('client retirement', () => {
     const res = await retire(other, client);
 
     expect({ status: res.status, code: (res.body as unknown as { code: string }).code }).toEqual({
-      status: 404,
-      code: 'NOT_FOUND',
+      status: 403,
+      code: 'CLIENT_FORBIDDEN',
     });
     const next = await push(tech, client, [create(2, site, 'still mine')]);
     expect(next.body.results[0]?.status).toBe('applied');
@@ -117,5 +118,48 @@ describeWithDb('client retirement', () => {
     const { tech } = await setUp();
     const res = await retire(tech, 'not-a-uuid');
     expect(res.status).toBe(400);
+  });
+
+  it('lets the client learn a rejection under the retired id whose answer it lost (recovery from a 409)', async () => {
+    const { site, tech } = await setUp();
+    const old = randomUUID();
+    const missing = randomUUID();
+    const rejected: Mutation = {
+      id: asMutationId(1),
+      name: 'ticket.setStatus',
+      args: { id: missing, siteId: site, from: 'open', to: 'in_progress' },
+    };
+    // The server handled mutation 1 (a rejection); its answer never reached the client.
+    precondition((await push(tech, old, [rejected])).body.results[0]?.status === 'rejected', 'not rejected');
+
+    // The client still queues 1, and 3: what it had as 2 was lost with an older copy of its queue.
+    const storage = new MemoryStorage();
+    await storage.ensureClientId(asClientId(old));
+    await storage.commit({ meta: { cursor: asVersion(0), sites: [site] } });
+    await storage.enqueue({ name: rejected.name, args: rejected.args, queuedAt: 't' });
+    await storage.commit({ meta: { nextMutationIdAtLeast: asMutationId(3) } });
+    const title = `after the gap ${randomUUID()}`;
+    await storage.enqueue({ name: 'ticket.create', args: create(3, site, title).args, queuedAt: 't' });
+
+    const port = await listenOnLoopback(ctx.server.app);
+    const client = new SyncClient({
+      clientId: asClientId(randomUUID()),
+      transport: new HttpTransport(`http://127.0.0.1:${port}`, tech.token),
+      storage,
+      live: false,
+    });
+    try {
+      await client.sync();
+      expect({
+        status: client.status,
+        pending: client.pendingCount,
+        rejections: client.rejections.map((r) => [r.mutation.name, r.code]),
+      }).toEqual({ status: 'idle', pending: 0, rejections: [['ticket.setStatus', 'NOT_FOUND']] });
+      expect(client.clientId).not.toBe(old);
+      const created = await ctx.db.query(`SELECT 1 FROM entities WHERE data->>'title' = $1`, [title]);
+      expect(created.rowCount).toBe(1);
+    } finally {
+      client.dispose();
+    }
   });
 });

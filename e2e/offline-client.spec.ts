@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { BrowserContext, Page } from '@playwright/test';
+import { LOCAL_SCHEMA_VERSION } from '@fieldsync/sync-core';
 import { expect, test } from './support/world';
 import { TicketsPage } from './support/tickets-page';
 
@@ -189,9 +190,9 @@ test.describe('the offline-first client', () => {
         database,
       );
 
-      // The next release. The browser sends `blocked` only to an open that raises the version, and no
-      // release has raised the local schema yet, so in this tab the test raises the version the app
-      // asks for by one. Everything else is the app and the browser as they are.
+      // The next release. The browser sends `blocked` only to an open that raises the version, so in
+      // this tab the test raises the version the app asks for by one, as the release after this one
+      // will. Everything else is the app and the browser as they are.
       const next = new TicketsPage(await context.newPage());
       await next.page.addInitScript(raiseLocalSchemaVersion);
       await next.page.goto('/');
@@ -200,13 +201,13 @@ test.describe('the offline-first client', () => {
       await expect(notice).toHaveText('FieldSync is open in another tab with an older version. Close it to continue.');
       await expect(next.page.getByRole('heading', { name: 'Tickets' })).toBeHidden();
       // The open waits: the database is still the old one.
-      expect(await versionOf(holder)).toBe(1);
+      expect(await versionOf(holder)).toBe(LOCAL_SCHEMA_VERSION);
 
       await holder.close();
 
       await expect(next.page.getByRole('heading', { name: 'Tickets' })).toBeVisible();
       await expect(notice).toHaveCount(0);
-      expect(await versionOf(next.page)).toBe(2);
+      expect(await versionOf(next.page)).toBe(LOCAL_SCHEMA_VERSION + 1);
       // The queue came through the upgrade and reaches the server once.
       await expect(next.ticket(title)).toBeVisible();
       await next.expectSynced();
@@ -372,7 +373,11 @@ test.describe('the offline-first client', () => {
     }
   });
 
-  test("moves the original client's id from localStorage into the database", async ({ browser, world, db }) => {
+  test('takes nothing of the original client in localStorage, its id included, and removes it', async ({
+    browser,
+    world,
+    db,
+  }) => {
     const site = await world.site('Legacy');
     const tech = await world.technician(site);
     const legacyId = randomUUID();
@@ -391,11 +396,14 @@ test.describe('the offline-first client', () => {
       );
       const app = new TicketsPage(await context.newPage());
       await app.open();
-      const title = unique('Under the old id');
+      const title = unique('Under a new id');
       await app.create(title, site);
       await app.expectSynced();
-      const { rows } = await db.query(`SELECT last_mutation_id FROM clients WHERE client_id = $1`, [legacyId]);
-      expect(rows).toEqual([{ last_mutation_id: '1' }]);
+      // The keys were shared by every user of the browser: the id may be another user's, so the
+      // client starts under its own (the original app kept no queue, nothing is lost).
+      const { rows } = await db.query(`SELECT client_id FROM clients WHERE user_id = $1`, [tech.id]);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).not.toEqual({ client_id: legacyId });
       const left = await app.page.evaluate(() => [
         localStorage.getItem('fs_state'),
         localStorage.getItem('fs_client_id'),

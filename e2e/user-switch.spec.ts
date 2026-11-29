@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { TicketsPage } from './support/tickets-page';
 import { expect, signIn, test } from './support/world';
 
 /**
- * Data of one user must not reach another user of the same browser (F-40): after the first user's
+ * Data of one user must not reach another user of the same browser: after the first user's
  * token is gone and a second user signs in, nothing of the first user's state is shown.
  */
 test("a user who signs in after another in the same browser sees none of the other's tickets", async ({
@@ -31,8 +32,7 @@ test("a user who signs in after another in the same browser sees none of the oth
     await signIn(page, bob.token);
 
     await expect(page.getByRole('heading', { name: 'Tickets' })).toBeVisible();
-    // Alice's ticket, not "no tickets": until the server filters incremental pulls by the user's sites
-    // (known defect F-07), tickets that parallel tests create on other sites can reach Bob's list.
+    await expect(page.getByText('No tickets yet.')).toBeVisible();
     await expect(page.getByRole('link', { name: secret })).toHaveCount(0);
   } finally {
     await context.close();
@@ -225,6 +225,22 @@ test('a tab that still reads the old token when it learns of a sign-out signs ou
       (await indexedDB.databases()).map((d) => d.name).filter((n) => n?.startsWith('fieldsync')),
     );
     expect(databases).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+test('says the token is not accepted, instead of offline, and keeps a change made meanwhile', async ({ browser }) => {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    // A token nobody has (a typo, or one an administrator replaced).
+    await signIn(page, `no-such-token-${randomUUID()}`);
+    const status = page.getByRole('status');
+    await expect(status).toContainText('not signed in: the server does not accept this token');
+    await new TicketsPage(page).create('Typed anyway', randomUUID());
+    await expect(status).toContainText('not signed in');
+    await expect(status).toContainText('1 pending');
   } finally {
     await context.close();
   }

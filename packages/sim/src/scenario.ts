@@ -63,14 +63,20 @@ export function buildFixtures(profile: Profile): Fixtures {
   return { sites, users };
 }
 
-/** The sites a user may read and write: every site for an admin. Independent of the server's code. */
+/**
+ * The sites a user may read and write when a run starts: every site for an admin. Independent of the
+ * server's code; `revoke` and `grant` steps change a technician's sites later (see `SimSystem`).
+ */
 export function accessibleSites(user: SimUser, fixtures: Fixtures): ReadonlySet<string> {
   return new Set(user.role === 'admin' ? fixtures.sites.map((s) => s.id) : user.sites);
 }
 
 const STATUSES: readonly TicketStatus[] = ['open', 'in_progress', 'done', 'cancelled'];
 
-/** What a user sees and may act on: the client's current view, limited to the user's sites. */
+/**
+ * What a user sees and may act on: the sites the user can access now (to create or move a ticket
+ * in), and the rows the client shows, which may still hold a site whose access was just revoked.
+ */
 export interface ActorView {
   sites: readonly string[];
   tickets: readonly Row[];
@@ -88,22 +94,30 @@ function pickRow(rows: readonly Row[], params: ActionParams): Row | undefined {
 
 /**
  * Turns an action kind into a concrete mutation, as a user of the client would produce it from what
- * the client shows. Users act only on rows of sites they can access. When there is nothing to act
- * on (no ticket to edit yet), the user creates a ticket instead. `newId` is the id a new row gets,
- * as the client chooses it before the mutation.
+ * the client shows. When there is nothing to act on (no ticket to edit yet), the user creates a
+ * ticket instead; a user without any site can do nothing then (undefined). `newId` is the id a new
+ * row gets, as the client chooses it before the mutation.
  */
-export function generateAction(kind: ActionKind, view: ActorView, params: ActionParams, newId: () => string): Action {
+export function generateAction(
+  kind: ActionKind,
+  view: ActorView,
+  params: ActionParams,
+  newId: () => string,
+): Action | undefined {
   const ticket = pickRow(view.tickets, params);
   const part = pickRow(view.parts, params);
-  const create = (): Action => ({
-    name: 'ticket.create',
-    args: {
-      id: newId(),
-      siteId: nth(view.sites, params.sitePick),
-      title: params.title,
-      description: params.description,
-    },
-  });
+  const create = (): Action | undefined =>
+    view.sites.length === 0
+      ? undefined
+      : {
+          name: 'ticket.create',
+          args: {
+            id: newId(),
+            siteId: nth(view.sites, params.sitePick),
+            title: params.title,
+            description: params.description,
+          },
+        };
   switch (kind) {
     case 'create-ticket':
       return create();
@@ -153,5 +167,13 @@ export function generateAction(kind: ActionKind, view: ActorView, params: Action
     case 'adjust-part':
       if (!part) return create();
       return { name: 'part.adjust', args: { id: part.id, siteId: part.siteId, delta: params.delta } };
+    case 'move-ticket': {
+      const others = view.sites.filter((site) => site !== ticket?.siteId);
+      if (!ticket || others.length === 0) return create();
+      return {
+        name: 'ticket.move',
+        args: { id: ticket.id, siteId: ticket.siteId, toSiteId: nth(others, params.sitePick) },
+      };
+    }
   }
 }

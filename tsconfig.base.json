@@ -5,7 +5,10 @@
     "moduleResolution": "node",
     "lib": ["ES2022", "ES2024.String", "DOM"],
     "strict": true,
-    "strictPropertyInitialization": false,
+    // Beyond strict: an index may be out of range, and an optional property left out is not one set
+    // to undefined. Every package, so that no code indexes blindly.
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "experimentalDecorators": true,

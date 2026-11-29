@@ -6,12 +6,12 @@ const SEED = 20301;
 async function search(
   name: keyof typeof PROFILES,
   options: {
-    defects?: Defect[];
-    runs?: number;
-    seed?: number;
-    path?: string;
-    replayPath?: string;
-    shrinkTimeMs?: number;
+    defects?: Defect[] | undefined;
+    runs?: number | undefined;
+    seed?: number | undefined;
+    path?: string | undefined;
+    replayPath?: string | undefined;
+    shrinkTimeMs?: number | undefined;
   } = {},
 ): Promise<CheckReport> {
   return checkProfile({
@@ -78,12 +78,15 @@ describe('simulation engine (against the in-memory reference server)', () => {
   });
 
   describe('a correct server', () => {
-    it.each(['baseline', 'rejections', 'multi-site'] as const)('converges on every run of %s', async (name) => {
-      const report = await search(name);
-      expect(report.failure ? formatFailure(report.failure) : '').toBe('');
-      expect(report.results).toHaveLength(15);
-      expect(report.results.every((r) => r.quiescent)).toBe(true);
-    });
+    it.each(['baseline', 'rejections', 'multi-site', 'access'] as const)(
+      'converges on every run of %s',
+      async (name) => {
+        const report = await search(name);
+        expect(report.failure ? formatFailure(report.failure) : '').toBe('');
+        expect(report.results).toHaveLength(15);
+        expect(report.results.every((r) => r.quiescent)).toBe(true);
+      },
+    );
 
     it('converges on every run of full, hung requests included: the client gives up on them', async () => {
       expect([...(await signaturesIn('full'))]).toEqual([]);
@@ -93,8 +96,10 @@ describe('simulation engine (against the in-memory reference server)', () => {
       'keeps the %s profile above its minimum statistics',
       async (name) => {
         const profile = PROFILES[name];
-        // Averages over a larger sample: per-run values vary a lot (a run may have no conflict at all).
-        const { results } = await search(name, { runs: 60 });
+        // Averages over a larger sample: per-run values vary a lot (a run may have no conflict at all),
+        // and the rarest (resets, one run in five to ten) moved by half across 60-run samples of
+        // different seeds; 200 runs of the in-memory server take about two seconds.
+        const { results } = await search(name, { runs: 200 });
         const average = (key: string) => results.reduce((sum, r) => sum + (r.stats[key] ?? 0), 0) / results.length;
         const below = Object.entries(profile.minimumPerSeed)
           .filter(([key, min]) => average(key) < min)
@@ -116,6 +121,12 @@ describe('simulation engine (against the in-memory reference server)', () => {
       ['a GC that removes changes without a floor (F-34)', 'baseline', 'compact-without-floor', 'divergence'],
       ['mutations the server never handled', 'baseline', 'forget-handled', 'lost-mutation'],
       [
+        'answers with the sites a technician had before access changed',
+        'access',
+        'stale-access',
+        'foreign-site-answer',
+      ],
+      [
         'an INTERNAL rejection even where rejections are expected',
         'rejections',
         'internal-rejection',
@@ -130,7 +141,7 @@ describe('simulation engine (against the in-memory reference server)', () => {
     });
 
     it('reports a client that waits forever on a hung request (as one without a request timeout would)', async () => {
-      // No timeout, as in the client before F-13.
+      // No timeout, as in the original client.
       const forever = { requestTimeoutMs: Number.POSITIVE_INFINITY };
       expect(await signaturesIn('full', [], forever)).toContain('stuck-request');
     });

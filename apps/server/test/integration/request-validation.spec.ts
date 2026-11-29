@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import type { PullResponse, PushResponse } from '@fieldsync/sync-core';
+import type { Server } from 'node:http';
+import { PROTOCOL_HEADER, PROTOCOL_VERSION, type PullResponse, type PushResponse } from '@fieldsync/sync-core';
+import request from 'supertest';
 import { describeWithDb, useIntegration } from '../support/integration';
+import { firstOf } from '@fieldsync/test-kit';
 
 /**
  * The shape of push bodies and pull query strings is checked before any handler code runs: a value
@@ -12,6 +15,42 @@ describeWithDb('request validation', () => {
   async function tech() {
     return ctx.fixtures.technician(await ctx.fixtures.site());
   }
+
+  // class-transformer threw on a nested object with a `constructor` key that is not a function: a 500.
+  it('takes `a[b]` in a query string as a flat key, so a `constructor` in it is ignored, not a 500', async () => {
+    const user = await tech();
+    const statuses = [
+      (await ctx.api.get('/sync/pull?cursor=0&x[constructor]=y', user.token)).status,
+      (await ctx.api.get('/sync/snapshot?x[constructor]=y&__proto__[limit]=1', user.token)).status,
+    ];
+    expect(statuses).toEqual([200, 200]);
+  });
+
+  it('answers a body with a nested `constructor` key outside the mutation arguments with 400, not a 500', async () => {
+    const user = await tech();
+    const clientId = randomUUID();
+    const bodies = [
+      { clientId, mutations: [], x: { constructor: 'y' } },
+      { clientId, mutations: [{ id: 1, name: 'ticket.create', args: {}, x: { constructor: 'y' } }] },
+    ];
+    const statuses = [];
+    for (const body of bodies) statuses.push((await ctx.api.post('/sync/push', body, user.token)).status);
+    expect(statuses).toEqual([400, 400]);
+  });
+
+  it('does not parse a form-encoded body: the API takes JSON only', async () => {
+    const user = await tech();
+    const res = await request(ctx.server.app.getHttpServer() as Server)
+      .post('/sync/push')
+      .set('authorization', `Bearer ${user.token}`)
+      .set(PROTOCOL_HEADER, String(PROTOCOL_VERSION))
+      .set('content-type', 'application/x-www-form-urlencoded')
+      .send(`clientId=${randomUUID()}&mutations[0][id]=1&mutations[0][name]=ticket.create`);
+    expect({ status: res.status, errors: (res.body as { errors?: string[] }).errors }).toEqual({
+      status: 400,
+      errors: expect.arrayContaining([expect.stringContaining('clientId')]) as unknown,
+    });
+  });
 
   describe('pull', () => {
     it.each([
@@ -34,16 +73,17 @@ describeWithDb('request validation', () => {
       expect({ query, status: res.status }).toEqual({ query, status: 400 });
     });
 
-    it.each([
-      ['cursor=0'],
-      ['cursor=9007199254740991'],
-      ['limit=1'],
-      ['limit=500'],
-      [''],
-      [`clientId=${randomUUID()}`],
-    ])('accepts %j', async (query) => {
-      const res = await ctx.api.get<PullResponse>(`/sync/pull?${query}`, (await tech()).token);
-      expect({ query, status: res.status }).toEqual({ query, status: 200 });
+    it.each([['cursor=0'], ['limit=1'], ['limit=500'], [''], [`clientId=${randomUUID()}`]])(
+      'accepts %j',
+      async (query) => {
+        const res = await ctx.api.get<PullResponse>(`/sync/pull?${query}`, (await tech()).token);
+        expect({ query, status: res.status }).toEqual({ query, status: 200 });
+      },
+    );
+
+    it('takes the largest cursor JSON carries exactly as a cursor: ahead of the log, it is a reset, not a bad request', async () => {
+      const res = await ctx.api.get<{ code: string }>('/sync/pull?cursor=9007199254740991', (await tech()).token);
+      expect({ status: res.status, code: res.body.code }).toEqual({ status: 410, code: 'RESET_REQUIRED' });
     });
   });
 
@@ -83,7 +123,7 @@ describeWithDb('request validation', () => {
         `SELECT data FROM entities WHERE entity = 'ticket' AND id = $1`,
         [id],
       );
-      expect(rows[0].data).toMatchObject({ title: 'Pump', description: 'Leak' });
+      expect(firstOf(rows).data).toMatchObject({ title: 'Pump', description: 'Leak' });
     });
   });
 });

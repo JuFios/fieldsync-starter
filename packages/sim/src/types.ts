@@ -39,7 +39,10 @@ export interface SimUser {
   name: string;
   role: Role;
   token: string;
-  /** Sites a technician is assigned to; ignored for admins, who can access every site. */
+  /**
+   * Sites a technician is assigned to when the run starts (`revoke` and `grant` steps change them
+   * later); ignored for admins, who can access every site.
+   */
   sites: readonly string[];
 }
 
@@ -72,6 +75,11 @@ export interface SimServer {
   compact(): Promise<number>;
   /** The last mutation id the server handled for each client id it knows, independently of its API. */
   handledMutations(): Promise<Map<string, number>>;
+  /**
+   * Assigns a technician exactly these sites, as an administrator changing access would: straight in
+   * the server's tables, in one transaction, between two requests.
+   */
+  setAccess(userId: string, sites: readonly string[]): Promise<void>;
 }
 
 /** Change-log retention the server of a simulation runs with: one hour of virtual time. */

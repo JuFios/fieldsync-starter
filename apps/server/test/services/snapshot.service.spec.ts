@@ -1,4 +1,5 @@
 import { Test } from '@nestjs/testing';
+import { AccessService } from '../../src/access';
 import { Db } from '../../src/db';
 import { ProblemException } from '../../src/problem';
 import { SnapshotService } from '../../src/snapshot.service';
@@ -30,7 +31,7 @@ describe('SnapshotService', () => {
       return Promise.reject(new Error(`unexpected query: ${sql}`));
     });
     const moduleRef = await Test.createTestingModule({
-      providers: [SnapshotService, { provide: Db, useValue: db }],
+      providers: [SnapshotService, AccessService, { provide: Db, useValue: db }],
     }).compile();
     service = moduleRef.get(SnapshotService);
   });
@@ -40,7 +41,7 @@ describe('SnapshotService', () => {
   it('reads a page in one read-only REPEATABLE READ transaction', async () => {
     await service.page(TECH, { limit: 500 });
     expect(db.tx).toHaveBeenCalledTimes(1);
-    expect(db.tx.mock.calls[0][1]).toEqual({ isolation: 'REPEATABLE READ', readOnly: true });
+    expect(db.tx.mock.calls[0]?.[1]).toEqual({ isolation: 'REPEATABLE READ', readOnly: true });
   });
 
   it('fixes the watermark at the head on the first page and asks for one row more than the page', async () => {
@@ -54,6 +55,7 @@ describe('SnapshotService', () => {
         { entity: 'ticket', id: 'b', siteId: NORTH, data: { id: 'b', title: 'b' } },
       ],
       next: { siteId: NORTH, entity: 'ticket', id: 'b' },
+      sites: [NORTH],
     });
     expect(entityQuery()?.[1]).toEqual([[NORTH], 3]);
   });
@@ -73,15 +75,15 @@ describe('SnapshotService', () => {
     expect(entityQuery()?.[1]).toEqual([[NORTH], NORTH, 'ticket', 'b', 3]);
   });
 
-  it('answers 410 RESET_REQUIRED for a watermark below the floor, 400 for one above the head', async () => {
+  it('answers 410 RESET_REQUIRED for a watermark below the floor or above the head', async () => {
     floor = 8;
     const below = await service.page(TECH, { watermark: 7, limit: 2 }).catch((e: unknown) => e);
     expect(below).toBeInstanceOf(ProblemException);
     expect((below as ProblemException).getStatus()).toBe(410);
     expect(below).toMatchObject({ code: 'RESET_REQUIRED', details: { floor: 8 } });
     const above = await service.page(TECH, { watermark: 11, limit: 2 }).catch((e: unknown) => e);
-    expect((above as ProblemException).getStatus()).toBe(400);
-    expect(above).toMatchObject({ code: 'BAD_REQUEST', details: { head: 10 } });
+    expect((above as ProblemException).getStatus()).toBe(410);
+    expect(above).toMatchObject({ code: 'RESET_REQUIRED', details: { floor: 8, head: 10 } });
     expect(entityQuery()).toBeUndefined();
   });
 

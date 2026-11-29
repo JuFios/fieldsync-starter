@@ -12,6 +12,17 @@ export interface SqlResult<T> {
 }
 
 /**
+ * The row of a statement that returns exactly one by construction (an aggregate, the one row of the
+ * log's head and floor, a row the same transaction has just written): none means a broken invariant,
+ * reported as such instead of a TypeError further on.
+ */
+export function onlyRow<T>(result: SqlResult<T>, what: string): T {
+  const row = result.rows[0];
+  if (row === undefined) throw new Error(`${what}: the statement returned no row`);
+  return row;
+}
+
+/**
  * Runs one SQL statement with positional parameters. Implemented by {@link Db} (a pooled
  * connection per statement) and by the transaction handle {@link Db.tx} passes to its callback.
  * The result has the same shape for every statement type.
@@ -109,7 +120,12 @@ export class Db implements Sql, OnModuleInit {
           `Run "npm run migrate" before starting the server.`,
       );
     }
-    if (this.config.get('SEED_DEMO', { infer: true })) await seedDemo(this);
+    if (this.config.get('SEED_DEMO', { infer: true })) {
+      // Loud on purpose: the demo users' tokens are published in the README, so anyone who reaches
+      // this server can sign in as them.
+      this.logger.warn('SEED_DEMO is on: demo users with well-known tokens exist. Never use it in production.');
+      await seedDemo(this);
+    }
   }
 
   async query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<SqlResult<T>> {

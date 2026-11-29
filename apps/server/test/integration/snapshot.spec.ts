@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { asMutationId } from '@fieldsync/sync-core';
 import type { Mutation, PullResponse, PushResponse, Row, SnapshotPage } from '@fieldsync/sync-core';
-import { precondition } from '@fieldsync/test-kit';
+import { firstOf, precondition } from '@fieldsync/test-kit';
 import type { TestUser } from '../support/fixtures';
 import { describeWithDb, useIntegration } from '../support/integration';
 
@@ -80,10 +80,11 @@ describeWithDb('GET /sync/snapshot', () => {
     expect(first.status).toBe(200);
     expect(first.headers['cache-control']).toBe('no-store');
     expect(first.body).toEqual({
-      watermark: Number(head.rows[0].version),
-      head: Number(head.rows[0].version),
+      watermark: Number(firstOf(head.rows).version),
+      head: Number(firstOf(head.rows).version),
       rows: [{ entity: 'ticket', id: LOW(1), siteId: mine, data: expect.objectContaining({ title: 'T1' }) as Row }],
       next: { siteId: mine, entity: 'ticket', id: LOW(1) },
+      sites: [mine],
     });
     const second = await page(tech, {
       watermark: first.body.watermark,
@@ -98,6 +99,7 @@ describeWithDb('GET /sync/snapshot', () => {
       head: first.body.watermark,
       rows: [{ entity: 'ticket', id: HIGH(1), siteId: mine, data: expect.objectContaining({ title: 'T0' }) as Row }],
       next: null,
+      sites: [mine],
     });
   });
 
@@ -119,7 +121,7 @@ describeWithDb('GET /sync/snapshot', () => {
       [LOW(11), 'before, deleted'],
       [HIGH(10), 'after, edited'],
       [HIGH(11), 'after, deleted'],
-    ]) {
+    ] as const) {
       await push(tech, writer, [create(next(), site, ticket, title)]);
     }
     const { state } = await load(tech, 2, async (n) => {
@@ -165,7 +167,7 @@ describeWithDb('GET /sync/snapshot', () => {
           live.add(t);
           await push(tech, clientId, [create((mid += 1), site, t, `w${w} ${mid}`)]);
         } else {
-          const t = [...live][mid % live.size];
+          const t = firstOf([...live].slice(mid % live.size), 'a live ticket');
           if (roll === 1) {
             await push(tech, clientId, [
               {
@@ -214,11 +216,11 @@ describeWithDb('GET /sync/snapshot', () => {
     async function withFloorAtHead(body: (floor: number) => Promise<void>): Promise<void> {
       const before = await ctx.db.query<{ version: string }>('SELECT version FROM log_floor');
       const head = await ctx.db.query<{ version: string }>('SELECT version FROM log_head');
-      await ctx.db.query('UPDATE log_floor SET version = $1', [head.rows[0].version]);
+      await ctx.db.query('UPDATE log_floor SET version = $1', [firstOf(head.rows).version]);
       try {
-        await body(Number(head.rows[0].version));
+        await body(Number(firstOf(head.rows).version));
       } finally {
-        await ctx.db.query('UPDATE log_floor SET version = $1', [before.rows[0].version]);
+        await ctx.db.query('UPDATE log_floor SET version = $1', [firstOf(before.rows).version]);
       }
     }
 
@@ -273,16 +275,58 @@ describeWithDb('GET /sync/snapshot', () => {
       expect(res.body).toMatchObject({ code: 'BAD_REQUEST' });
     });
 
-    it('answers 400 for a watermark ahead of the log', async () => {
+    it('answers 410 RESET_REQUIRED for a watermark ahead of the log (the database went back to an older state)', async () => {
       const tech = await ctx.fixtures.technician(await ctx.fixtures.site());
       const head = await ctx.db.query<{ version: string }>('SELECT version FROM log_head');
-      const res = await page(tech, { watermark: Number(head.rows[0].version) + 1 });
-      expect(res.status).toBe(400);
-      expect(res.body).toMatchObject({ code: 'BAD_REQUEST', details: { head: Number(head.rows[0].version) } });
+      const res = await page(tech, { watermark: Number(firstOf(head.rows).version) + 1 });
+      expect(res.status).toBe(410);
+      expect(res.body).toMatchObject({ code: 'RESET_REQUIRED', details: { head: Number(firstOf(head.rows).version) } });
     });
 
     it('needs a token', async () => {
       expect((await ctx.api.get('/sync/snapshot')).status).toBe(401);
+    });
+  });
+
+  describe('of some sites only (a client loading sites it was granted)', () => {
+    async function threeSites() {
+      const [a, b, c] = [await ctx.fixtures.site('A'), await ctx.fixtures.site('B'), await ctx.fixtures.site('C')];
+      const tech = await ctx.fixtures.technician(a, b);
+      const admin = await ctx.fixtures.admin();
+      const res = await push(admin, randomUUID(), [
+        create(1, a, randomUUID(), 'in A'),
+        create(2, b, randomUUID(), 'in B'),
+        create(3, c, randomUUID(), 'in C'),
+      ]);
+      precondition(res.status === 201, `setup answered ${res.status}`);
+      return { a, b, c, tech };
+    }
+
+    it('returns rows of the named sites only, and lists every accessible site', async () => {
+      const { a, b, tech } = await threeSites();
+      const res = await page(tech, { sites: b });
+      expect(res.body.rows.map((r) => r.siteId)).toEqual([b]);
+      expect(res.body.sites).toEqual([a, b].sort());
+    });
+
+    it('returns nothing of a named site the user cannot access', async () => {
+      const { b, c, tech } = await threeSites();
+      const res = await page(tech, { sites: `${c},${b}` });
+      expect(res.status).toBe(200);
+      expect(res.body.rows.map((r) => r.siteId)).toEqual([b]);
+    });
+
+    it.each([
+      ['not a list of ids', 'north'],
+      ['an empty entry', ','],
+      ['too many sites', Array.from({ length: 101 }, () => randomUUID()).join(',')],
+    ])('refuses a sites parameter that is %s with 400', async (_label, sites) => {
+      const { tech } = await threeSites();
+      const res = await page(tech, { sites });
+      expect({ status: res.status, code: (res.body as unknown as { code: string }).code }).toEqual({
+        status: 400,
+        code: 'BAD_REQUEST',
+      });
     });
   });
 });

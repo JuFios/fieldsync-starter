@@ -3,13 +3,15 @@ import { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
 import { Db } from './db';
 import { IS_PUBLIC_KEY } from './public.decorator';
+import { tokenHash } from './token';
 
 export interface AuthUser {
   id: string;
   role: 'admin' | 'technician';
 }
 
-export type AuthedRequest = Request & { user: AuthUser };
+/** A request the guard authenticated: its user, and the hash of its token (to check it again later). */
+export type AuthedRequest = Request & { user: AuthUser; tokenHash: Buffer };
 
 /**
  * Authenticates every request by its bearer token and attaches the user. Registered globally
@@ -30,14 +32,16 @@ export class AuthGuard implements CanActivate {
     if (isPublic) return true;
     const req = ctx.switchToHttp().getRequest<AuthedRequest>();
     const header = req.headers.authorization;
-    let token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : undefined;
-    if (!token && req.path === '/sync/stream' && typeof req.query.token === 'string') {
-      token = req.query.token;
-    }
+    // Only the Authorization header: a token in the URL (the original stream took `?token=`, F-41)
+    // ends up in browser history, access logs and Referer headers.
+    const token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : undefined;
     if (!token) throw new UnauthorizedException();
-    const { rows } = await this.db.query<AuthUser>(`SELECT id, role FROM users WHERE token = $1`, [token]);
-    if (rows.length === 0) throw new UnauthorizedException();
-    req.user = rows[0];
+    const hash = tokenHash(token);
+    const { rows } = await this.db.query<AuthUser>(`SELECT id, role FROM users WHERE token_hash = $1`, [hash]);
+    const [user] = rows;
+    if (!user) throw new UnauthorizedException();
+    req.user = user;
+    req.tokenHash = hash;
     return true;
   }
 }

@@ -12,10 +12,12 @@ import {
   type StoredRow,
 } from '@fieldsync/sim';
 import type { EntityName, Row } from '@fieldsync/sync-core';
+import { createHash } from 'node:crypto';
 import { Agent, type Server } from 'node:http';
 import { Pool } from 'pg';
 import request from 'supertest';
-import { configureApp } from '../../src/app.factory';
+import { APP_OPTIONS, configureApp } from '../../src/app.factory';
+import { RATE_LIMITS_OFF } from '../support/app';
 import { ProblemFilter } from '../../src/problem';
 import { AppModule } from '../../src/app.module';
 import { Clock } from '../../src/clock';
@@ -99,6 +101,8 @@ export class RealServer implements SimServer {
       CHANGELOG_RETENTION_SECONDS: String(SIM_RETENTION_MS / 1000),
       MUTATION_RESULT_RETENTION_SECONDS: String(SIM_RETENTION_MS / 1000),
       DB_POOL_MAX: '4',
+      // Requests of the simulation come in real milliseconds, however much virtual time passes.
+      ...RATE_LIMITS_OFF,
     };
     const clock = new SimulatedClock();
     const moduleRef = await Test.createTestingModule({ imports: [await AppModule.forRoot(env)] })
@@ -106,7 +110,7 @@ export class RealServer implements SimServer {
       .useValue(clock)
       .compile();
     const app = configureApp(
-      moduleRef.createNestApplication<NestExpressApplication>({ logger: false, abortOnError: false }),
+      moduleRef.createNestApplication<NestExpressApplication>({ ...APP_OPTIONS, logger: false, abortOnError: false }),
     );
     // The filter is created before the server object, so it reaches the server through this holder.
     const holder: { server?: RealServer } = {};
@@ -141,11 +145,11 @@ export class RealServer implements SimServer {
       await this.db.query('INSERT INTO sites (id, name) VALUES ($1, $2)', [site.id, site.name]);
     }
     for (const user of fixtures.users) {
-      await this.db.query('INSERT INTO users (id, name, role, token) VALUES ($1, $2, $3, $4)', [
+      await this.db.query('INSERT INTO users (id, name, role, token_hash) VALUES ($1, $2, $3, $4)', [
         user.id,
         user.name,
         user.role,
-        user.token,
+        createHash('sha256').update(user.token, 'utf8').digest(),
       ]);
       for (const site of user.sites) {
         await this.db.query('INSERT INTO user_sites (user_id, site_id) VALUES ($1, $2)', [user.id, site]);
@@ -164,7 +168,7 @@ export class RealServer implements SimServer {
       .send(simRequest.body);
     const serverErrors = this.errors;
     this.errors = [];
-    const contentType = res.headers['content-type'] as string | undefined;
+    const contentType = res.headers['content-type'];
     return { status: res.status, contentType, body: res.text, serverErrors };
   }
 
@@ -177,6 +181,21 @@ export class RealServer implements SimServer {
       `SELECT client_id, last_mutation_id FROM clients`,
     );
     return new Map(rows.map((r) => [r.client_id, Number(r.last_mutation_id)]));
+  }
+
+  async setAccess(userId: string, sites: readonly string[]): Promise<void> {
+    const c = await this.db.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query('DELETE FROM user_sites WHERE user_id = $1', [userId]);
+      await c.query('INSERT INTO user_sites (user_id, site_id) SELECT $1, unnest($2::uuid[])', [userId, sites]);
+      await c.query('COMMIT');
+    } catch (err) {
+      await c.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      c.release();
+    }
   }
 
   async liveRows(): Promise<StoredRow[]> {

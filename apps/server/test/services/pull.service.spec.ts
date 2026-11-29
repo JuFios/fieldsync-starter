@@ -1,5 +1,6 @@
 import { asClientId } from '@fieldsync/sync-core';
 import { Test } from '@nestjs/testing';
+import { AccessService } from '../../src/access';
 import { Db } from '../../src/db';
 import { ProblemException } from '../../src/problem';
 import { PullService } from '../../src/pull.service';
@@ -21,10 +22,7 @@ function logRow(version: number) {
   };
 }
 
-/**
- * Which sites are filtered at which cursor is not checked here: the incremental pull returns other
- * sites' changes (F-07, a known defect of the access-control work, tested on Postgres).
- */
+/** The site filter itself is tested on Postgres (`pull-access.spec.ts`); here every page passes it. */
 describe('PullService', () => {
   let pull: PullService;
   let db: MockDb;
@@ -32,6 +30,7 @@ describe('PullService', () => {
   let head: number;
   let floor: number;
   let lastMutationId: number | undefined;
+  let clientOwner: string;
 
   beforeEach(async () => {
     db = mockDb();
@@ -39,6 +38,7 @@ describe('PullService', () => {
     head = 0;
     floor = 0;
     lastMutationId = undefined;
+    clientOwner = TECH.id;
     db.inTx.query.mockImplementation((sql, params) => {
       if (sql.includes('FROM log_head')) {
         return Promise.resolve(result([{ head: String(head), floor: String(floor) }]));
@@ -51,13 +51,15 @@ describe('PullService', () => {
       }
       if (sql.includes('FROM clients')) {
         return Promise.resolve(
-          result(lastMutationId === undefined ? [] : [{ last_mutation_id: String(lastMutationId) }]),
+          result(
+            lastMutationId === undefined ? [] : [{ last_mutation_id: String(lastMutationId), user_id: clientOwner }],
+          ),
         );
       }
       return Promise.reject(new Error(`unexpected query: ${sql}`));
     });
     const moduleRef = await Test.createTestingModule({
-      providers: [PullService, { provide: Db, useValue: db }],
+      providers: [PullService, AccessService, { provide: Db, useValue: db }],
     }).compile();
     pull = moduleRef.get(PullService);
   });
@@ -73,7 +75,7 @@ describe('PullService', () => {
   it('reads everything in one read-only REPEATABLE READ transaction', async () => {
     await pull.pull(TECH, 0, 500, CLIENT);
     expect(db.tx).toHaveBeenCalledTimes(1);
-    expect(db.tx.mock.calls[0][1]).toEqual({ isolation: 'REPEATABLE READ', readOnly: true });
+    expect(db.tx.mock.calls[0]?.[1]).toEqual({ isolation: 'REPEATABLE READ', readOnly: true });
     expect(db.query).not.toHaveBeenCalled();
   });
 
@@ -99,9 +101,12 @@ describe('PullService', () => {
     await expect(pull.pull(TECH, 1, 500)).resolves.toMatchObject({ changes: [], nextCursor: 7, hasMore: false });
   });
 
-  it('never moves the cursor back', async () => {
+  it('answers 410 RESET_REQUIRED to a cursor ahead of the head: the log went back to an older state', async () => {
     logOf(1);
-    await expect(pull.pull(TECH, 5, 500)).resolves.toMatchObject({ changes: [], nextCursor: 5, hasMore: false });
+    const ahead = await pull.pull(TECH, 5, 500).catch((e: unknown) => e);
+    expect((ahead as ProblemException).getStatus()).toBe(410);
+    expect(ahead).toMatchObject({ code: 'RESET_REQUIRED', details: { head: 1 } });
+    await expect(pull.pull(TECH, 1, 500)).resolves.toMatchObject({ changes: [], nextCursor: 1, hasMore: false });
   });
 
   it("returns the snapshot's head, also when the page stops before it", async () => {
@@ -125,12 +130,22 @@ describe('PullService', () => {
   it('returns the client last mutation id, 0 for an unknown client and when none is asked for', async () => {
     lastMutationId = 9;
     await expect(pull.pull(TECH, 0, 500, CLIENT)).resolves.toMatchObject({ lastMutationId: 9 });
-    expect(db.inTx.query).toHaveBeenCalledWith('SELECT last_mutation_id FROM clients WHERE client_id = $1', [CLIENT]);
+    expect(db.inTx.query).toHaveBeenCalledWith('SELECT last_mutation_id, user_id FROM clients WHERE client_id = $1', [
+      CLIENT,
+    ]);
     lastMutationId = undefined;
     await expect(pull.pull(TECH, 0, 500, OTHER_CLIENT)).resolves.toMatchObject({ lastMutationId: 0 });
     db.inTx.query.mockClear();
     await expect(pull.pull(TECH, 0, 500)).resolves.toMatchObject({ lastMutationId: 0 });
     expect(db.inTx.query.mock.calls.some(([sql]) => sql.includes('FROM clients'))).toBe(false);
+  });
+
+  it("refuses another user's client id with 403 CLIENT_FORBIDDEN and returns no page", async () => {
+    lastMutationId = 9;
+    clientOwner = 'someone-else';
+    const err = await pull.pull(TECH, 0, 500, CLIENT).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'CLIENT_FORBIDDEN' });
+    expect((err as ProblemException).getStatus()).toBe(403);
   });
 
   it('answers 410 RESET_REQUIRED with the floor for a cursor below the floor of the log', async () => {

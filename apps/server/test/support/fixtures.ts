@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 
 export type Role = 'admin' | 'technician';
@@ -25,11 +25,12 @@ export class Fixtures {
   async user(role: Role, sites: string[] = []): Promise<TestUser> {
     const id = randomUUID();
     const token = randomBytes(24).toString('hex');
-    await this.db.query(`INSERT INTO users (id, name, role, token) VALUES ($1, $2, $3, $4)`, [
+    // The database keeps the token's SHA-256 only, computed here independently of the server code.
+    await this.db.query(`INSERT INTO users (id, name, role, token_hash) VALUES ($1, $2, $3, $4)`, [
       id,
       `${role} ${id.slice(0, 8)}`,
       role,
-      token,
+      createHash('sha256').update(token, 'utf8').digest(),
     ]);
     for (const site of sites) {
       await this.db.query(`INSERT INTO user_sites (user_id, site_id) VALUES ($1, $2)`, [id, site]);

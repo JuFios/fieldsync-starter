@@ -4,8 +4,8 @@ import {
   ApiBearerAuth,
   ApiConflictResponse,
   ApiCreatedResponse,
+  ApiForbiddenResponse,
   ApiGoneResponse,
-  ApiNotFoundResponse,
   ApiHeader,
   ApiInternalServerErrorResponse,
   ApiOkResponse,
@@ -14,14 +14,16 @@ import {
   ApiProduces,
   ApiServiceUnavailableResponse,
   ApiTags,
+  ApiTooManyRequestsResponse,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import type { Observable } from 'rxjs';
 import { PROTOCOL_HEADER } from '@fieldsync/sync-core';
-import { accessibleSites } from './access';
+import { AccessService } from './access';
 import type { AuthedRequest } from './auth';
 import { Db } from './db';
 import { PullService } from './pull.service';
+import { RateLimit } from './rate-limit';
 import { SUPPORTED_PROTOCOL } from './protocol.guard';
 import { PushService } from './push.service';
 import { SnapshotService } from './snapshot.service';
@@ -29,6 +31,7 @@ import { StreamService } from './stream.service';
 import {
   clientIdOf,
   ClientParamsDto,
+  MeResponseDto,
   ProblemDto,
   PullQueryDto,
   PullResponseDto,
@@ -53,11 +56,17 @@ import {
   type: ProblemDto,
 })
 @ApiServiceUnavailableResponse({
-  description: 'A client newer than the server (SERVER_UPDATE_REQUIRED, Retry-After): retry later.',
+  description:
+    'A client newer than the server (SERVER_UPDATE_REQUIRED), or a database failure that may pass, such as a lock ' +
+    'wait or a lost connection (TRANSIENT): nothing was applied; retry after Retry-After.',
   type: ProblemDto,
 })
 @ApiUnauthorizedResponse({ description: 'Missing or unknown bearer token.', type: ProblemDto })
 @ApiInternalServerErrorResponse({ description: 'An unexpected failure (code INTERNAL).', type: ProblemDto })
+@ApiTooManyRequestsResponse({
+  description: 'Over a request limit of the user or of the address (TOO_MANY_REQUESTS): retry after Retry-After.',
+  type: ProblemDto,
+})
 @Controller()
 export class SyncController {
   constructor(
@@ -66,18 +75,24 @@ export class SyncController {
     private readonly pullService: PullService,
     private readonly snapshotService: SnapshotService,
     private readonly streams: StreamService,
+    private readonly access: AccessService,
   ) {}
 
   @Get('me')
+  @RateLimit('read')
   @ApiOperation({ summary: 'The authenticated user and the sites they can access' })
-  @ApiOkResponse({ description: '`{ id, role, sites: [{ id, name }] }`, sites ordered by name.' })
-  async me(@Req() req: AuthedRequest) {
-    const siteIds = await accessibleSites(this.db, req.user);
-    const { rows } = await this.db.query(`SELECT id, name FROM sites WHERE id = ANY($1) ORDER BY name`, [siteIds]);
+  @ApiOkResponse({ type: MeResponseDto })
+  async me(@Req() req: AuthedRequest): Promise<MeResponseDto> {
+    const siteIds = await this.access.sites(this.db, req.user);
+    const { rows } = await this.db.query<{ id: string; name: string }>(
+      `SELECT id, name FROM sites WHERE id = ANY($1) ORDER BY name`,
+      [siteIds],
+    );
     return { id: req.user.id, role: req.user.role, sites: rows };
   }
 
   @Post('sync/push')
+  @RateLimit('write')
   @ApiOperation({
     summary: 'Apply a batch of mutations from one client',
     description:
@@ -94,9 +109,15 @@ export class SyncController {
     description: 'The client id was retired (CLIENT_RETIRED, details.lastMutationId): continue under the new id.',
     type: ProblemDto,
   })
+  @ApiForbiddenResponse({
+    description: 'The client id belongs to another user (CLIENT_FORBIDDEN): nothing was applied.',
+    type: ProblemDto,
+  })
   @ApiPayloadTooLargeResponse({ description: 'The body exceeds JSON_BODY_LIMIT_BYTES.', type: ProblemDto })
   @ApiServiceUnavailableResponse({
-    description: 'A transient database failure (TRANSIENT, Retry-After); the mutations before it were applied.',
+    description:
+      'A transient database failure (TRANSIENT, Retry-After): the mutations before it were applied (all of them when ' +
+      'it came after the last one); a retry gets their outcomes as copies.',
     type: ProblemDto,
   })
   push(@Req() req: AuthedRequest, @Body() body: PushRequestDto) {
@@ -104,6 +125,7 @@ export class SyncController {
   }
 
   @Delete('sync/clients/:clientId')
+  @RateLimit('write')
   @ApiOperation({
     summary: 'Retire a client id of the user',
     description:
@@ -116,7 +138,7 @@ export class SyncController {
     description: 'A client id that is not a UUID (code BAD_REQUEST); or an unsupported protocol version, as above.',
     type: ProblemDto,
   })
-  @ApiNotFoundResponse({ description: 'The id belongs to another user.', type: ProblemDto })
+  @ApiForbiddenResponse({ description: 'The id belongs to another user (CLIENT_FORBIDDEN).', type: ProblemDto })
   @ApiServiceUnavailableResponse({
     description: 'A transient database failure (TRANSIENT, Retry-After).',
     type: ProblemDto,
@@ -127,15 +149,18 @@ export class SyncController {
   }
 
   @Get('sync/pull')
+  @RateLimit('read')
   @ApiOperation({
     summary: 'Changes after a cursor, for the sites the user can access',
     description: 'One snapshot: the page, the cursor and lastMutationId are consistent with each other.',
   })
   @ApiOkResponse({ type: PullResponseDto })
   @ApiBadRequestResponse({ description: 'A cursor, limit or client id that is not valid.', type: ProblemDto })
+  @ApiForbiddenResponse({ description: 'The client id belongs to another user (CLIENT_FORBIDDEN).', type: ProblemDto })
   @ApiGoneResponse({
     description:
-      'The cursor is below the floor of the change log (RESET_REQUIRED, details.floor): reload the state from GET /sync/snapshot.',
+      'The cursor is below the floor of the change log, or ahead of its head after the database went back to an ' +
+      'older state (RESET_REQUIRED, details.floor, details.head): reload the state from GET /sync/snapshot.',
     type: ProblemDto,
   })
   @ApiServiceUnavailableResponse({
@@ -150,6 +175,7 @@ export class SyncController {
   }
 
   @Get('sync/snapshot')
+  @RateLimit('read')
   @ApiOperation({
     summary: 'The live state of the sites the user can access, page by page',
     description:
@@ -159,11 +185,13 @@ export class SyncController {
   })
   @ApiOkResponse({ type: SnapshotPageDto })
   @ApiBadRequestResponse({
-    description: 'An incomplete or invalid page key, a limit out of range, or a watermark ahead of the log.',
+    description: 'An incomplete or invalid page key, or a limit out of range.',
     type: ProblemDto,
   })
   @ApiGoneResponse({
-    description: 'The watermark fell below the floor of the change log (RESET_REQUIRED): start a new snapshot.',
+    description:
+      'The watermark fell below the floor of the change log, or is ahead of its head after the database went back ' +
+      'to an older state (RESET_REQUIRED): start a new snapshot.',
     type: ProblemDto,
   })
   @ApiServiceUnavailableResponse({
@@ -176,10 +204,16 @@ export class SyncController {
       query.afterSite !== undefined && query.afterEntity !== undefined && query.afterId !== undefined
         ? { siteId: query.afterSite, entity: query.afterEntity, id: query.afterId }
         : undefined;
-    return this.snapshotService.page(req.user, { watermark: query.watermark, after, limit: query.limit });
+    return this.snapshotService.page(req.user, {
+      watermark: query.watermark,
+      after,
+      limit: query.limit,
+      ...(query.sites === undefined ? {} : { sites: query.sites.map((s) => s.toLowerCase()) }),
+    });
   }
 
   @Sse('sync/stream')
+  @RateLimit('stream')
   @ApiOperation({
     summary: 'Server-sent events: a `poke` event whenever an accessible site changes',
     description:
@@ -188,13 +222,23 @@ export class SyncController {
       'reconnects when the stream stays silent for three heartbeat intervals.',
   })
   @ApiProduces('text/event-stream')
-  @ApiOkResponse({ description: 'An open event stream.' })
+  @ApiOkResponse({
+    description:
+      'An open event stream. Access is checked again at every heartbeat: the stream ends once the token is no ' +
+      'longer valid, and a change of the sites sends a poke.',
+  })
+  @ApiTooManyRequestsResponse({
+    description: 'The user has STREAMS_PER_USER streams open on this server (TOO_MANY_REQUESTS, Retry-After).',
+    type: ProblemDto,
+  })
   // Synchronous on purpose: Nest 10 starts listening for the connection's close only once the handler
   // has returned the Observable, so a client that left while an async handler awaited would leave
   // its subscription behind. The sites are looked up inside the Observable instead.
   stream(@Req() req: AuthedRequest): Observable<MessageEvent> {
     return this.streams.events({
-      sites: () => accessibleSites(this.db, req.user),
+      user: req.user.id,
+      // The token is checked again with the sites, at the start and at every heartbeat.
+      sites: () => this.access.sitesIfStillSignedIn(this.db, req.user, req.tokenHash),
       backedUp: () => req.socket.writableNeedDrain,
       drop: () => req.socket.destroy(),
     });

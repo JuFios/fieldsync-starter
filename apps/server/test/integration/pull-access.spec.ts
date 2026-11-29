@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { PullResponse } from '@fieldsync/sync-core';
-import { knownDefect, precondition } from '@fieldsync/test-kit';
+import { precondition } from '@fieldsync/test-kit';
 import type { TestUser } from '../support/fixtures';
 import { describeWithDb, useIntegration } from '../support/integration';
 
@@ -45,19 +45,36 @@ describeWithDb('pull returns only accessible sites', () => {
     expect(new Set(res.body.changes.map((c) => c.siteId))).toEqual(new Set([north]));
   });
 
-  knownDefect(
-    { id: 'F-07', owner: 'access-control', reason: 'the site filter is applied only when cursor is 0' },
-    'incremental pull returns only changes for sites the user can access',
-    async () => {
-      const { north, south, techNorth, techSouth } = await twoSites();
-      await createTicket(techNorth, north, 'North first');
-      const initial = await pull(techNorth, 0);
-      precondition(initial.status === 200, `initial pull answered ${initial.status}`);
-      await createTicket(techSouth, south, 'South later');
+  // F-07: the original filtered only the pull from cursor 0.
+  it('incremental pull returns only changes for sites the user can access', async () => {
+    const { north, south, techNorth, techSouth } = await twoSites();
+    await createTicket(techNorth, north, 'North first');
+    const initial = await pull(techNorth, 0);
+    precondition(initial.status === 200, `initial pull answered ${initial.status}`);
+    await createTicket(techSouth, south, 'South later');
 
-      const next = await pull(techNorth, initial.body.nextCursor);
-      precondition(next.status === 200, `incremental pull answered ${next.status}`);
-      expect(next.body.changes.filter((c) => c.siteId !== north)).toEqual([]);
-    },
-  );
+    const next = await pull(techNorth, initial.body.nextCursor);
+    precondition(next.status === 200, `incremental pull answered ${next.status}`);
+    expect(next.body.changes.filter((c) => c.siteId !== north)).toEqual([]);
+  });
+
+  it('lists the sites the user can access on every page, so the client drops a revoked one', async () => {
+    const { north, south } = await twoSites();
+    const tech = await ctx.fixtures.technician(north, south);
+    const both = await pull(tech, 0);
+    expect(both.body.sites).toEqual([north, south].sort());
+    await ctx.db.query(`DELETE FROM user_sites WHERE user_id = $1 AND site_id = $2`, [tech.id, south]);
+    const after = await pull(tech, both.body.nextCursor);
+    expect(after.body.sites).toEqual([north]);
+    await createTicket(await ctx.fixtures.technician(south), south, 'After revocation');
+    expect((await pull(tech, both.body.nextCursor)).body.changes).toEqual([]);
+  });
+
+  it('lists no site and returns no change to a technician without sites (deny by default)', async () => {
+    const { north, techNorth } = await twoSites();
+    await createTicket(techNorth, north, 'Somebody else');
+    const nobody = await ctx.fixtures.technician();
+    const res = await pull(nobody, 0);
+    expect({ sites: res.body.sites, changes: res.body.changes }).toEqual({ sites: [], changes: [] });
+  });
 });

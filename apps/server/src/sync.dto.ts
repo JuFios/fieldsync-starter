@@ -3,6 +3,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type, type TransformFnParams } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayMinSize,
   IsArray,
   IsDefined,
   IsIn,
@@ -21,6 +22,7 @@ import {
   asClientId,
   asMutationId,
   MAX_PUSH_MUTATIONS,
+  MAX_SNAPSHOT_SITES,
   REJECTION_CODES,
   type ClientId,
   type ReceivedMutation,
@@ -163,6 +165,21 @@ export class SnapshotQueryDto {
   @ApiPropertyOptional({ description: 'Most rows to return.', minimum: 1, maximum: MAX_SNAPSHOT_LIMIT, default: 500 })
   @IntegerIn(1, MAX_SNAPSHOT_LIMIT)
   limit: number = MAX_SNAPSHOT_LIMIT;
+
+  @ApiPropertyOptional({
+    description:
+      'Comma-separated site ids: only rows of these sites (a client loading sites it was granted). Every page ' +
+      `of one snapshot names the same sites. At most ${MAX_SNAPSHOT_SITES}; sites the user cannot access return no rows.`,
+    type: String,
+    example: '00000000-0000-4000-8000-0000000000a1,00000000-0000-4000-8000-0000000000b1',
+  })
+  @IsOptional()
+  @Transform(({ value }: TransformFnParams): unknown => (typeof value === 'string' ? value.split(',') : value))
+  @IsArray({ message: '$property must be a comma-separated list of site ids' })
+  @ArrayMinSize(1, { message: '$property must name at least one site' })
+  @ArrayMaxSize(MAX_SNAPSHOT_SITES, { message: `$property must name at most ${MAX_SNAPSHOT_SITES} sites` })
+  @IsUUID(undefined, { each: true, message: '$property must be a comma-separated list of site ids' })
+  sites?: string[];
 }
 
 // Answers, for the OpenAPI description (the services return the sync-core types they mirror).
@@ -182,13 +199,18 @@ export class MutationResultDto {
   @ApiPropertyOptional({ enum: REJECTION_CODES, description: 'Rejected only: why.' })
   code?: string;
 
-  @ApiPropertyOptional({ description: 'Rejected only: the reason, for people.' })
+  @ApiPropertyOptional({
+    description:
+      'Rejected only: the reason, for people. A copy of a rejection whose reason showed a site the user can no ' +
+      'longer access gets a message that says so, without the reason and without details.',
+  })
   message?: string;
 
   @ApiPropertyOptional({
     description:
       'Rejected only, for some codes: STATUS_CONFLICT { current, allowed }, INVALID_TRANSITION { from, to, allowed }, ' +
-      'NEGATIVE_QUANTITY { quantity, delta }, FIELD_CONFLICT { fields: [{ field, current, yours }] }.',
+      'NEGATIVE_QUANTITY { quantity, delta }, QUANTITY_TOO_LARGE { quantity, delta, max }, ' +
+      'FIELD_CONFLICT { fields: [{ field, current, yours }] }.',
     type: 'object',
     additionalProperties: true,
   })
@@ -242,6 +264,15 @@ export class PullResponseDto {
       'Pull until the cursor reaches the head of the first page, then stop until the next sync.',
   })
   head!: number;
+
+  @ApiProperty({
+    type: [String],
+    format: 'uuid',
+    description:
+      'Sites the user can access, from the same snapshot. Drop the rows of a site not listed (access revoked); ' +
+      'load a listed site you do not hold with GET /sync/snapshot?sites= (access granted).',
+  })
+  sites!: string[];
 }
 
 export class SnapshotRowDto {
@@ -292,12 +323,37 @@ export class SnapshotPageDto {
       'Key of the last row; pass it as afterSite, afterEntity, afterId for the next page. Null on the last page.',
   })
   next!: SnapshotKeyDto | null;
+
+  @ApiProperty({ type: [String], format: 'uuid', description: 'Sites the user can access, as in the pull answer.' })
+  sites!: string[];
 }
 
 export class ClientParamsDto {
   @ApiProperty({ description: 'Id of the client installation.', format: 'uuid' })
   @IsUUID()
   clientId!: string;
+}
+
+export class SiteDto {
+  @ApiProperty({ format: 'uuid' })
+  id!: string;
+
+  @ApiProperty({ example: 'North plant' })
+  name!: string;
+}
+
+export class MeResponseDto {
+  @ApiProperty({ format: 'uuid' })
+  id!: string;
+
+  @ApiProperty({ enum: ['admin', 'technician'] })
+  role!: 'admin' | 'technician';
+
+  @ApiProperty({
+    type: [SiteDto],
+    description: 'The sites the user can access now (an admin: every site), ordered by name.',
+  })
+  sites!: SiteDto[];
 }
 
 export class RetiredClientDto {

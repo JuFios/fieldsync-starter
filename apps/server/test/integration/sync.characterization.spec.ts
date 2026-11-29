@@ -4,6 +4,7 @@ import type { Change, Mutation, PullResponse, PushResponse } from '@fieldsync/sy
 import { GcService } from '../../src/gc.service';
 import type { TestUser } from '../support/fixtures';
 import { describeWithDb, useIntegration } from '../support/integration';
+import { firstOf } from '@fieldsync/test-kit';
 
 /**
  * Characterization of the HTTP sync API on a real database. These tests pin behaviour that later
@@ -47,7 +48,7 @@ describeWithDb('sync API (characterization)', () => {
 
   async function logSize(): Promise<number> {
     const { rows } = await ctx.db.query<{ n: string }>('SELECT count(*) AS n FROM change_log');
-    return Number(rows[0].n);
+    return Number(firstOf(rows).n);
   }
 
   describe('authentication', () => {
@@ -78,7 +79,7 @@ describeWithDb('sync API (characterization)', () => {
       expect(res.body.id).toBe(tech.id);
       expect(res.body.role).toBe('technician');
       expect(res.body.sites.map((s) => s.id)).toEqual([b, a]);
-      expect(res.body.sites[0].name).toMatch(/^Alpha /);
+      expect(res.body.sites[0]?.name).toMatch(/^Alpha /);
     });
 
     it('returns every site to an admin', async () => {
@@ -108,7 +109,7 @@ describeWithDb('sync API (characterization)', () => {
       const pulled = await pull(tech, 0, { clientId });
       expect(pulled.status).toBe(200);
       expect(pulled.body.changes).toHaveLength(1);
-      const [change] = pulled.body.changes;
+      const change = firstOf(pulled.body.changes, 'the pulled change');
       expect(typeof change.version).toBe('number');
       expect(change).toMatchObject({
         entity: 'ticket',
@@ -211,9 +212,9 @@ describeWithDb('sync API (characterization)', () => {
         `SELECT data, site_id, version FROM entities WHERE entity = 'part' AND id = $1`,
         [part],
       );
-      expect(rows[0].data.quantity).toBe(5);
-      expect(rows[0].site_id).toBe(site);
-      expect(Number(rows[0].version)).toBe(latest('part', part)?.version);
+      expect(firstOf(rows).data.quantity).toBe(5);
+      expect(firstOf(rows).site_id).toBe(site);
+      expect(Number(firstOf(rows).version)).toBe(latest('part', part)?.version);
     });
 
     it('deletes a ticket as a tombstone and publishes a del change', async () => {
@@ -267,7 +268,7 @@ describeWithDb('sync API (characterization)', () => {
         `SELECT last_mutation_id FROM clients WHERE client_id = $1`,
         [clientId],
       );
-      expect(Number(client.rows[0].last_mutation_id)).toBe(2);
+      expect(Number(firstOf(client.rows).last_mutation_id)).toBe(2);
     });
 
     it('pages through the log by limit', async () => {
@@ -280,7 +281,7 @@ describeWithDb('sync API (characterization)', () => {
       const first = await pull(tech, 0, { limit: 2 });
       expect(first.body.changes.map((c) => c.data?.title)).toEqual(['P1', 'P2']);
       expect(first.body.hasMore).toBe(true);
-      expect(first.body.nextCursor).toBe(first.body.changes[1].version);
+      expect(first.body.nextCursor).toBe(first.body.changes[1]?.version);
 
       const second = await pull(tech, first.body.nextCursor, { limit: 500 });
       expect(second.body.changes.map((c) => c.data?.title)).toContain('P3');
@@ -309,10 +310,12 @@ describeWithDb('sync API (characterization)', () => {
         );
       // Earlier tests of this file wrote recent entries: the log starts fresh for this test.
       await ctx.db.query(`DELETE FROM change_log`);
-      const [first, second] = [await insert('8 days'), await insert('30 days')].map((r) => Number(r.rows[0].version));
-      const recent = Number((await insert('1 day')).rows[0].version);
+      const [first, second] = [await insert('8 days'), await insert('30 days')].map((r) =>
+        Number(firstOf(r.rows).version),
+      );
+      const recent = Number(firstOf((await insert('1 day')).rows).version);
       // Old again, but after a recent one: it stays until the recent one is old as well.
-      const late = Number((await insert('9 days')).rows[0].version);
+      const late = Number(firstOf((await insert('9 days')).rows).version);
 
       const run = await ctx.server.app.get(GcService).collect();
 

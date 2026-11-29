@@ -18,14 +18,14 @@ describeWithDb('lock order under contention', () => {
     const CLIENTS = 16;
     const ROUNDS = 25;
     const tickets = Array.from({ length: 3 }, () => randomUUID());
-    const parts = tickets.map(() => [randomUUID(), randomUUID()]);
+    const parts = tickets.map(() => [randomUUID(), randomUUID()] as const);
     const setup: Mutation[] = tickets.flatMap((t, i) => [
       {
         id: asMutationId(i * 3 + 1),
         name: 'ticket.create',
         args: { id: t, siteId: site, title: `T${i}`, description: '' },
       },
-      ...parts[i].map((p, j) => ({
+      ...(parts[i] ?? []).map((p, j) => ({
         id: asMutationId(i * 3 + 2 + j),
         name: 'part.add' as const,
         args: { id: p, ticketId: t, siteId: site, name: 'Seal', quantity: 50 },
@@ -48,7 +48,7 @@ describeWithDb('lock order under contention', () => {
             {
               id: asMutationId(id),
               name: 'part.adjust',
-              args: { id: parts[i][id % 2], siteId: site, delta: c % 2 ? 1 : -1 },
+              args: { id: parts[i]?.[id % 2], siteId: site, delta: c % 2 ? 1 : -1 },
             },
             {
               id: asMutationId(id),

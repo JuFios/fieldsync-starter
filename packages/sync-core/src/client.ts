@@ -18,6 +18,7 @@ import {
   asVersion,
   MAX_PUSH_BODY_BYTES,
   MAX_PUSH_MUTATIONS,
+  MAX_SNAPSHOT_SITES,
   PROTOCOL_VERSION,
   type ClientId,
   type EntityName,
@@ -25,6 +26,7 @@ import {
   type Mutation,
   type MutatorName,
   type PullResponse,
+  type PushResponse,
   type Rejection,
   type Row,
   type Version,
@@ -35,16 +37,19 @@ import {
  * retrying. `loading`: the client is reading a snapshot of the server's state (it has none yet, or its cursor
  * fell behind the collected part of the change log); its view still shows the previous state.
  */
-export type SyncStatus = 'idle' | 'syncing' | 'loading' | 'offline' | 'error' | 'update-required';
+export type SyncStatus = 'idle' | 'syncing' | 'loading' | 'offline' | 'error' | 'update-required' | 'unauthorized';
 
 /**
  * What the status line shows (task 3.3.3): `synced` (nothing waits for the server), `pending` (local
  * changes are not applied yet), `offline` (the server cannot be reached), `rejected` (the server
  * refused changes; they are listed until dismissed), plus `loading` (reading a snapshot), `error` (the
- * local storage refuses writes) and `update-required` (the server no longer speaks this app's
- * protocol: the app has to be updated; the queue is kept for the updated app).
+ * local storage refuses writes), `update-required` (the server no longer speaks this app's
+ * protocol: the app has to be updated; the queue is kept for the updated app) and `unauthorized`
+ * (the server does not accept the user's token: nothing syncs until the user signs in again; the
+ * queue is kept, and signing out says how much of it is lost).
  */
-export type SyncIndicator = 'synced' | 'pending' | 'offline' | 'rejected' | 'loading' | 'error' | 'update-required';
+export type SyncIndicator =
+  'synced' | 'pending' | 'offline' | 'rejected' | 'loading' | 'error' | 'update-required' | 'unauthorized';
 
 /** Changes and snapshot rows per request. */
 const PAGE_SIZE = 500;
@@ -93,10 +98,29 @@ function syncErrorOf(err: unknown): SyncError {
   return { status: 0, code: err instanceof RequestTimeout ? 'TIMEOUT' : 'NETWORK' };
 }
 
-const STATUSES: readonly SyncStatus[] = ['idle', 'syncing', 'loading', 'offline', 'error', 'update-required'];
+const STATUSES: readonly SyncStatus[] = [
+  'idle',
+  'syncing',
+  'loading',
+  'offline',
+  'error',
+  'update-required',
+  'unauthorized',
+];
 
 function isSyncStatus(value: string): value is SyncStatus {
   return (STATUSES as readonly string[]).includes(value);
+}
+
+/**
+ * The server does not accept the user's credentials: 401 (an unknown, replaced or revoked token), or
+ * a 403 other than for a client id of another user (which the client handles by taking a new id).
+ * Retrying cannot help, so the client stops instead of showing "offline" and trying for ever.
+ */
+function isUnauthorized(err: unknown): boolean {
+  return (
+    err instanceof TransportError && (err.status === 401 || (err.status === 403 && err.code !== 'CLIENT_FORBIDDEN'))
+  );
 }
 
 /** The server will not apply this client id's next mutation: a gap in its ids, or a retired id. */
@@ -119,30 +143,89 @@ function isResetRequired(err: unknown): boolean {
   return err instanceof TransportError && err.code === RESET_REQUIRED;
 }
 
-function applyChanges(state: Map<string, Row>, changes: PullResponse['changes']): void {
+/** Another user owns this client id (403): the server applies and tells nothing under it for this user. */
+function isClientForbidden(err: unknown): boolean {
+  return err instanceof TransportError && err.code === 'CLIENT_FORBIDDEN';
+}
+
+/** The site of a stored row (every ticket and part names its own). */
+function siteOfRow(row: Row): string | undefined {
+  return typeof row.siteId === 'string' ? row.siteId : undefined;
+}
+
+/** What a page does to the rows it touches: the row each key ends as, or null when it is deleted. */
+type RowEffect = Map<string, Row | null>;
+
+/**
+ * What a pull page leaves of the client's rows (partial replication, task 3.3.4). First every row of
+ * a site the page no longer lists (its access was revoked, or it is a row of a site the client
+ * should never have had), then the page's changes in the log's order, for the sites whose rows the
+ * client holds (`loaded`): a site granted but not loaded yet comes with a snapshot of its own (see
+ * `SyncClient.loadSites`). One map, so that a row the purge removes and the page writes again (a
+ * ticket moved to another site of the user) ends as the page says; the storages refuse a change that
+ * puts and deletes one row, and a map cannot have both.
+ */
+function pageEffect(
+  base: ReadonlyMap<string, Row>,
+  page: Pick<PullResponse, 'changes' | 'sites'>,
+  loaded: ReadonlySet<string>,
+): RowEffect {
+  const live = new Set(page.sites);
+  const effect: RowEffect = new Map();
+  for (const [key, row] of base) {
+    const site = siteOfRow(row);
+    if (site === undefined || !live.has(site)) effect.set(key, null);
+  }
+  for (const change of page.changes) {
+    if (!loaded.has(change.siteId) || !live.has(change.siteId)) continue;
+    effect.set(`${change.entity}/${change.id}`, change.op === 'put' && change.data ? change.data : null);
+  }
+  return effect;
+}
+
+/** An effect as the storage takes it: rows to put and keys to delete, never one key in both. */
+function stored(effect: RowEffect): { put: Array<[string, Row]>; delete: string[] } {
+  const put: Array<[string, Row]> = [];
+  const removed: string[] = [];
+  for (const [key, row] of effect) {
+    if (row) put.push([key, row]);
+    else removed.push(key);
+  }
+  return { put, delete: removed };
+}
+
+function applyEffect(state: Map<string, Row>, effect: RowEffect): void {
+  for (const [key, row] of effect) {
+    if (row) state.set(key, row);
+    else state.delete(key);
+  }
+}
+
+/** Applies a page's changes of the given sites to rows being loaded, in the log's order. */
+function applySiteChanges(state: Map<string, Row>, changes: PullResponse['changes'], sites: ReadonlySet<string>): void {
   for (const change of changes) {
+    if (!sites.has(change.siteId)) continue;
     const key = `${change.entity}/${change.id}`;
     if (change.op === 'put' && change.data) state.set(key, change.data);
     else state.delete(key);
   }
 }
 
-/**
- * What a pull page leaves of each row it changes, in the order of the log: a row created or edited
- * and then deleted in one page is deleted, and only its last edit is kept.
- */
-function rowsAfter(changes: PullResponse['changes']): { put: Array<[string, Row]>; removed: string[] } {
-  const last = new Map<string, Row | null>();
-  for (const change of changes) {
-    last.set(`${change.entity}/${change.id}`, change.op === 'put' && change.data ? change.data : null);
+/** Removes the rows whose site is not in `sites`. */
+function keepSites(state: Map<string, Row>, sites: ReadonlySet<string>): void {
+  for (const [key, row] of state) {
+    const site = siteOfRow(row);
+    if (site === undefined || !sites.has(site)) state.delete(key);
   }
-  const put: Array<[string, Row]> = [];
-  const removed: string[] = [];
-  for (const [key, row] of last) {
-    if (row) put.push([key, row]);
-    else removed.push(key);
-  }
-  return { put, removed };
+}
+
+function intersect(a: ReadonlySet<string>, b: readonly string[]): Set<string> {
+  const keep = new Set(b);
+  return new Set([...a].filter((s) => keep.has(s)));
+}
+
+function sorted(sites: Iterable<string>): string[] {
+  return [...sites].sort();
 }
 
 /**
@@ -316,8 +399,14 @@ export class SyncClient {
    * reading the change log from the start.
    */
   private hasState = false;
+  /** The sites whose rows `base` holds completely (with the cursor, see `SyncMeta.sites`). */
+  private sites: ReadonlySet<string> = new Set();
   private listeners = new Set<() => void>();
   private currentStatus: SyncStatus = 'idle';
+  /** What waits for the server to accept the credentials again (see untilCredentialsAccepted). */
+  private readonly credentialWaiters = new Set<() => void>();
+  /** Syncs the server accepted, counted so the stream can tell whether one came after its request. */
+  private acceptedSyncs = 0;
   private rejected: RejectedMutation[] = [];
   private lastError: SyncError | undefined;
   private changeCount = 0;
@@ -325,7 +414,7 @@ export class SyncClient {
   private inFlight: Promise<void> | undefined;
   /**
    * A sync was asked for while one was running: run another once it ends. The running one may have
-   * read its pull page before the change that prompted the request committed (F-39).
+   * read its pull page before the change that prompted the request committed.
    */
   private again = false;
   private disposed = false;
@@ -369,8 +458,9 @@ export class SyncClient {
       this.lastMutationId = state.meta.lastMutationId;
       this.pending = state.pending;
       this.rejected = state.rejections.map(({ seq: _seq, ...rejection }) => rejection);
-      if (state.meta.cursor !== null) {
+      if (state.meta.cursor !== null && state.meta.sites !== null) {
         this.cursor = state.meta.cursor;
+        this.sites = new Set(state.meta.sites);
         this.base = state.base;
         this.hasState = true;
       }
@@ -426,8 +516,9 @@ export class SyncClient {
       this.id = state.meta.clientId ?? this.id;
       this.lastMutationId = state.meta.lastMutationId;
       this.retiring = state.meta.retiring;
-      if (state.meta.cursor !== null) {
+      if (state.meta.cursor !== null && state.meta.sites !== null) {
         this.cursor = state.meta.cursor;
+        this.sites = new Set(state.meta.sites);
         this.base = state.base;
         this.hasState = true;
       }
@@ -504,6 +595,7 @@ export class SyncClient {
   get indicator(): SyncIndicator {
     switch (this.currentStatus) {
       case 'update-required':
+      case 'unauthorized':
       case 'error':
       case 'loading':
       case 'offline':
@@ -628,7 +720,7 @@ export class SyncClient {
         this.again = false;
         // After a failed sync the retry timer runs the next one, with its delay.
         // Nor after a sync that cannot run (an update is required): it would only start again at once.
-        const failed = ['offline', 'error', 'update-required'].includes(this.currentStatus);
+        const failed = ['offline', 'error', 'update-required', 'unauthorized'].includes(this.currentStatus);
         if ((again || this.unsent().length > 0) && !failed) void this.start();
       });
     }
@@ -656,7 +748,7 @@ export class SyncClient {
    * Runs one request with a signal that aborts when the client is disposed or stops syncing, or the
    * request takes longer than `requestTimeoutMs` (on the client's clock, so tests and the simulation
    * control it). A request that hangs (a half-open connection) then fails like a lost one, and the client retries
-   * instead of waiting forever (F-13). It resolves only while the client is alive: after `dispose()`
+   * instead of waiting forever. It resolves only while the client is alive: after `dispose()`
    * it rejects with {@link ClientDisposed}, even if the transport ignored the signal, so no later step
    * stores its answer.
    */
@@ -714,6 +806,7 @@ export class SyncClient {
         }, silenceMs);
       };
       arm();
+      const acceptedBefore = this.acceptedSyncs;
       let failure: unknown;
       try {
         await stream(
@@ -743,6 +836,17 @@ export class SyncClient {
         await this.requireUpdate(failure);
         return;
       }
+      // A sync the server accepted after this stream's request was sent says the token is taken now:
+      // the refusal is older than that, so the stream reconnects with its backoff like after any failure.
+      if (isUnauthorized(failure) && this.acceptedSyncs === acceptedBefore) {
+        // Reconnecting cannot help: the stream opens again once a sync is accepted (the user signed in
+        // again with a token the server takes), without a backoff delay.
+        this.lastError = syncErrorOf(failure);
+        this.setStatus('unauthorized');
+        await this.untilCredentialsAccepted();
+        failures = 0;
+        continue;
+      }
       const retryAfterMs = failure instanceof TransportError ? (failure.retryAfterSeconds ?? 0) * 1000 : 0;
       const delay = backoffDelay(failures, this.backoff, this.random, retryAfterMs);
       failures += 1;
@@ -756,6 +860,27 @@ export class SyncClient {
         this.leadership.signal.addEventListener('abort', done, { once: true });
       });
     }
+  }
+
+  /**
+   * Resolves once a sync succeeds after the server refused the credentials, or the client stops
+   * syncing (the loop that waits then ends at its next check).
+   */
+  private untilCredentialsAccepted(): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        this.leadership.signal.removeEventListener('abort', done);
+        this.credentialWaiters.delete(done);
+        resolve();
+      };
+      this.credentialWaiters.add(done);
+      this.leadership.signal.addEventListener('abort', done, { once: true });
+    });
+  }
+
+  private credentialsAccepted(): void {
+    this.acceptedSyncs += 1;
+    for (const done of [...this.credentialWaiters]) done();
   }
 
   /** A timer of the stream, cleared on dispose. */
@@ -776,7 +901,7 @@ export class SyncClient {
   /**
    * Writes a change of the state, in one transaction. A disposed client writes nothing (its
    * successor may already own the storage); a write the storage refuses rejects with
-   * {@link StorageFailure} (F-38).
+   * {@link StorageFailure}.
    */
   private async commit(change: StateChange): Promise<void> {
     if (this.disposed) throw new ClientDisposed();
@@ -802,6 +927,11 @@ export class SyncClient {
     try {
       if (this.retiring !== null) await this.recover();
       await this.push().catch(async (err: unknown) => {
+        if (isClientForbidden(err)) {
+          await this.takeNewClientId();
+          await this.push();
+          return;
+        }
         // The server misses mutations of this client id (a lost queue) or the id was given up: the
         // client continues under a new id and sends what is left.
         if (!isClientGone(err) || !this.transport.retire) throw err;
@@ -812,6 +942,11 @@ export class SyncClient {
       if (this.updateRequired) return;
       if (this.hasState) {
         await this.pull().catch(async (err: unknown) => {
+          if (isClientForbidden(err)) {
+            await this.takeNewClientId();
+            await this.pull();
+            return;
+          }
           if (!isResetRequired(err)) throw err;
           await this.reload();
         });
@@ -823,6 +958,7 @@ export class SyncClient {
       this.lastError = undefined;
       this.failures = 0;
       this.setStatus('idle');
+      this.credentialsAccepted();
     } catch (err) {
       // A disposed client has nobody to report to and nothing to retry; neither has one that stopped
       // syncing while this sync ran.
@@ -830,6 +966,14 @@ export class SyncClient {
       this.lastError = syncErrorOf(err);
       if (err instanceof TransportError && err.code === 'CLIENT_UPDATE_REQUIRED') {
         await this.requireUpdate(err);
+        return;
+      }
+      if (isUnauthorized(err)) {
+        // No retry: the next sync is the user's (a change, a reload) and gets the same answer until the
+        // token is accepted again. The stream waits for that too (see runStream).
+        if (this.retryTimer) this.clock.clearTimeout(this.retryTimer);
+        this.retryTimer = undefined;
+        this.setStatus('unauthorized');
         return;
       }
       // What the server said was not stored: the client is not in sync, whatever the network does.
@@ -883,8 +1027,8 @@ export class SyncClient {
 
   /**
    * Retires the old id on the server (nothing new is applied under it from then on, so no late copy
-   * can apply), then continues under a new id: unsent mutations up to the last id the server handled
-   * under the old one were applied and wait for a pull; the others are renumbered from 1.
+   * can apply), learns what became of the mutations the server handled under it (see
+   * {@link collectOutcomes}), then continues under a new id: the others are renumbered from 1.
    */
   private async recover(): Promise<void> {
     const old = this.retiring;
@@ -892,6 +1036,7 @@ export class SyncClient {
     if (old === null || !retire) return;
     const { lastMutationId } = await this.request((init) => retire(old, init));
     if (this.updateRequired) throw new ClientDisposed();
+    await this.collectOutcomes(old, lastMutationId);
     const fresh = this.newClientId();
     try {
       await this.storage.restartClient(fresh, lastMutationId);
@@ -901,6 +1046,49 @@ export class SyncClient {
     const state = await this.storage.load();
     this.id = fresh;
     this.retiring = null;
+    this.pending = state.pending;
+    this.bytes.clear();
+    this.lastMutationId = 0;
+    this.emit();
+  }
+
+  /**
+   * The mutations of the queue the server handled under the retired id `old`, up to `handled`, whose
+   * answer the client never got (it was lost, or the push carrying it ended in the 409): applied or
+   * rejected, nobody knows. Sent again under the old id, they are answered with the stored outcome,
+   * since the server answers copies of handled mutations even under a retired id; so a rejection
+   * reaches the user instead of vanishing. A copy whose outcome the server no longer keeps (older than
+   * its retention) is taken as applied and waits for a pull, as before; nothing is applied again.
+   */
+  private async collectOutcomes(old: ClientId, handled: LastMutationId): Promise<void> {
+    for (;;) {
+      const unknown = this.unsent().filter((q) => q.mutation.id <= handled);
+      if (unknown.length === 0) return;
+      const batch = this.nextBatch(unknown);
+      if (batch.length === 0) return;
+      const resp = await this.request((init) =>
+        this.transport.push({ clientId: old, mutations: batch.map((q) => q.mutation) }, init),
+      );
+      await this.acknowledge(batch, resp, 'assume-applied');
+    }
+  }
+
+  /**
+   * The server refused this client id: another user owns it (403 CLIENT_FORBIDDEN). Nothing of this
+   * client was ever applied under it (the refusal comes before anything is applied), so the client
+   * continues under a new id with its whole queue renumbered from 1; it cannot retire an id it does not
+   * own, and needs not to.
+   */
+  private async takeNewClientId(): Promise<void> {
+    const fresh = this.newClientId();
+    try {
+      await this.storage.restartClient(fresh, 0);
+    } catch (err) {
+      throw new StorageFailure(err);
+    }
+    const state = await this.storage.load();
+    if (this.disposed) throw new ClientDisposed();
+    this.id = fresh;
     this.pending = state.pending;
     this.bytes.clear();
     this.lastMutationId = 0;
@@ -933,10 +1121,10 @@ export class SyncClient {
    * the batch is never empty while the queue is not. Mutations in a format this code does not know
    * (queued by a newer app) are not sent.
    */
-  private nextBatch(): StoredMutation[] {
+  private nextBatch(candidates: readonly StoredMutation[] = this.unsent()): StoredMutation[] {
     const batch: StoredMutation[] = [];
     let bytes = this.envelopeBytes();
-    for (const q of this.unsent()) {
+    for (const q of candidates) {
       if (q.v > MUTATION_FORMAT_VERSION) break;
       // A comma separates every mutation after the first.
       const added = this.bytesOf(q) + (batch.length > 0 ? 1 : 0);
@@ -970,13 +1158,30 @@ export class SyncClient {
     const resp = await this.request((init) =>
       this.transport.push({ clientId, mutations: batch.map((q) => q.mutation) }, init),
     );
+    await this.acknowledge(batch, resp, 'keep');
+  }
+
+  /**
+   * Stores what a push answer says of each mutation of its batch: a rejection goes to the list the
+   * user sees, an applied one waits for the pull that brings its change, or is done. A mutation the
+   * answer does not mention stays queued (`keep`), or, for copies sent under a retired id whose
+   * outcome the server no longer has, is taken as applied and waits for a pull (`assume-applied`).
+   * The last mutation id is the client's only for an answer under its own id.
+   */
+  private async acknowledge(
+    batch: readonly StoredMutation[],
+    resp: PushResponse,
+    unanswered: 'keep' | 'assume-applied',
+  ): Promise<void> {
     const sent = new Map(batch.map((q) => [q.mutation.id, q]));
     const done = new Set<number>();
     const updated: StoredMutation[] = [];
     const rejections: Array<Omit<StoredRejection, 'seq'>> = [];
+    const answered = new Set<number>();
     for (const r of resp.results) {
       const queued = sent.get(r.id);
       if (!queued) continue;
+      answered.add(r.id);
       if (r.status === 'rejected') {
         rejections.push({
           mutation: queued.mutation,
@@ -994,13 +1199,19 @@ export class SyncClient {
         updated.push({ ...queued, appliedAt: r.version });
       }
     }
-    const lastMutationId = asLastMutationId(Math.max(this.lastMutationId, resp.lastMutationId));
+    if (unanswered === 'assume-applied') {
+      for (const q of batch) if (!answered.has(q.mutation.id)) updated.push({ ...q, awaitingPull: true });
+    }
+    const own = unanswered === 'keep';
+    const lastMutationId = own
+      ? asLastMutationId(Math.max(this.lastMutationId, resp.lastMutationId))
+      : this.lastMutationId;
     // Stored at once, with the last id the server handled: after a reload, ids continue after it, so
-    // a new mutation is never answered as a duplicate of an old one (F-32).
+    // a new mutation is never answered as a duplicate of an old one (F-30).
     await this.commitSynced({
       pending: { put: updated, delete: [...done] },
       rejections: { add: rejections },
-      meta: { lastMutationId, nextMutationIdAtLeast: asMutationId(lastMutationId + 1) },
+      ...(own ? { meta: { lastMutationId, nextMutationIdAtLeast: asMutationId(lastMutationId + 1) } } : {}),
     });
     const replaced = new Map(updated.map((q) => [q.seq, q]));
     this.pending = this.pending.filter((q) => !done.has(q.seq)).map((q) => replaced.get(q.seq) ?? q);
@@ -1016,6 +1227,7 @@ export class SyncClient {
    */
   private async pull(): Promise<void> {
     let first: PullResponse | undefined;
+    let missing: string[] = [];
     for (;;) {
       const from = this.cursor;
       const clientId = this.loadedClientId();
@@ -1023,19 +1235,100 @@ export class SyncClient {
       first ??= resp;
       // What waited for a pull was handled before this one started, so before its first page.
       const settled = this.settled(resp, resp.nextCursor, first.head, first);
-      const { put, removed } = rowsAfter(resp.changes);
+      const { loaded, added } = this.coverage(resp.sites);
+      const effect = pageEffect(this.base, resp, loaded);
       await this.commitSynced({
-        base: { put, delete: removed },
+        base: stored(effect),
         pending: { delete: settled.dropped },
-        meta: { cursor: resp.nextCursor, ...settled.meta },
+        meta: { cursor: resp.nextCursor, sites: sorted(loaded), ...settled.meta },
         // Lost on a crash, the page is pulled again: the cursor is written with it.
         durability: 'relaxed',
       });
-      applyChanges(this.base, resp.changes);
+      applyEffect(this.base, effect);
       this.cursor = resp.nextCursor;
+      this.sites = loaded;
       this.apply(settled);
       this.emit();
+      missing = added;
       if (!resp.hasMore || this.cursor >= first.head) break;
+    }
+    if (missing.length > 0) await this.loadSites(missing);
+  }
+
+  /** Of the sites a page lists, those whose rows this client holds and those it still has to load. */
+  private coverage(live: readonly string[]): { loaded: Set<string>; added: string[] } {
+    return { loaded: intersect(this.sites, live), added: live.filter((s) => !this.sites.has(s)) };
+  }
+
+  /**
+   * Loads sites the user was granted (task 3.3.4): a snapshot of these sites only, into a separate
+   * map, then the log from the client's cursor, whose changes of these sites go to that map too, until
+   * the cursor reaches the highest head of the snapshot's pages; then the rows of these sites are
+   * installed with that page, in one write. The proof is the full snapshot's (see `loadSnapshot`):
+   * the log replays in commit order every change after the cursor, a row's last change included, so
+   * a page row older or newer than it ends as the server's; and the changes up to the cursor are in
+   * the snapshot, which started after the client read them. Interrupted, nothing of these sites was
+   * stored and the next sync loads them again. More sites than a request may name reload everything.
+   */
+  private async loadSites(sites: readonly string[]): Promise<void> {
+    if (sites.length > MAX_SNAPSHOT_SITES) {
+      await this.reload();
+      return;
+    }
+    const staged = new Map<string, Row>();
+    let wanted: Set<string> = new Set(sites);
+    let page = await this.request((init) => this.transport.snapshot({ limit: PAGE_SIZE, sites }, init));
+    const { watermark } = page;
+    let consistentAt = page.head;
+    for (;;) {
+      if (page.head > consistentAt) consistentAt = page.head;
+      wanted = intersect(wanted, page.sites);
+      for (const row of page.rows) {
+        if (wanted.has(row.siteId)) staged.set(`${row.entity}/${row.id}`, row.data);
+      }
+      if (page.next === null) break;
+      const after = page.next;
+      page = await this.request((init) => this.transport.snapshot({ watermark, after, limit: PAGE_SIZE, sites }, init));
+    }
+    keepSites(staged, wanted);
+    let first: PullResponse | undefined;
+    for (;;) {
+      const from = this.cursor;
+      const clientId = this.loadedClientId();
+      const resp = await this.request((init) => this.transport.pull(from, clientId, PAGE_SIZE, init));
+      first ??= resp;
+      const settled = this.settled(resp, resp.nextCursor, first.head, first);
+      wanted = intersect(wanted, resp.sites);
+      applySiteChanges(staged, resp.changes, wanted);
+      keepSites(staged, wanted);
+      const { loaded } = this.coverage(resp.sites);
+      const effect = pageEffect(this.base, resp, loaded);
+      const done = !resp.hasMore || resp.nextCursor >= consistentAt;
+      if (done) {
+        // The sites' rows are one state of the server now: installed with this page.
+        for (const [key, row] of this.base) {
+          const site = siteOfRow(row);
+          if (site !== undefined && wanted.has(site) && !staged.has(key)) effect.set(key, null);
+        }
+        for (const [key, row] of staged) effect.set(key, row);
+      }
+      const covered = done ? new Set([...loaded, ...wanted]) : loaded;
+      await this.commitSynced({
+        base: stored(effect),
+        pending: { delete: settled.dropped },
+        meta: { cursor: resp.nextCursor, sites: sorted(covered), ...settled.meta },
+        durability: 'relaxed',
+      });
+      applyEffect(this.base, effect);
+      this.cursor = resp.nextCursor;
+      this.sites = covered;
+      this.apply(settled);
+      this.emit();
+      if (done) {
+        // Granted while these loaded: the next run loads them.
+        if (resp.sites.some((s) => !covered.has(s))) this.again = true;
+        return;
+      }
     }
   }
 
@@ -1099,8 +1392,12 @@ export class SyncClient {
     const { watermark } = page;
     // The point of consistency: no row read holds a change after it (SnapshotPage.head).
     let consistentAt = page.head;
+    // Sites every page and every pull of the tail served: only their rows are complete. A site
+    // granted in between is loaded by the next sync (see loadSites), one revoked is dropped.
+    let covered: Set<string> = new Set(page.sites);
     for (;;) {
       if (page.head > consistentAt) consistentAt = page.head;
+      covered = intersect(covered, page.sites);
       for (const row of page.rows) staged.set(`${row.entity}/${row.id}`, row.data);
       if (page.next === null) break;
       const after = page.next;
@@ -1114,7 +1411,8 @@ export class SyncClient {
       const clientId = this.loadedClientId();
       last = await this.request((init) => this.transport.pull(from, clientId, PAGE_SIZE, init));
       first ??= last;
-      applyChanges(staged, last.changes);
+      covered = intersect(covered, last.sites);
+      applySiteChanges(staged, last.changes, covered);
       cursor = last.nextCursor;
       // Once the log is read up to the point of consistency the staged rows are one state of the
       // server: installed now, however fast others write meanwhile (waiting for a page without more
@@ -1122,15 +1420,18 @@ export class SyncClient {
     } while (last.hasMore && cursor < consistentAt);
     // What waited for a pull was handled before the first page of the snapshot was read.
     const settled = this.settled(last, cursor, consistentAt, first);
+    keepSites(staged, covered);
     await this.commitSynced({
       base: { replace: true, put: [...staged] },
       pending: { delete: settled.dropped },
-      meta: { cursor, ...settled.meta },
+      meta: { cursor, sites: sorted(covered), ...settled.meta },
       durability: 'relaxed',
     });
     this.base = staged;
     this.cursor = cursor;
+    this.sites = covered;
     this.hasState = true;
+    if (last.sites.some((s) => !covered.has(s))) this.again = true;
     this.apply(settled);
     this.emit();
   }

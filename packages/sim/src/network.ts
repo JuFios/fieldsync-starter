@@ -75,15 +75,17 @@ function toRequest(input: RequestInfo | URL, init: RequestInit | undefined): Sim
     method: (init?.method ?? 'GET').toUpperCase(),
     path: `${url.pathname}${url.search}`,
     headers,
-    body: init?.body ?? undefined,
+    ...(typeof init?.body === 'string' ? { body: init.body } : {}),
   };
 }
 
 function toResponse(response: SimResponse, body = response.body): Response {
-  const headers = response.contentType ? { 'content-type': response.contentType } : undefined;
   // A null-body status (204, 304) must not carry a body.
   const nullBody = response.status === 204 || response.status === 304;
-  return new Response(nullBody ? null : body, { status: response.status, headers });
+  return new Response(nullBody ? null : body, {
+    status: response.status,
+    ...(response.contentType ? { headers: { 'content-type': response.contentType } } : {}),
+  });
 }
 
 function answer(response: SimResponse): Answer {

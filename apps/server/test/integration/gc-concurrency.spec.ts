@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { asMutationId } from '@fieldsync/sync-core';
 import type { Mutation, PullResponse, PushResponse, Row, SnapshotPage } from '@fieldsync/sync-core';
-import { precondition } from '@fieldsync/test-kit';
+import { firstOf, precondition } from '@fieldsync/test-kit';
 import { Clock } from '../../src/clock';
 import { GcService, type GcRun } from '../../src/gc.service';
 import { startApp, type RunningApp } from '../support/app';
@@ -73,7 +73,7 @@ describeWithDb('change-log GC under concurrency and failures', () => {
       `SELECT f.version AS floor, h.version AS head, count(c.version) AS n, min(c.version) AS min
          FROM log_floor f, log_head h LEFT JOIN change_log c ON true GROUP BY f.version, h.version`,
     );
-    const { floor, head, n, min } = rows[0];
+    const { floor, head, n, min } = firstOf(rows);
     expect({ kept: Number(n), first: min === null ? null : Number(min) }).toEqual({
       kept: Number(head) - Number(floor),
       first: Number(head) > Number(floor) ? Number(floor) + 1 : null,
@@ -171,7 +171,7 @@ describeWithDb('change-log GC under concurrency and failures', () => {
 
     const removed = runs.reduce((sum, r) => sum + r.log, 0);
     const after = await ctx.db.query<{ n: string }>('SELECT count(*) AS n FROM change_log');
-    expect(removed).toBe(Number(before.rows[0].n) - Number(after.rows[0].n));
+    expect(removed).toBe(Number(firstOf(before.rows).n) - Number(firstOf(after.rows).n));
     expect(removed).toBeGreaterThanOrEqual(2_000);
     await expectContiguousLog();
   });
@@ -181,7 +181,7 @@ describeWithDb('change-log GC under concurrency and failures', () => {
     await drainLog();
     await oldEntries(site, 50, 30);
     const floorBefore = await ctx.db.query<{ version: string }>('SELECT version FROM log_floor');
-    const target = Number(floorBefore.rows[0].version) + 1;
+    const target = Number(firstOf(floorBefore.rows).version) + 1;
     const blocker = await ctx.db.connect();
     try {
       await blocker.query('BEGIN');
@@ -207,7 +207,7 @@ describeWithDb('change-log GC under concurrency and failures', () => {
       blocker.release();
     }
     const floorAfter = await ctx.db.query<{ version: string }>('SELECT version FROM log_floor');
-    expect(floorAfter.rows[0].version).toBe(floorBefore.rows[0].version);
+    expect(firstOf(floorAfter.rows).version).toBe(firstOf(floorBefore.rows).version);
     const kept = await ctx.db.query('SELECT 1 FROM change_log WHERE version = $1', [target]);
     expect(kept.rowCount).toBe(1);
     await expectContiguousLog();
@@ -231,7 +231,7 @@ describeWithDb('change-log GC under concurrency and failures', () => {
     const result = await run;
     // It stopped between batches (or finished): the floor is the end of its last batch.
     const { rows } = await ctx.db.query<{ version: string }>('SELECT version FROM log_floor');
-    expect(rows[0].version).toBe(result.log > 0 ? String(result.floor) : before.rows[0].version);
+    expect(firstOf(rows).version).toBe(result.log > 0 ? String(result.floor) : firstOf(before.rows).version);
     await expectContiguousLog();
   });
 

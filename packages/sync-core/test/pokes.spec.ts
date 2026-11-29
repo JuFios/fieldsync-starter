@@ -3,7 +3,7 @@ import { CLIENT_ID } from './support/ids';
 
 /**
  * A notification that arrives while a sync is running must lead to another pull: the running one may
- * have read its page before the announced change committed (F-39).
+ * have read its page before the announced change committed.
  */
 describe('a notification during a sync', () => {
   it('makes the client pull again once the running sync ends', async () => {
@@ -12,7 +12,7 @@ describe('a notification during a sync', () => {
     const pulls: number[] = [];
     const transport: Transport = {
       push: () => Promise.reject(new Error('nothing to push')),
-      snapshot: () => Promise.resolve({ watermark: asVersion(0), head: asVersion(0), rows: [], next: null }),
+      snapshot: () => Promise.resolve({ watermark: asVersion(0), head: asVersion(0), sites: [], rows: [], next: null }),
       pull: async (cursor) => {
         pulls.push(cursor);
         const seen = head; // the page is read now
@@ -23,6 +23,7 @@ describe('a notification during a sync', () => {
           hasMore: false,
           lastMutationId: 0,
           head: asVersion(seen),
+          sites: [],
         };
         return page;
       },

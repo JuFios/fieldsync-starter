@@ -35,6 +35,15 @@ describe('validate', () => {
       GC_INTERVAL_MS: 3_600_000,
       JSON_BODY_LIMIT_BYTES: 2_097_152,
       STREAM_HEARTBEAT_MS: 15_000,
+      STREAMS_PER_USER: 5,
+      THROTTLE_IP_PER_MINUTE: 1_200,
+      THROTTLE_WRITE_PER_SECOND: 20,
+      THROTTLE_WRITE_PER_MINUTE: 600,
+      THROTTLE_READ_PER_SECOND: 50,
+      THROTTLE_READ_PER_MINUTE: 3_000,
+      THROTTLE_STREAM_PER_MINUTE: 10,
+      TRUST_PROXY: false,
+      CORS_ORIGINS: ['http://localhost:3000'],
       API_DOCS_ENABLED: false,
     });
   });
@@ -52,6 +61,7 @@ describe('validate', () => {
         GC_INTERVAL_MS: '1000',
         JSON_BODY_LIMIT_BYTES: '1048576',
         STREAM_HEARTBEAT_MS: '1000',
+        CORS_ORIGINS: 'https://app.example.com, HTTP://localhost:3000',
         API_DOCS_ENABLED: 'true',
       }),
     ).toMatchObject({
@@ -65,8 +75,32 @@ describe('validate', () => {
       GC_INTERVAL_MS: 1000,
       JSON_BODY_LIMIT_BYTES: 1_048_576,
       STREAM_HEARTBEAT_MS: 1000,
+      CORS_ORIGINS: ['https://app.example.com', 'http://localhost:3000'],
       API_DOCS_ENABLED: true,
     });
+  });
+
+  it.each([
+    ['false', false],
+    ['2', 2],
+    ['loopback', 'loopback'],
+    ['10.0.0.0/8, loopback, ::1', '10.0.0.0/8, loopback, ::1'],
+  ])('reads TRUST_PROXY %p', (value, expected) => {
+    expect(validate({ DATABASE_URL: SECRET_URL, TRUST_PROXY: value }).TRUST_PROXY).toEqual(expected);
+  });
+
+  it.each(['true', '0', '11', 'proxy.example.com', 'loopback; rm'])('rejects TRUST_PROXY %p', (value) => {
+    expect(problemsOf({ TRUST_PROXY: value })).toEqual([expect.stringMatching(/^TRUST_PROXY must /)]);
+  });
+
+  it.each([
+    ['a path', 'https://app.example.com/tickets'],
+    ['a trailing slash', 'https://app.example.com/'],
+    ['no scheme', 'app.example.com'],
+    ['a wildcard', '*'],
+    ['an empty entry only', ','],
+  ])('rejects CORS_ORIGINS with %s', (_label, value) => {
+    expect(problemsOf({ CORS_ORIGINS: value })).toEqual([expect.stringMatching(/^CORS_ORIGINS must /)]);
   });
 
   it('treats empty values as unset', () => {

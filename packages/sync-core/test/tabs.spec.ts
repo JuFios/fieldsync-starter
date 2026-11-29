@@ -67,9 +67,11 @@ class StrictServer {
           hasMore: false,
           lastMutationId: this.last.get(clientId) ?? 0,
           head: asVersion(cursor),
+          sites: [SITE],
         });
       },
-      snapshot: () => Promise.resolve({ watermark: asVersion(0), head: asVersion(0), rows: [], next: null }),
+      snapshot: () =>
+        Promise.resolve({ watermark: asVersion(0), head: asVersion(0), sites: [SITE], rows: [], next: null }),
     };
   }
 }

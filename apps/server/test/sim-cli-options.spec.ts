@@ -23,7 +23,7 @@ describe('npm run sim options', () => {
   it('runs every profile, 100 runs, shrinking for two minutes, with a printed default seed', () => {
     const { options } = parse([]);
     expect(options).toMatchObject({
-      profiles: ['baseline', 'rejections', 'multi-site', 'full'],
+      profiles: ['baseline', 'rejections', 'multi-site', 'access', 'full'],
       runs: 100,
       shrinkMs: 120_000,
       trace: false,
@@ -57,7 +57,7 @@ describe('npm run sim options', () => {
   });
 
   it.each([
-    [['--profile', 'nope'], /Allowed choices are baseline, rejections, multi-site, full, all/],
+    [['--profile', 'nope'], /Allowed choices are baseline, rejections, multi-site, access, full, all/],
     [['--seed', '2147483648'], /--seed must be an integer from -2147483648 to 2147483647/],
     [['--runs', '0'], /--runs must be an integer from 1/],
     [['--runs', '1.5'], /--runs must be an integer/],

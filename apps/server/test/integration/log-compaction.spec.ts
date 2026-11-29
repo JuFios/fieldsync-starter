@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { asMutationId } from '@fieldsync/sync-core';
 import type { Mutation, PushResponse } from '@fieldsync/sync-core';
-import { precondition } from '@fieldsync/test-kit';
+import { firstOf, precondition } from '@fieldsync/test-kit';
 import { Clock } from '../../src/clock';
 import { GcService } from '../../src/gc.service';
 import type { TestUser } from '../support/fixtures';
@@ -126,10 +126,11 @@ describeWithDb('change-log compaction', () => {
     const { rows } = await ctx.db.query<{ version: string }>(`SELECT version FROM change_log ORDER BY version`);
     const kept = rows.map((r) => Number(r.version));
     const head = await ctx.db.query<{ version: string }>(`SELECT version FROM log_head`);
-    const first = kept[0] ?? Number(head.rows[0].version) + 1;
+    const headVersion = Number(firstOf(head.rows).version);
+    const oldest = kept[0] ?? headVersion + 1;
     // What is left is every version from the first kept one up to the head, without holes, and the
     // change within the retention is among it.
-    expect(kept).toEqual(Array.from({ length: Number(head.rows[0].version) - first + 1 }, (_, i) => first + i));
+    expect(kept).toEqual(Array.from({ length: headVersion - oldest + 1 }, (_, i) => oldest + i));
     expect(kept).toContain(fastVersion);
   });
 

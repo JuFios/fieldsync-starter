@@ -1,6 +1,6 @@
 import { fc, test } from '@fast-check/jest';
 import { MUTATORS, MutationRejected, partsInState, type MutatorTx } from '../src/mutators';
-import type { EntityName, MutatorName, Row, TicketStatus } from '../src/types';
+import { MAX_PART_QUANTITY, type EntityName, type MutatorName, type Row, type TicketStatus } from '../src/types';
 
 /**
  * Mutators run on the client (optimistically, and again on every recomputation of the view) and
@@ -143,6 +143,7 @@ const argsArb = fc
       id: idArb,
       ticketId: idArb,
       siteId: siteArb,
+      toSiteId: siteArb,
       title: textOrAny,
       description: textOrAny,
       name: textOrAny,
@@ -278,7 +279,7 @@ describe('part.adjust is commutative (property-based)', () => {
 
   test.prop(
     [
-      fc.integer({ min: 0, max: 10_000 }),
+      fc.integer({ min: 0, max: MAX_PART_QUANTITY }),
       deltas.chain((d) => fc.tuple(fc.constant(d), fc.shuffledSubarray(d, { minLength: d.length }))),
     ],
     RUNS,
@@ -293,9 +294,20 @@ describe('part.adjust is commutative (property-based)', () => {
     },
   );
 
-  test.prop([fc.integer({ min: 0, max: 10_000 }), fc.array(fc.integer({ min: 0, max: 1000 }), { maxLength: 8 })], RUNS)(
-    'never rejects an increase, in any order',
-    (start, increases) => {
+  // Increases that keep the quantity within its maximum: at most 8 of up to 125 each, from a start that
+  // leaves room for all of them.
+  const withinMaximum = fc
+    .array(fc.integer({ min: 0, max: MAX_PART_QUANTITY / 8 }), { maxLength: 8 })
+    .chain((increases) =>
+      fc.tuple(
+        fc.integer({ min: 0, max: MAX_PART_QUANTITY - increases.reduce((s, d) => s + d, 0) }),
+        fc.constant(increases),
+      ),
+    );
+
+  test.prop([withinMaximum], RUNS)(
+    'never rejects increases that stay within the maximum quantity, in any order',
+    ([start, increases]) => {
       expect(adjustAll(start, increases)).toEqual({
         quantity: start + increases.reduce((sum, d) => sum + d, 0),
         rejected: 0,

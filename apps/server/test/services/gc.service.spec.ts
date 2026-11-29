@@ -144,7 +144,7 @@ describe('GcService', () => {
       await expect(gc.collect()).resolves.toMatchObject({ results: 207 });
       const expired = db.query.mock.calls.filter(([sql]) => sql.includes('version IS NULL'));
       expect(expired).toHaveLength(3);
-      expect(expired[0][1]).toEqual([new Date('2026-11-26T10:00:00.000Z'), 100]);
+      expect(expired[0]?.[1]).toEqual([new Date('2026-11-26T10:00:00.000Z'), 100]);
     });
 
     it('removes applied results left below the floor, in batches', async () => {

@@ -41,12 +41,13 @@ class RecordingTransport implements Transport {
       hasMore: false,
       lastMutationId: 0,
       head: asVersion(0),
+      sites: [SITE],
     });
   }
 
   snapshot(): Promise<SnapshotPage> {
     if (!this.online) return Promise.reject(new Error('offline'));
-    return Promise.resolve({ watermark: asVersion(0), head: asVersion(0), rows: [], next: null });
+    return Promise.resolve({ watermark: asVersion(0), head: asVersion(0), sites: [SITE], rows: [], next: null });
   }
 }
 

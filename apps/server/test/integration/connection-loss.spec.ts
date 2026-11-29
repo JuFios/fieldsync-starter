@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { PullResponse } from '@fieldsync/sync-core';
 import { describeWithDb, terminateServerConnections, useIntegration } from '../support/integration';
+import { firstOf } from '@fieldsync/test-kit';
 
 /**
  * Postgres connections can drop at any time (restart, failover, idle-session killers). The server
@@ -64,7 +65,7 @@ describeWithDb('losing database connections', () => {
       `SELECT data->>'status' AS status FROM entities WHERE entity = 'ticket' AND id = $1`,
       [ticketId],
     );
-    expect(rows[0].status).toBe('open');
+    expect(firstOf(rows).status).toBe('open');
     expect((await ctx.api.get('/me', tech.token)).status).toBe(200);
   });
 

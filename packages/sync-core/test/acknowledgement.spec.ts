@@ -81,6 +81,7 @@ describe('acknowledged mutations', () => {
           hasMore: true,
           lastMutationId: asMutationId(1),
           head: asVersion(3),
+          sites: [SITE],
         }),
     ];
     const c = client(transport);
@@ -103,6 +104,7 @@ describe('acknowledged mutations', () => {
           hasMore: false,
           lastMutationId: asMutationId(1),
           head: asVersion(3),
+          sites: [SITE],
         }),
     ];
     const c = client(transport);
@@ -142,6 +144,7 @@ describe('acknowledged mutations', () => {
             hasMore: false,
             lastMutationId: asMutationId(1),
             head: asVersion(3),
+            sites: [SITE],
           }),
       ];
       await c.sync();

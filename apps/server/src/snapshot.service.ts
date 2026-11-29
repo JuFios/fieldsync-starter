@@ -1,11 +1,23 @@
-import { HttpStatus, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { asVersion, type EntityName, type Row, type SnapshotKey, type SnapshotPage } from '@fieldsync/sync-core';
-import { accessibleSites } from './access';
+import { AccessService } from './access';
 import type { AuthUser } from './auth';
-import { Db, type TxSql } from './db';
-import { isTransient, retryLater } from './db-errors';
-import { resetRequired } from './log-floor';
-import { ProblemException } from './problem';
+import { Db, onlyRow, type TxSql } from './db';
+import { isTransient } from './db-errors';
+import { retryLater } from './problem';
+import { aheadOfLog, resetRequired } from './log-floor';
+
+/** The first page of a snapshot of the sites $1, at most $2 rows (index `entities_snapshot_idx`). */
+export const SNAPSHOT_FIRST_PAGE_SQL = `SELECT entity, id, site_id, data FROM entities
+ WHERE NOT deleted AND site_id = ANY($1::uuid[])
+ ORDER BY site_id, entity, id
+ LIMIT $2`;
+
+/** The page after the key ($2, $3, $4) (keyset pagination through `entities_snapshot_idx`). */
+export const SNAPSHOT_NEXT_PAGE_SQL = `SELECT entity, id, site_id, data FROM entities
+ WHERE NOT deleted AND site_id = ANY($1::uuid[]) AND (site_id, entity, id) > ($2::uuid, $3::text, $4::uuid)
+ ORDER BY site_id, entity, id
+ LIMIT $5`;
 
 interface EntityRow {
   entity: EntityName;
@@ -16,9 +28,11 @@ interface EntityRow {
 
 /** What a snapshot page asks for, as the controller validated it. */
 export interface SnapshotQuery {
-  watermark?: number;
-  after?: SnapshotKey;
+  watermark?: number | undefined;
+  after?: SnapshotKey | undefined;
   limit: number;
+  /** Only these sites, as far as the user can access them (a client loading sites it was granted). */
+  sites?: readonly string[];
 }
 
 /**
@@ -38,13 +52,17 @@ export interface SnapshotQuery {
  */
 @Injectable()
 export class SnapshotService {
-  constructor(private readonly db: Db) {}
+  constructor(
+    private readonly db: Db,
+    private readonly access: AccessService,
+  ) {}
 
   /**
    * One page, read in one read-only REPEATABLE READ transaction with the head and floor of the log.
    * The page carries that head: every row of it holds no change after it, so once the client has
    * pulled the log up to the highest head of its pages, the rows and the log form one state of the
-   * server (see `SnapshotPage.head`). Throws 410 RESET_REQUIRED for a watermark below the floor and 400 for one above the head.
+   * server (see `SnapshotPage.head`). Throws 410 RESET_REQUIRED for a watermark below the floor of the
+   * log or above its head.
    */
   page(user: AuthUser, query: SnapshotQuery): Promise<SnapshotPage> {
     return this.db
@@ -58,34 +76,27 @@ export class SnapshotService {
     const ends = await c.query<{ head: string; floor: string }>(
       `SELECT h.version AS head, f.version AS floor FROM log_head h, log_floor f WHERE h.id = 1 AND f.id = 1`,
     );
-    const head = Number(ends.rows[0].head);
-    const floor = Number(ends.rows[0].floor);
+    const logEnds = onlyRow(ends, 'the head and floor of the log');
+    const head = Number(logEnds.head);
+    const floor = Number(logEnds.floor);
     const watermark = query.watermark ?? head;
-    if (watermark > head) {
-      throw new ProblemException(HttpStatus.BAD_REQUEST, 'BAD_REQUEST', 'The watermark is ahead of the change log', {
-        head,
-      });
-    }
     if (watermark < floor) throw resetRequired(floor);
+    if (watermark > head) throw aheadOfLog(floor, head);
 
-    const sites = await accessibleSites(c, user);
+    const sites = await this.access.sites(c, user);
+    // Asking for a site the user cannot access returns none of its rows: the filter is the access.
+    const read = query.sites === undefined ? sites : sites.filter((s) => query.sites?.includes(s));
     // One row more than the page tells whether another page follows.
     const { rows } =
       query.after === undefined
-        ? await c.query<EntityRow>(
-            `SELECT entity, id, site_id, data FROM entities
-              WHERE NOT deleted AND site_id = ANY($1::uuid[])
-              ORDER BY site_id, entity, id
-              LIMIT $2`,
-            [sites, query.limit + 1],
-          )
-        : await c.query<EntityRow>(
-            `SELECT entity, id, site_id, data FROM entities
-              WHERE NOT deleted AND site_id = ANY($1::uuid[]) AND (site_id, entity, id) > ($2::uuid, $3::text, $4::uuid)
-              ORDER BY site_id, entity, id
-              LIMIT $5`,
-            [sites, query.after.siteId, query.after.entity, query.after.id, query.limit + 1],
-          );
+        ? await c.query<EntityRow>(SNAPSHOT_FIRST_PAGE_SQL, [read, query.limit + 1])
+        : await c.query<EntityRow>(SNAPSHOT_NEXT_PAGE_SQL, [
+            read,
+            query.after.siteId,
+            query.after.entity,
+            query.after.id,
+            query.limit + 1,
+          ]);
     const page = rows.slice(0, query.limit);
     const last = page[page.length - 1];
     return {
@@ -93,6 +104,7 @@ export class SnapshotService {
       head: asVersion(head),
       rows: page.map((r) => ({ entity: r.entity, id: r.id, siteId: r.site_id, data: r.data })),
       next: rows.length > query.limit && last ? { siteId: last.site_id, entity: last.entity, id: last.id } : null,
+      sites,
     };
   }
 }

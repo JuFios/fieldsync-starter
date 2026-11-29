@@ -14,7 +14,7 @@ import { CLIENT_ID } from './support/ids';
 
 const SITE = '33333333-3333-4333-8333-333333333333';
 const TICKET = '00000000-0000-4000-8000-000000000001';
-const EMPTY: SnapshotPage = { watermark: asVersion(0), head: asVersion(0), rows: [], next: null };
+const EMPTY: SnapshotPage = { watermark: asVersion(0), head: asVersion(0), sites: [SITE], rows: [], next: null };
 
 /** Storage that records every write, so a test can see what a disposed client still writes. */
 class RecordingStorage extends MemoryStorage {
@@ -62,6 +62,7 @@ describe('a disposed client', () => {
           hasMore: false,
           lastMutationId: asMutationId(1),
           head: asVersion(0),
+          sites: [SITE],
         }),
       snapshot: () => Promise.resolve(EMPTY),
     };

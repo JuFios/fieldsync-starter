@@ -65,6 +65,7 @@ describe('IdbSyncStorage', () => {
         nextMutationId: 1,
         updateRequired: null,
         retiring: null,
+        sites: null,
       },
       base: new Map(),
       pending: [],
@@ -78,7 +79,7 @@ describe('IdbSyncStorage', () => {
     await first.ensureClientId(CLIENT_ID);
     const queued = await first.enqueue({ name: 'ticket.create', args: { id: ticket(1) }, queuedAt: 't0' });
     await first.commit({
-      meta: { cursor: asVersion(9), lastMutationId: 0 },
+      meta: { cursor: asVersion(9), sites: [SITE], lastMutationId: 0 },
       base: { put: [['ticket/x', { id: 'x' }]] },
       rejections: { add: [{ mutation: queued.mutation, code: 'NOT_FOUND', message: 'gone' }] },
     });
@@ -86,7 +87,7 @@ describe('IdbSyncStorage', () => {
 
     const second = await open(name);
     const state = await second.load();
-    expect(state.meta).toMatchObject({ clientId: CLIENT_ID, cursor: 9, nextMutationId: 2 });
+    expect(state.meta).toMatchObject({ clientId: CLIENT_ID, cursor: 9, sites: [SITE], nextMutationId: 2 });
     expect(state.base).toEqual(new Map([['ticket/x', { id: 'x' }]]));
     expect(state.pending).toEqual([queued]);
     expect(state.rejections).toEqual([
@@ -196,7 +197,9 @@ describe('IdbSyncStorage', () => {
   });
 
   describe('the original client in localStorage', () => {
-    it('takes its client id and continues after its last mutation id, but not its rows', async () => {
+    // Its keys were shared by every user of the browser: neither its id nor its rows can be told to
+    // belong to the user signing in, and it kept no queue. Nothing is taken; the keys are removed.
+    it('takes nothing of it, neither its client id nor its rows, and removes it', async () => {
       const legacy = legacyStore({
         fs_client_id: LEGACY_ID,
         fs_state: JSON.stringify({ cursor: 12, lastMutationId: 7, base: { 'ticket/x': { id: 'x' } } }),
@@ -204,51 +207,58 @@ describe('IdbSyncStorage', () => {
       });
       const storage = await open(fresh(), { legacy: localStorageLegacy(legacy) });
       const state = await storage.load();
-      expect(state.meta).toMatchObject({ clientId: LEGACY_ID, cursor: null, lastMutationId: 7, nextMutationId: 8 });
+      expect(state.meta).toMatchObject({
+        clientId: null,
+        cursor: null,
+        sites: null,
+        lastMutationId: 0,
+        nextMutationId: 1,
+      });
       expect(state.base).toEqual(new Map());
-      // Imported, then removed; the token is not the storage's business.
+      // The token is not the storage's business.
       expect([...legacy.data.keys()]).toEqual(['fs_token']);
     });
 
-    it('imports once: a second open finds nothing to import', async () => {
-      const name = fresh();
-      const legacy = legacyStore({ fs_client_id: LEGACY_ID, fs_state: JSON.stringify({ lastMutationId: 3 }) });
-      (await open(name, { legacy: localStorageLegacy(legacy) })).close();
-      legacy.data.set('fs_client_id', '11111111-1111-4111-8111-111111111111');
-      const state = await (await open(name, { legacy: localStorageLegacy(legacy) })).load();
-      expect(state.meta.clientId).toBe(LEGACY_ID);
-    });
-
-    it.each([
-      [
-        'a damaged state',
-        { fs_client_id: LEGACY_ID, fs_state: '{not json' },
-        { clientId: LEGACY_ID, lastMutationId: 0 },
-      ],
-      [
-        'an id that is not a UUID',
-        { fs_client_id: 'c1', fs_state: '{"lastMutationId":4}' },
-        { clientId: null, lastMutationId: 4 },
-      ],
-      ['a negative last id', { fs_state: '{"lastMutationId":-1}' }, { clientId: null, lastMutationId: 0 }],
-      [
-        'a last id that no mutation id can follow',
-        { fs_state: `{"lastMutationId":${Number.MAX_SAFE_INTEGER}}` },
-        { clientId: null, lastMutationId: 0, nextMutationId: 1 },
-      ],
-      [
-        'an id in upper case (the same UUID)',
-        { fs_client_id: LEGACY_ID.toUpperCase() },
-        { clientId: LEGACY_ID, lastMutationId: 0 },
-      ],
-    ])('copes with %s', async (_case, entries, expected) => {
-      const storage = await open(fresh(), { legacy: localStorageLegacy(legacyStore(entries)) });
-      expect((await storage.load()).meta).toMatchObject(expected);
+    it('removes entries that are damaged as well', async () => {
+      const legacy = legacyStore({ fs_client_id: 'c1', fs_state: '{not json' });
+      await open(fresh(), { legacy: localStorageLegacy(legacy) });
+      expect([...legacy.data.keys()]).toEqual([]);
     });
 
     it('starts empty when there was no original client', async () => {
       const storage = await open(fresh(), { legacy: localStorageLegacy(legacyStore({})) });
       expect((await storage.load()).meta).toMatchObject({ clientId: null, lastMutationId: 0 });
+    });
+  });
+
+  describe('local schema 2 (sites the rows cover)', () => {
+    it('makes a state stored by schema 1 reload from a snapshot, keeping its queue', async () => {
+      const name = fresh();
+      const v1 = await open(name, { version: 1 });
+      await v1.ensureClientId(CLIENT_ID);
+      const queued = await v1.enqueue({ name: 'ticket.create', args: { id: ticket(1) }, queuedAt: 't0' });
+      // Schema 1 kept no sites; its rows may be of sites the user never could access (F-07).
+      await v1.commit({
+        meta: { cursor: asVersion(9), lastMutationId: 0 },
+        base: { put: [['ticket/x', { id: 'x' }]] },
+      });
+      v1.close();
+
+      const v2 = await open(name);
+      const state = await v2.load();
+      expect(state.meta).toMatchObject({ clientId: CLIENT_ID, cursor: null, sites: null, nextMutationId: 2 });
+      expect(state.pending).toEqual([queued]);
+    });
+
+    it('reads stored sites that are not a list of ids as no state', async () => {
+      const name = fresh();
+      const storage = await open(name);
+      await storage.commit({ meta: { cursor: asVersion(4), sites: [SITE] } });
+      storage.close();
+      const raw = await openDB(name, LOCAL_SCHEMA_VERSION);
+      await raw.put('meta', { ...((await raw.get('meta', 'state')) as object), sites: 'all' }, 'state');
+      raw.close();
+      expect((await (await open(name)).load()).meta).toMatchObject({ cursor: null, sites: null });
     });
   });
 
@@ -269,7 +279,7 @@ describe('IdbSyncStorage', () => {
       const name = fresh();
       const closed: StorageClosedReason[] = [];
       await open(name, { onClosed: (reason) => closed.push(reason) });
-      // A newer app: its schema is one version up (raw IndexedDB, since this code knows no step 1 → 2).
+      // A newer app: its schema is one version up (raw IndexedDB, since this code knows no step beyond its own schema).
       const newer = await openDB(name, LOCAL_SCHEMA_VERSION + 1);
       expect(closed).toEqual(['superseded']);
       newer.close();
@@ -280,7 +290,7 @@ describe('IdbSyncStorage', () => {
       const first = await open(name);
       await first.enqueue({ name: 'ticket.create', args: { id: ticket(1) }, queuedAt: 't0' });
       first.close();
-      // A newer app upgraded the database (raw IndexedDB: this code knows no step 1 → 2).
+      // A newer app upgraded the database (raw IndexedDB: this code knows no step beyond its own schema).
       (await openDB(name, LOCAL_SCHEMA_VERSION + 1)).close();
 
       const refused = await IdbSyncStorage.open(name).then(
@@ -352,10 +362,10 @@ describe('IdbSyncStorage', () => {
           pulls += 1;
           const changes = pulls === 1 ? [] : page();
           const head = asVersion(changes.at(-1)?.version ?? from);
-          return Promise.resolve({ changes, nextCursor: head, hasMore: false, lastMutationId: 0, head });
+          return Promise.resolve({ changes, nextCursor: head, hasMore: false, lastMutationId: 0, head, sites: [SITE] });
         },
         snapshot: (): Promise<SnapshotPage> =>
-          Promise.resolve({ watermark: asVersion(0), head: asVersion(0), rows: [], next: null }),
+          Promise.resolve({ watermark: asVersion(0), head: asVersion(0), sites: [SITE], rows: [], next: null }),
       };
     }
     const change = (version: number, id: string, data: Record<string, unknown> | null): Change => ({
@@ -437,9 +447,10 @@ describe('IdbSyncStorage', () => {
           hasMore: false,
           lastMutationId: asMutationId(1),
           head: asVersion(0),
+          sites: [SITE],
         }),
       snapshot: (): Promise<SnapshotPage> =>
-        Promise.resolve({ watermark: asVersion(0), head: asVersion(0), rows: [], next: null }),
+        Promise.resolve({ watermark: asVersion(0), head: asVersion(0), sites: [SITE], rows: [], next: null }),
     };
     const after = new SyncClient({ clientId: CLIENT_ID, transport: online, storage: await open(name) });
     try {

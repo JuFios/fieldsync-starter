@@ -58,6 +58,7 @@ const VALID: Record<MutatorName, Record<string, unknown>> = {
   'ticket.update': { id: TICKET, siteId: SITE, title: 'Renamed', description: '' },
   'ticket.setStatus': { id: TICKET, siteId: SITE, from: 'open', to: 'in_progress' },
   'ticket.delete': { id: TICKET, siteId: SITE },
+  'ticket.move': { id: TICKET, siteId: SITE, toSiteId: '66666666-6666-4666-8666-666666666666' },
   'part.add': { id: NEW_ID, ticketId: TICKET, siteId: SITE, name: 'Valve', quantity: 1 },
   'part.adjust': { id: PART, siteId: SITE, delta: 1 },
 };
@@ -69,7 +70,7 @@ describe('mutator arguments the server cannot store', () => {
   });
 
   it.each(NAMES)('%s rejects ids that are not UUIDs', (name) => {
-    const idFields = ['id', 'siteId', 'ticketId'].filter((field) => field in VALID[name]);
+    const idFields = ['id', 'siteId', 'ticketId', 'toSiteId'].filter((field) => field in VALID[name]);
     const outcomes = idFields.map((field) => [field, outcome(name, { ...VALID[name], [field]: 'north-plant' })]);
     expect(outcomes).toEqual(idFields.map((field) => [field, 'BAD_ARGS']));
   });

@@ -7,6 +7,7 @@ import type {
   Row,
   TicketStatus,
 } from './types';
+import { MAX_PART_QUANTITY } from './types';
 
 /** A mutator refuses the mutation; the server records it, the client shows it. */
 export class MutationRejected extends Error {
@@ -89,6 +90,13 @@ export const ALLOWED_TRANSITIONS: Readonly<Record<TicketStatus, readonly TicketS
   done: ['open'],
   cancelled: [],
 };
+
+/** The steps the state machine allows from `status`; none for a value that is not a status. */
+function stepsFrom(status: unknown): readonly TicketStatus[] {
+  return typeof status === 'string' && Object.hasOwn(ALLOWED_TRANSITIONS, status)
+    ? ALLOWED_TRANSITIONS[status as TicketStatus]
+    : [];
+}
 
 /**
  * Rejects strings Postgres cannot store, so the client rejects them exactly like the server would:
@@ -186,6 +194,12 @@ interface DeleteArgs {
   id: string;
   siteId: string;
 }
+/** Moves a ticket, with all its parts, from its site (`siteId`, as the user saw it) to `toSiteId`. */
+interface MoveArgs {
+  id: string;
+  siteId: string;
+  toSiteId: string;
+}
 interface PartAddArgs {
   id: string;
   ticketId: string;
@@ -247,6 +261,8 @@ export const MUTATORS: Record<MutatorName, MutatorDef> = {
         const verb = conflicts.length === 1 ? 'was' : 'were';
         throw rejectWith('FIELD_CONFLICT', `${names} ${verb} changed by someone else`, { fields: conflicts });
       }
+      // The ticket holds what the user typed already: a mutation that changes nothing writes nothing.
+      if (fields.every((field) => changes[field] === String(ticket[field]))) return;
       tx.put('ticket', a.id, { ...ticket, ...changes, updatedAt: tx.now() });
     },
   }),
@@ -257,6 +273,10 @@ export const MUTATORS: Record<MutatorName, MutatorDef> = {
       uuids(a, 'id', 'siteId');
       const ticket = tx.get('ticket', a.id);
       if (!ticket) throw new MutationRejected('NOT_FOUND', 'Ticket no longer exists');
+      // Someone made the same step first (or reached the same status another way): the ticket is
+      // where the user wanted it, which is no conflict, as for an edit that writes the stored value.
+      // The step itself must still be one the state machine has.
+      if (ticket.status === a.to && stepsFrom(a.from).includes(a.to)) return;
       if (ticket.status !== a.from) {
         const current = ticket.status as TicketStatus;
         throw rejectWith('STATUS_CONFLICT', `Status is now "${current}"`, {
@@ -277,7 +297,7 @@ export const MUTATORS: Record<MutatorName, MutatorDef> = {
 
   'ticket.delete': def<DeleteArgs>({
     reads: (a) => [{ entity: 'ticket', id: a.id }],
-    // A ticket's parts go with it, so no part outlives its ticket (F-31).
+    // A ticket's parts go with it, so no part outlives its ticket.
     partsOf: (a) => (typeof a.id === 'string' ? a.id : undefined),
     apply(tx, a) {
       uuids(a, 'id', 'siteId');
@@ -287,14 +307,29 @@ export const MUTATORS: Record<MutatorName, MutatorDef> = {
     },
   }),
 
+  'ticket.move': def<MoveArgs>({
+    reads: (a) => [{ entity: 'ticket', id: a.id }],
+    // Its parts move with it, in the same mutation: a part left behind would stay visible to the old
+    // site and out of reach of the new one.
+    partsOf: (a) => (typeof a.id === 'string' ? a.id : undefined),
+    apply(tx, a) {
+      uuids(a, 'id', 'siteId', 'toSiteId');
+      const ticket = tx.get('ticket', a.id);
+      if (!ticket) throw new MutationRejected('NOT_FOUND', 'Ticket no longer exists');
+      if (ticket.siteId === a.toSiteId) return;
+      tx.put('ticket', a.id, { ...ticket, siteId: a.toSiteId, updatedAt: tx.now() });
+      for (const part of tx.partsOf(a.id)) tx.put('part', String(part.id), { ...part, siteId: a.toSiteId });
+    },
+  }),
+
   'part.add': def<PartAddArgs>({
     reads: (a) => [{ entity: 'ticket', id: a.ticketId }],
     apply(tx, a) {
       uuids(a, 'id', 'ticketId', 'siteId');
       const ticket = tx.get('ticket', a.ticketId);
       if (!ticket) throw new MutationRejected('NOT_FOUND', 'Ticket no longer exists');
-      if (!Number.isInteger(a.quantity) || a.quantity < 1 || a.quantity > 1000) {
-        throw new MutationRejected('BAD_ARGS', 'quantity must be an integer from 1 to 1000');
+      if (!Number.isInteger(a.quantity) || a.quantity < 1 || a.quantity > MAX_PART_QUANTITY) {
+        throw new MutationRejected('BAD_ARGS', `quantity must be an integer from 1 to ${MAX_PART_QUANTITY}`);
       }
       tx.insert('part', a.id, {
         id: a.id,
@@ -312,13 +347,25 @@ export const MUTATORS: Record<MutatorName, MutatorDef> = {
       uuids(a, 'id', 'siteId');
       const part = tx.get('part', a.id);
       if (!part) throw new MutationRejected('NOT_FOUND', 'Part no longer exists');
-      if (!Number.isInteger(a.delta) || Math.abs(a.delta) > 1000) {
-        throw new MutationRejected('BAD_ARGS', 'delta must be an integer between -1000 and 1000');
+      if (!Number.isInteger(a.delta) || Math.abs(a.delta) > MAX_PART_QUANTITY) {
+        throw new MutationRejected(
+          'BAD_ARGS',
+          `delta must be an integer between -${MAX_PART_QUANTITY} and ${MAX_PART_QUANTITY}`,
+        );
       }
+      // An adjustment by nothing changes nothing, and writes nothing.
+      if (a.delta === 0) return;
       const stored = part.quantity as number;
       const quantity = stored + a.delta;
       if (quantity < 0) {
         throw rejectWith('NEGATIVE_QUANTITY', 'Quantity cannot go below zero', { quantity: stored, delta: a.delta });
+      }
+      if (quantity > MAX_PART_QUANTITY) {
+        throw rejectWith('QUANTITY_TOO_LARGE', `Quantity cannot go above ${MAX_PART_QUANTITY}`, {
+          quantity: stored,
+          delta: a.delta,
+          max: MAX_PART_QUANTITY,
+        });
       }
       tx.put('part', a.id, { ...part, quantity });
     },

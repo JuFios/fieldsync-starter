@@ -1,5 +1,6 @@
 import { Catch, HttpException, HttpStatus, Logger, type ArgumentsHost, type ExceptionFilter } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
+import { isTransient, RETRY_AFTER_SECONDS } from './db-errors';
 
 /** The media type of every error answer (RFC 9457, section 3). */
 export const PROBLEM_JSON = 'application/problem+json';
@@ -13,6 +14,7 @@ export const PROBLEM_CODES = [
   'CONFLICT',
   'MUTATION_OUT_OF_ORDER',
   'CLIENT_RETIRED',
+  'CLIENT_FORBIDDEN',
   'RESET_REQUIRED',
   'CLIENT_UPDATE_REQUIRED',
   'SERVER_UPDATE_REQUIRED',
@@ -79,6 +81,16 @@ const TITLES: Partial<Record<number, string>> = {
 };
 
 /**
+ * The 503 answer for a transient failure. By default nothing of the failed work was applied; a caller
+ * whose work was partly done says what was (`detail`).
+ */
+export function retryLater(
+  detail = 'The database is busy or unavailable; nothing was applied, retry later',
+): ProblemException {
+  return new ProblemException(HttpStatus.SERVICE_UNAVAILABLE, 'TRANSIENT', detail, undefined, RETRY_AFTER_SECONDS);
+}
+
+/**
  * An error of the body parser (it sets `type` and `status`, see the body-parser documentation).
  * Invalid JSON never gets here: Nest turns its SyntaxError into a BadRequestException.
  */
@@ -90,7 +102,7 @@ function bodyParserError(e: unknown): { status: number; type: string } | undefin
 }
 
 /** The problem an exception is answered with, and the Retry-After it needs, if any. */
-export function problemOf(exception: unknown): { problem: Problem; retryAfterSeconds?: number } {
+export function problemOf(exception: unknown): { problem: Problem; retryAfterSeconds?: number | undefined } {
   const make = (status: number, code: ProblemCode, detail: string, extra: Partial<Problem> = {}): Problem => ({
     type: 'about:blank',
     title: TITLES[status] ?? 'Error',
@@ -124,6 +136,13 @@ export function problemOf(exception: unknown): { problem: Problem; retryAfterSec
     return {
       problem: make(parser.status, CODE_BY_STATUS[parser.status] ?? 'BAD_REQUEST', 'The request body cannot be read'),
     };
+  }
+  // The services answer transient failures of their own work themselves; this covers every other
+  // step that reads the database, such as the authentication guard and /me: a lock wait or a lost
+  // connection there is no failure of the server either, and the client should retry.
+  if (isTransient(exception)) {
+    const transient = retryLater();
+    return problemOf(transient);
   }
   return { problem: make(500, 'INTERNAL', 'The server could not handle the request') };
 }

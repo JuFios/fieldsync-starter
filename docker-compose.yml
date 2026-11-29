@@ -56,6 +56,8 @@ services:
       PORT: 3001
       DATABASE_URL: postgres://${POSTGRES_USER:-fieldsync}:${POSTGRES_PASSWORD:-fieldsync}@postgres:5432/${POSTGRES_DB:-fieldsync}
       SEED_DEMO: ${SEED_DEMO:-true}
+      # The web app's origin as the browser sees it.
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:${WEB_PORT:-3000}}
     depends_on:
       migrate:
         condition: service_completed_successfully

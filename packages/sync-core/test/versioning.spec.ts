@@ -143,9 +143,11 @@ describe('the indicator', () => {
               hasMore: false,
               lastMutationId: 0,
               head: asVersion(cursor),
+              sites: [SITE],
             })
           : Promise.reject(new Error('offline')),
-      snapshot: () => Promise.resolve({ watermark: asVersion(0), head: asVersion(0), rows: [], next: null }),
+      snapshot: () =>
+        Promise.resolve({ watermark: asVersion(0), head: asVersion(0), sites: [SITE], rows: [], next: null }),
     };
     const c = client(server, new MemoryStorage());
     await c.sync();
@@ -164,23 +166,29 @@ describe('the indicator', () => {
 });
 
 /**
- * A server that lost mutations of client OLD_ID after 2 (it expects 3, the client sends 4): it
- * answers 409 until the id is retired, then serves the new id.
+ * A server that handled mutations 1 and 2 of OLD_ID and misses the rest. As the real one, it answers
+ * a copy of a handled mutation with its stored outcome (`outcomes`, by mutation id; `duplicate`
+ * otherwise), also under a retired id, and refuses anything new under a retired id with 410.
  */
 class GapServer implements Transport {
   readonly pushes: PushRequest[] = [];
   readonly retired: ClientId[] = [];
   private readonly last = new Map<ClientId, LastMutationId>([[OLD_ID, asMutationId(2)]]);
 
+  constructor(private readonly outcomes: ReadonlyMap<number, PushResponse['results'][number]> = new Map()) {}
+
   push(req: PushRequest): Promise<PushResponse> {
     this.pushes.push(structuredClone(req));
-    if (this.retired.includes(req.clientId)) {
-      return Promise.reject(new TransportError(410, 'CLIENT_RETIRED', 'retired', { lastMutationId: 2 }));
-    }
     const last = this.last.get(req.clientId) ?? 0;
     const results: PushResponse['results'] = [];
     for (const m of req.mutations) {
-      if (m.id <= last) continue;
+      if (m.id <= last) {
+        if (req.clientId === OLD_ID) results.push(this.outcomes.get(m.id) ?? { id: m.id, status: 'duplicate' });
+        continue;
+      }
+      if (this.retired.includes(req.clientId)) {
+        return Promise.reject(new TransportError(410, 'CLIENT_RETIRED', 'retired', { lastMutationId: last }));
+      }
       if (m.id !== (this.last.get(req.clientId) ?? 0) + 1) {
         return Promise.reject(new TransportError(409, 'MUTATION_OUT_OF_ORDER', 'gap', { expected: last + 1 }));
       }
@@ -197,11 +205,12 @@ class GapServer implements Transport {
       hasMore: false,
       lastMutationId: 0,
       head: asVersion(cursor),
+      sites: [SITE],
     });
   }
 
   snapshot() {
-    return Promise.resolve({ watermark: asVersion(0), head: asVersion(0), rows: [], next: null });
+    return Promise.resolve({ watermark: asVersion(0), head: asVersion(0), sites: [SITE], rows: [], next: null });
   }
 
   retire(clientId: ClientId) {
@@ -253,6 +262,43 @@ describe('recovery from a 409', () => {
     const c = client(server, storage, new ManualClock(), [NEW_ID]);
     await c.sync();
     expect(server.pushes.at(-1)?.mutations.map((m) => m.args.title)).toEqual(['m4']);
+  });
+
+  it('shows a rejection the server gave under the old id, whose answer the client never got', async () => {
+    const storage = new MemoryStorage();
+    // The server handled 2 and rejected it; the answer was lost. 3 is missing, 4 is queued.
+    await queueUnder(storage, [2, 4]);
+    const rejected = {
+      id: asMutationId(2),
+      status: 'rejected',
+      code: 'NOT_FOUND',
+      message: 'Ticket no longer exists',
+    } as const;
+    const server = new GapServer(new Map([[2, rejected]]));
+    const c = client(server, storage, new ManualClock(), [NEW_ID]);
+    await c.sync();
+    // The copy is sent under the retired id once, after the retirement, to learn its outcome.
+    expect(server.pushes.map((p) => [p.clientId, p.mutations.map((m) => m.id)])).toEqual([
+      [OLD_ID, [2, 4]],
+      [OLD_ID, [2]],
+      [NEW_ID, [1]],
+    ]);
+    expect(c.rejections.map((r) => [r.mutation.args.title, r.code])).toEqual([['m2', 'NOT_FOUND']]);
+    expect({ status: c.status, pending: c.pendingCount }).toEqual({ status: 'idle', pending: 0 });
+    // Stored: a reload shows the rejection too.
+    expect((await storage.load()).rejections.map((r) => r.code)).toEqual(['NOT_FOUND']);
+  });
+
+  it('takes a handled mutation whose outcome the server no longer keeps as applied, and sends it to nobody again', async () => {
+    const storage = new MemoryStorage();
+    await queueUnder(storage, [2, 4]);
+    const server = new GapServer();
+    const c = client(server, storage, new ManualClock(), [NEW_ID]);
+    await c.sync();
+    expect(c.rejections).toEqual([]);
+    expect(
+      server.pushes.filter((p) => p.clientId === NEW_ID).flatMap((p) => p.mutations.map((m) => m.args.title)),
+    ).toEqual(['m4']);
   });
 
   it('finishes a recovery a reload interrupted before the old id was retired', async () => {

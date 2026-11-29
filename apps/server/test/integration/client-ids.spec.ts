@@ -6,7 +6,7 @@ import {
   type PushResponse,
   asMutationId,
 } from '@fieldsync/sync-core';
-import { precondition } from '@fieldsync/test-kit';
+import { firstOf, precondition } from '@fieldsync/test-kit';
 import { Db } from '../../src/db';
 import { applyMutation } from '../../src/server-tx';
 import type { TestUser } from '../support/fixtures';
@@ -47,7 +47,7 @@ describeWithDb('client-generated ids', () => {
     const { rows } = await ctx.db.query<{ n: string }>(`SELECT count(*) AS n FROM change_log WHERE entity_id = $1`, [
       id,
     ]);
-    return Number(rows[0].n);
+    return Number(firstOf(rows).n);
   }
 
   /** A South ticket and a technician who can access North only. */
@@ -150,8 +150,10 @@ describeWithDb('client-generated ids', () => {
 
   it('rejects a create whose id is taken with ID_CONFLICT', async () => {
     const { north, id, techNorth } = await southTicketAndNorthTech();
-    const user = { id: techNorth.id, role: techNorth.role };
-    const attempt = ctx.server.app.get(Db).tx((c) => applyMutation(c, user, create(id, north, 'Hijacked'), new Date()));
+    expect(techNorth.role).toBe('technician');
+    const attempt = ctx.server.app
+      .get(Db)
+      .tx((c) => applyMutation(c, [north], create(id, north, 'Hijacked'), new Date()));
     await expect(attempt).rejects.toEqual(expect.any(MutationRejected));
     await expect(attempt).rejects.toMatchObject({ code: 'ID_CONFLICT' });
   });

@@ -94,6 +94,8 @@ export function stepArb(profile: Profile): fc.Arbitrary<Step> {
     tab: fc.record({ kind: fc.constant('tab' as const), client }),
     poke: fc.record({ kind: fc.constant('poke' as const), pick: fc.nat() }),
     'drop-stream': fc.record({ kind: fc.constant('drop-stream' as const), client }),
+    revoke: fc.record({ kind: fc.constant('revoke' as const), user: fc.nat(), site: fc.nat() }),
+    grant: fc.record({ kind: fc.constant('grant' as const), user: fc.nat(), site: fc.nat() }),
   };
   const kinds = (Object.entries(profile.stepWeights) as Array<[Step['kind'], number]>).filter(([, w]) => w > 0);
   return fc.oneof(...kinds.map(([kind, weight]) => ({ weight, arbitrary: byKind[kind] })));
@@ -109,6 +111,6 @@ export function commandsArb(profile: Profile, replayPath?: string): fc.Arbitrary
   return fc.commands([stepArb(profile).map((step) => new StepCommand(step))], {
     maxCommands: profile.maxCommands,
     size: 'max',
-    replayPath,
+    ...(replayPath === undefined ? {} : { replayPath }),
   });
 }

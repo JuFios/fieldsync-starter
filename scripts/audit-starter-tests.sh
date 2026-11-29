@@ -11,8 +11,8 @@
 #   - the replacement test against the same sabotage (it must fail), and
 #   - the replacement test against the intact code (it must pass: its failure comes from the
 #     sabotage, not from a broken harness).
-# F-04 needs no edit: the starter code itself breaks the behaviour its test names (F-08). F-06 is a
-# count: the starter's todo tests never ran.
+# F-04 needs no edit: the starter code itself breaks the behaviour its test names (F-08). The two
+# `it.todo` are a count: the starter's todo tests never ran.
 #
 # A result counts only if tests ran. Jest also exits with success when a name filter matches no
 # test, and with failure when a suite does not compile: neither says anything about the behaviour.
@@ -203,7 +203,7 @@ access_starter=$(run_jest "$starter/apps/server" test/access.spec.ts)
 access_stored=$(run_jest "$replacement/apps/server" --selectProjects integration --testPathPattern write-access)
 access_known=$(known_defects 'F-08')
 
-# F-06: the todo tests never run, so any implementation "passes" them.
+# The todo tests never run, so any implementation "passes" them.
 todo_starter=$(run_jest "$starter/packages/sync-core" test/client.spec.ts)
 todo=$(report 'r.numTodoTests')
 todo_replacement=$(run_jest "$replacement/packages/sync-core" test/client.spec.ts -t 'reload|two tabs')
@@ -215,7 +215,7 @@ echo "|---|---|---|---|---|---|"
 printf '%s\n' "${rows[@]}"
 echo
 echo "F-04: no sabotage; the starter code lets a technician change another site's ticket (F-08). The starter access.spec: $access_starter; tests of the stored row that reproduce the defect: $access_known."
-echo "F-06: the starter client.spec reports $todo todo tests (never executed); the replacement runs $todo_known known-defect tests that assert the behaviour."
+echo "The two it.todo: the starter client.spec reports $todo todo tests (never executed); the replacement runs $todo_known tests that assert the behaviour."
 
 failed=0
 for row in "${rows[@]}"; do

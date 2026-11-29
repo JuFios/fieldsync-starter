@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import {
   asLastMutationId,
   asVersion,
@@ -7,11 +7,23 @@ import {
   type LastMutationId,
   type PullResponse,
 } from '@fieldsync/sync-core';
-import { accessibleSites } from './access';
+import { AccessService, clientForbidden } from './access';
 import type { AuthUser } from './auth';
-import { Db, type TxSql } from './db';
-import { isTransient, retryLater } from './db-errors';
-import { resetRequired } from './log-floor';
+import { Db, onlyRow, type TxSql } from './db';
+import { isTransient } from './db-errors';
+import { retryLater } from './problem';
+import { aheadOfLog, resetRequired } from './log-floor';
+
+/**
+ * A page of the log for some sites: changes after the cursor ($1) up to the head ($2) of the sites
+ * $3, at most $4. Served by the primary key or by `change_log_site_version_idx`, as the planner
+ * finds cheaper (README, Indexes; checked by `indexes.spec.ts`).
+ */
+export const PULL_PAGE_SQL = `SELECT version, site_id, entity, entity_id, op, data
+  FROM change_log
+ WHERE version > $1 AND version <= $2 AND site_id = ANY($3::uuid[])
+ ORDER BY version
+ LIMIT $4`;
 
 interface LogRow {
   version: string;
@@ -24,7 +36,12 @@ interface LogRow {
 
 @Injectable()
 export class PullService {
-  constructor(private readonly db: Db) {}
+  private readonly logger = new Logger(PullService.name);
+
+  constructor(
+    private readonly db: Db,
+    private readonly access: AccessService,
+  ) {}
 
   /**
    * Up to `limit` changes after `cursor`, read with everything else in one read-only REPEATABLE READ
@@ -36,8 +53,9 @@ export class PullService {
    * is that snapshot's head: a client that pulls until its cursor reaches the head of its first page
    * stops after a bounded number of pages however fast others write.
    *
-   * Throws 410 RESET_REQUIRED when the cursor is below the floor of the log: the changes after it are
-   * partly collected, so the client has to reload its state from a snapshot (see SnapshotService).
+   * Throws 410 RESET_REQUIRED when the cursor is below the floor of the log (the changes after it are
+   * partly collected) or above its head (the database went back to an older state): either way the
+   * client has to reload its state from a snapshot (see SnapshotService).
    */
   pull(user: AuthUser, cursor: number, limit: number, clientId?: ClientId): Promise<PullResponse> {
     return this.db
@@ -57,22 +75,16 @@ export class PullService {
     const ends = await c.query<{ head: string; floor: string }>(
       `SELECT h.version AS head, f.version AS floor FROM log_head h, log_floor f WHERE h.id = 1 AND f.id = 1`,
     );
-    const headVersion = Number(ends.rows[0].head);
-    const floor = Number(ends.rows[0].floor);
+    const logEnds = onlyRow(ends, 'the head and floor of the log');
+    const headVersion = Number(logEnds.head);
+    const floor = Number(logEnds.floor);
     if (cursor < floor) throw resetRequired(floor);
-    const sites = await accessibleSites(c, user);
-    // Other sites' changes in incremental pulls are a known defect of the access control (F-07).
-    const siteFilter = cursor === 0 ? sites : null;
+    if (cursor > headVersion) throw aheadOfLog(floor, headVersion);
+    // Every page is filtered, whatever the cursor: the original filtered only the first one (F-07).
+    const sites = await this.access.sites(c, user);
 
     // One row more than the page tells whether more changes follow.
-    const { rows } = await c.query<LogRow>(
-      `SELECT version, site_id, entity, entity_id, op, data
-         FROM change_log
-        WHERE version > $1 AND version <= $2 AND ($3::uuid[] IS NULL OR site_id = ANY($3))
-        ORDER BY version
-        LIMIT $4`,
-      [cursor, headVersion, siteFilter, limit + 1],
-    );
+    const { rows } = await c.query<LogRow>(PULL_PAGE_SQL, [cursor, headVersion, sites, limit + 1]);
     const hasMore = rows.length > limit;
     const changes: Change[] = rows.slice(0, limit).map((r) => ({
       version: asVersion(Number(r.version)),
@@ -85,20 +97,28 @@ export class PullService {
 
     let lastMutationId: LastMutationId = 0;
     if (clientId) {
-      const res = await c.query<{ last_mutation_id: string }>(
-        `SELECT last_mutation_id FROM clients WHERE client_id = $1`,
+      const res = await c.query<{ last_mutation_id: string; user_id: string }>(
+        `SELECT last_mutation_id, user_id FROM clients WHERE client_id = $1`,
         [clientId],
       );
-      lastMutationId = res.rows.length ? asLastMutationId(Number(res.rows[0].last_mutation_id)) : 0;
+      const client = res.rows[0];
+      // Another user's client id is refused (F-33); one nobody has used yet has handled nothing.
+      if (client && client.user_id !== user.id) {
+        this.logger.warn(`User ${user.id} was refused client ${clientId}, which belongs to another user`);
+        throw clientForbidden(clientId);
+      }
+      lastMutationId = client ? asLastMutationId(Number(client.last_mutation_id)) : 0;
     }
 
     return {
       changes,
-      // Never backwards: a cursor beyond the head stays where it is (a reset log is a later change).
-      nextCursor: hasMore ? changes[changes.length - 1].version : asVersion(Math.max(cursor, headVersion)),
+      // A page with more after it is full, so it has a last change.
+      nextCursor: hasMore ? (changes.at(-1)?.version ?? asVersion(cursor)) : asVersion(headVersion),
       hasMore,
       lastMutationId,
       head: asVersion(headVersion),
+      // From this snapshot too: the client drops sites missing here and loads new ones (3.3.4).
+      sites,
     };
   }
 }

@@ -12,6 +12,7 @@ const LABELS: Record<SyncIndicator, string> = {
   loading: 'loading',
   error: 'cannot save on this device',
   'update-required': 'update required: reload the app',
+  unauthorized: 'not signed in: the server does not accept this token; sign out and sign in again',
 };
 
 export function StatusBar({ client }: { client: SyncClient }) {

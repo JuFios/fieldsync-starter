@@ -172,4 +172,23 @@ describeWithDb('the simulation binding of the real server', () => {
     await server.send(push([create(id), { id: 2, name: 'ticket.delete', args: { id, siteId: site } }], clientId));
     expect(await server.liveRows()).toEqual([]);
   });
+
+  it('replaces the sites of a technician, and the server answers with the new ones', async () => {
+    const south = randomUUID();
+    await server.reset({ sites: [...fixtures.sites, { id: south, name: 'South' }], users: [user] }, () => time);
+    const listed = async () => {
+      const res = await server.send({
+        method: 'GET',
+        path: '/sync/pull?cursor=0',
+        headers: { ...PROTOCOL, authorization: `Bearer ${user.token}` },
+      });
+      return (JSON.parse(res.body) as { sites: string[] }).sites;
+    };
+    await server.setAccess(user.id, [south]);
+    expect(await listed()).toEqual([south]);
+    await server.setAccess(user.id, []);
+    expect(await listed()).toEqual([]);
+    await server.setAccess(user.id, [site, south]);
+    expect(await listed()).toEqual([site, south].sort());
+  });
 });

@@ -19,9 +19,9 @@ export interface CheckOptions {
   /** Runs (generated scenarios) to try. */
   runs: number;
   /** fast-check path of one run to replay (`--path` printed by a failure) instead of searching. */
-  path?: string;
+  path?: string | undefined;
   /** fast-check's replay hint for the commands of that run (`replayPath`). */
-  replayPath?: string;
+  replayPath?: string | undefined;
   /**
    * Time the shrinker may spend on a failure, in ms. 0 reports the failure as found. Shrinking
    * resumes from the failure's seed and path, and fast-check skips what is left of it after the
@@ -38,7 +38,8 @@ export interface Failure {
   seed: number;
   /** fast-check path of the failing scenario: with `seed`, replays exactly that scenario. */
   path: string;
-  replayPath?: string;
+  /** Undefined when fast-check printed none. */
+  replayPath?: string | undefined;
   /** The run of the reported scenario (the shrunk one when shrinking ran). */
   result: RunResult;
   unexpected: readonly Violation[];
@@ -91,7 +92,7 @@ export async function checkProfile(options: CheckOptions): Promise<CheckReport> 
       },
       options.signal,
     ),
-    { seed, numRuns: options.runs, path: options.path, endOnFailure: true },
+    { seed, numRuns: options.runs, endOnFailure: true, ...(options.path === undefined ? {} : { path: options.path }) },
   );
   if (!search.failed) return { seed, results };
   if (search.errorInstance instanceof SimulationInterrupted) return { seed, results, interrupted: true };
