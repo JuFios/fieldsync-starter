@@ -48,6 +48,28 @@ describeWithDb('request limits', () => {
       expect((await ctx.api.get('/sync/pull?cursor=0&limit=1', a.token)).status).toBe(200);
     });
 
+    it('lets the count recover once the window has passed', async () => {
+      const site = await ctx.fixtures.site();
+      const tech = await ctx.fixtures.technician(site);
+      for (let i = 0; i < 4; i += 1) await ctx.api.get('/me', tech.token);
+      const refused = await ctx.api.get('/me', tech.token);
+      expect(refused.status).toBe(429);
+      await new Promise((resolve) => setTimeout(resolve, Number(refused.headers['retry-after']) * 1000 + 50));
+      expect((await ctx.api.get('/me', tech.token)).status).toBe(200);
+    });
+  });
+
+  describe('per user and group of routes, over a minute', () => {
+    // Per-minute windows, so that the counts cannot roll over while the test runs on a slow machine.
+    const ctx = useIntegration({ ...RATE_LIMITS_OFF, THROTTLE_WRITE_PER_MINUTE: '3', THROTTLE_READ_PER_MINUTE: '4' });
+
+    const push = (user: TestUser, clientId: string, id: number, siteId: string) =>
+      ctx.api.post(
+        '/sync/push',
+        { clientId, mutations: [{ id, name: 'ticket.create', args: createArgs(siteId) }] },
+        user.token,
+      );
+
     it('counts every route of a group against one limit: pull, snapshot and /me share the reads, push and retiring the writes', async () => {
       const site = await ctx.fixtures.site();
       const tech = await ctx.fixtures.technician(site);
@@ -69,16 +91,6 @@ describeWithDb('request limits', () => {
         (await ctx.api.request('DELETE', `/sync/clients/${randomUUID()}`, { token: other.token })).status,
       ];
       expect(writes).toEqual([201, 201, 200, 429]);
-    });
-
-    it('lets the count recover once the window has passed', async () => {
-      const site = await ctx.fixtures.site();
-      const tech = await ctx.fixtures.technician(site);
-      for (let i = 0; i < 4; i += 1) await ctx.api.get('/me', tech.token);
-      const refused = await ctx.api.get('/me', tech.token);
-      expect(refused.status).toBe(429);
-      await new Promise((resolve) => setTimeout(resolve, Number(refused.headers['retry-after']) * 1000 + 50));
-      expect((await ctx.api.get('/me', tech.token)).status).toBe(200);
     });
   });
 

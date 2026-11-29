@@ -10,6 +10,7 @@ import {
   type StreamEvent,
   type Transport,
 } from '../src';
+import { precondition } from '@fieldsync/test-kit';
 import { ManualClock } from './support/manual-clock';
 import { CLIENT_ID } from './support/ids';
 
@@ -75,24 +76,29 @@ class TokenServer implements Transport {
 /** Accepts the token, but its first stream is refused with 401 only once the test releases it. */
 class LateStreamRefusal extends TokenServer {
   private refuseNext = true;
-  private releaseRefusal: (() => void) | undefined;
+  /** Whether the first stream request has come in and waits for its answer. */
+  waiting = false;
+  private readonly refused: Promise<void>;
+  private release: () => void = () => undefined;
 
   constructor() {
     super();
     this.refusal = null;
+    this.refused = new Promise<void>((resolve) => {
+      this.release = resolve;
+    });
   }
 
-  /** Lets the first stream request end with its 401. */
+  /** Lets the first stream request end with its 401, whenever it came or comes in. */
   refuseNow(): void {
-    this.releaseRefusal?.();
+    this.release();
   }
 
   override async stream(onEvent: (event: StreamEvent) => void, init?: RequestOptions): Promise<void> {
     if (!this.refuseNext) return super.stream(onEvent, init);
     this.refuseNext = false;
-    await new Promise<void>((resolve) => {
-      this.releaseRefusal = resolve;
-    });
+    this.waiting = true;
+    await this.refused;
     throw new TransportError(401, 'UNAUTHORIZED', 'Unauthorized');
   }
 }
@@ -181,6 +187,8 @@ describe('a token the server does not accept', () => {
     const c = client(server, clock, true);
     await c.ready;
     await c.sync();
+    await settle();
+    precondition(server.waiting, 'the stream request did not start');
     expect(c.indicator).toBe('synced');
 
     // The answer to the stream's request, sent before that sync, arrives only now.
