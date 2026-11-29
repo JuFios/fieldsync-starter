@@ -56,7 +56,9 @@ import {
   type: ProblemDto,
 })
 @ApiServiceUnavailableResponse({
-  description: 'A client newer than the server (SERVER_UPDATE_REQUIRED, Retry-After): retry later.',
+  description:
+    'A client newer than the server (SERVER_UPDATE_REQUIRED), or a database failure that may pass, such as a lock ' +
+    'wait or a lost connection (TRANSIENT): nothing was applied; retry after Retry-After.',
   type: ProblemDto,
 })
 @ApiUnauthorizedResponse({ description: 'Missing or unknown bearer token.', type: ProblemDto })

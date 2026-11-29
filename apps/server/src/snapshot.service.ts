@@ -3,7 +3,8 @@ import { asVersion, type EntityName, type Row, type SnapshotKey, type SnapshotPa
 import { AccessService } from './access';
 import type { AuthUser } from './auth';
 import { Db, type TxSql } from './db';
-import { isTransient, retryLater } from './db-errors';
+import { isTransient } from './db-errors';
+import { retryLater } from './problem';
 import { aheadOfLog, resetRequired } from './log-floor';
 
 /** The first page of a snapshot of the sites $1, at most $2 rows (index `entities_snapshot_idx`). */

@@ -1,5 +1,6 @@
 import { Catch, HttpException, HttpStatus, Logger, type ArgumentsHost, type ExceptionFilter } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
+import { isTransient, RETRY_AFTER_SECONDS } from './db-errors';
 
 /** The media type of every error answer (RFC 9457, section 3). */
 export const PROBLEM_JSON = 'application/problem+json';
@@ -79,6 +80,17 @@ const TITLES: Partial<Record<number, string>> = {
   503: 'Service Unavailable',
 };
 
+/** The 503 answer for a transient failure: nothing of the failed work was applied. */
+export function retryLater(): ProblemException {
+  return new ProblemException(
+    HttpStatus.SERVICE_UNAVAILABLE,
+    'TRANSIENT',
+    'The database is busy or unavailable; nothing was applied, retry later',
+    undefined,
+    RETRY_AFTER_SECONDS,
+  );
+}
+
 /**
  * An error of the body parser (it sets `type` and `status`, see the body-parser documentation).
  * Invalid JSON never gets here: Nest turns its SyntaxError into a BadRequestException.
@@ -125,6 +137,13 @@ export function problemOf(exception: unknown): { problem: Problem; retryAfterSec
     return {
       problem: make(parser.status, CODE_BY_STATUS[parser.status] ?? 'BAD_REQUEST', 'The request body cannot be read'),
     };
+  }
+  // The services answer transient failures of their own work themselves; this covers every other
+  // step that reads the database, such as the authentication guard and /me: a lock wait or a lost
+  // connection there is no failure of the server either, and the client should retry.
+  if (isTransient(exception)) {
+    const transient = retryLater();
+    return problemOf(transient);
   }
   return { problem: make(500, 'INTERNAL', 'The server could not handle the request') };
 }

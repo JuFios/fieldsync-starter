@@ -7,7 +7,7 @@ import { describeWithDb, useIntegration } from '../support/integration';
 
 /** Every error answer is a problem (RFC 9457) with a code, on every route. */
 describeWithDb('error answers', () => {
-  const ctx = useIntegration({ JSON_BODY_LIMIT_BYTES: '1048576' });
+  const ctx = useIntegration({ JSON_BODY_LIMIT_BYTES: '1048576', DB_LOCK_TIMEOUT_MS: '200' });
   // Every request speaks the current protocol, so only the case under test makes it fail.
   const http = () =>
     request.agent(ctx.server.app.getHttpServer() as Server).set(PROTOCOL_HEADER, String(PROTOCOL_VERSION));
@@ -25,6 +25,31 @@ describeWithDb('error answers', () => {
         code: 'UNAUTHORIZED',
       },
     });
+  });
+
+  it('answers a database failure that may pass, anywhere in a request, with 503 TRANSIENT and Retry-After', async () => {
+    const tech = await ctx.fixtures.technician(await ctx.fixtures.site());
+    // The authentication guard reads the users table first: a lock held on it outlasts the server's
+    // lock timeout there, before any service runs (the test app's is DB_LOCK_TIMEOUT_MS=200).
+    const lock = await ctx.db.connect();
+    try {
+      await lock.query('BEGIN');
+      await lock.query('LOCK TABLE users IN ACCESS EXCLUSIVE MODE');
+      const res = await http().get('/me').set('authorization', `Bearer ${tech.token}`);
+      expect({
+        status: res.status,
+        retryAfter: res.headers['retry-after'],
+        code: (res.body as { code?: string }).code,
+      }).toEqual({
+        status: 503,
+        retryAfter: '1',
+        code: 'TRANSIENT',
+      });
+    } finally {
+      await lock.query('ROLLBACK');
+      lock.release();
+    }
+    expect((await http().get('/me').set('authorization', `Bearer ${tech.token}`)).status).toBe(200);
   });
 
   it('lists every invalid field of a request', async () => {

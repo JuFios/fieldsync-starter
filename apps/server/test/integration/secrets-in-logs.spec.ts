@@ -94,8 +94,7 @@ describeWithDb('secrets in the log', () => {
     try {
       await lock.query('BEGIN');
       await lock.query('LOCK TABLE users IN ACCESS EXCLUSIVE MODE');
-      // Whatever status the failure gets, the log line about it is what this test is after.
-      expect((await ctx.api.get('/me', other.token)).status).toBeGreaterThanOrEqual(500);
+      expect((await ctx.api.get('/me', other.token)).status).toBe(503);
     } finally {
       await lock.query('ROLLBACK');
       lock.release();

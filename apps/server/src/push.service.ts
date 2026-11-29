@@ -15,8 +15,8 @@ import { AccessService, clientForbidden } from './access';
 import type { AuthUser } from './auth';
 import { Clock } from './clock';
 import { Db, type TxSql } from './db';
-import { isTransient, retryLater } from './db-errors';
-import { ProblemException } from './problem';
+import { isTransient } from './db-errors';
+import { ProblemException, retryLater } from './problem';
 import { applyMutation, finishMutation, type LogEntry } from './server-tx';
 import { StreamService } from './stream.service';
 

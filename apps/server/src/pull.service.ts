@@ -10,7 +10,8 @@ import {
 import { AccessService, clientForbidden } from './access';
 import type { AuthUser } from './auth';
 import { Db, type TxSql } from './db';
-import { isTransient, retryLater } from './db-errors';
+import { isTransient } from './db-errors';
+import { retryLater } from './problem';
 import { aheadOfLog, resetRequired } from './log-floor';
 
 /**
