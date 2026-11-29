@@ -1966,11 +1966,24 @@ work.
 
 - **Runtime and framework versions are kept as they are** (Node 20, NestJS 10, Next.js 14) by
   decision; only the lockfile is new. Node 20 left long-term support in April 2026. `npm audit`
-  reports 20 known vulnerabilities (1 critical in `next`; high in `body-parser` and `multer`
-  through `@nestjs/platform-express`, and in `eslint-config-next`; moderate ones elsewhere). The
-  API has no multipart endpoints, so `multer` is never used; the JSON body limit is set explicitly
-  (`JSON_BODY_LIMIT_BYTES`). The upgrade path is Node 22 or 24 LTS, NestJS 11 and a current Next.js
-  release, each with its own change and the full test suite as the safety net.
+  reports 17 known vulnerabilities (1 critical in `next`; high in `multer` through
+  `@nestjs/platform-express`, in `lodash` and `js-yaml` through `@nestjs/swagger`, in `postcss`
+  and in `eslint-config-next`; moderate ones elsewhere). The server reaches none of the high ones:
+  - `body-parser` is raised to 1.20.9 with an npm `overrides` entry (NestJS 10 pins 1.20.4): before
+    it, one request with a compressed body and trailing bytes crashed the process, with no token
+    needed, since bodies are parsed before authentication (GHSA-27r3-jxmh-p828);
+  - the API has no multipart endpoints, so `multer` is never used; the JSON body limit is set
+    explicitly (`JSON_BODY_LIMIT_BYTES`);
+  - Swagger builds the API description from the code's decorators at start-up, so no input reaches
+    `lodash` or `js-yaml`; `postcss` and `eslint-config-next` run only at build time.
+
+  Of the flaws of `next`, the web app has none of the features most of them need (middleware,
+  rewrites, Server Actions, the Pages Router with i18n, WebSocket upgrades), and its image optimizer
+  is turned off (`images.unoptimized`, so `/_next/image` answers 404). What stays reachable is denial
+  of service of the web server through React Server Component requests, fixed only in Next.js 15: it
+  stops new page loads, not the API, the data or the pages already open, which work offline. The
+  upgrade path is Node 22 or 24 LTS, NestJS 11 and a current Next.js release, each with its own
+  change and the full test suite as the safety net.
 - `typeorm` is flagged (moderate) through its `glob` dependency's command-line tool, which is never
   run: migrations are listed explicitly, not globbed.
 - Docker base images use the `node:20.19-alpine` tag, not a digest. CI reports the images' known
