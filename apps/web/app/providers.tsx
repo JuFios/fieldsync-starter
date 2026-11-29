@@ -105,8 +105,8 @@ export function Providers({ children }: { children: ReactNode }) {
     };
     void (async () => {
       try {
-        // One database per user (F-40). The original client's id and last mutation id move into it
-        // from localStorage, where the token signed in now was stored next to them.
+        // One database per user. Nothing of the original client's localStorage entries is taken (they
+        // may be another user's); they are removed once the database exists.
         const name = await databaseNameFor(token);
         const storage = await IdbSyncStorage.open(name, {
           legacy: localStorageLegacy(localStorage),

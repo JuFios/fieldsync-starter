@@ -3,7 +3,7 @@ import { TicketsPage } from './support/tickets-page';
 import { expect, signIn, test } from './support/world';
 
 /**
- * Data of one user must not reach another user of the same browser (F-40): after the first user's
+ * Data of one user must not reach another user of the same browser: after the first user's
  * token is gone and a second user signs in, nothing of the first user's state is shown.
  */
 test("a user who signs in after another in the same browser sees none of the other's tickets", async ({

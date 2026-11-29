@@ -1,7 +1,7 @@
 import type { MigrationInterface, QueryRunner } from 'typeorm';
 
 /**
- * Deletes the parts the original `ticket.delete` left behind (F-31): live parts whose ticket is
+ * Deletes the parts the original `ticket.delete` left behind: live parts whose ticket is
  * deleted or missing. Like any deletion, each is published in the change log, with versions from
  * the log head, so clients that hold the part drop it on their next pull.
  *

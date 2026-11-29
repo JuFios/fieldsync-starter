@@ -414,7 +414,7 @@ export class SyncClient {
   private inFlight: Promise<void> | undefined;
   /**
    * A sync was asked for while one was running: run another once it ends. The running one may have
-   * read its pull page before the change that prompted the request committed (F-39).
+   * read its pull page before the change that prompted the request committed.
    */
   private again = false;
   private disposed = false;
@@ -748,7 +748,7 @@ export class SyncClient {
    * Runs one request with a signal that aborts when the client is disposed or stops syncing, or the
    * request takes longer than `requestTimeoutMs` (on the client's clock, so tests and the simulation
    * control it). A request that hangs (a half-open connection) then fails like a lost one, and the client retries
-   * instead of waiting forever (F-13). It resolves only while the client is alive: after `dispose()`
+   * instead of waiting forever. It resolves only while the client is alive: after `dispose()`
    * it rejects with {@link ClientDisposed}, even if the transport ignored the signal, so no later step
    * stores its answer.
    */
@@ -901,7 +901,7 @@ export class SyncClient {
   /**
    * Writes a change of the state, in one transaction. A disposed client writes nothing (its
    * successor may already own the storage); a write the storage refuses rejects with
-   * {@link StorageFailure} (F-38).
+   * {@link StorageFailure}.
    */
   private async commit(change: StateChange): Promise<void> {
     if (this.disposed) throw new ClientDisposed();
@@ -1207,7 +1207,7 @@ export class SyncClient {
       ? asLastMutationId(Math.max(this.lastMutationId, resp.lastMutationId))
       : this.lastMutationId;
     // Stored at once, with the last id the server handled: after a reload, ids continue after it, so
-    // a new mutation is never answered as a duplicate of an old one (F-32).
+    // a new mutation is never answered as a duplicate of an old one (F-30).
     await this.commitSynced({
       pending: { put: updated, delete: [...done] },
       rejections: { add: rejections },

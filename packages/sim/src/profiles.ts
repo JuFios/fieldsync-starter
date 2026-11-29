@@ -45,7 +45,7 @@ export const SIGNATURES = [
   'rejected-mutation-500',
   /** The server rejected a mutation with a code none of the profile's actions can cause. */
   'unexpected-rejection',
-  /** A client waits forever on a request that never completes (fixed: F-13, requests time out). */
+  /** A client waits forever on a request that never completes (the original client had no request timeout). */
   'stuck-request',
   /** A client never drained its queue for another reason. */
   'livelock',

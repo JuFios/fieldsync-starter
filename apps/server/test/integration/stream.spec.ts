@@ -39,7 +39,7 @@ function send(
 
 /**
  * The notification stream over real HTTP connections: subscribers go away with their connection
- * (F-35), an idle stream carries heartbeats (F-35), and shutdown is not held up by open streams (F-36)
+ * (F-35), an idle stream carries heartbeats (F-35), and shutdown is not held up by open streams (F-35)
  * nor cuts off a push in progress.
  */
 describeWithDb('GET /sync/stream', () => {

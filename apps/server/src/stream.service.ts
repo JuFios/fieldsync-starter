@@ -65,7 +65,7 @@ function sameSites(a: ReadonlySet<string>, b: readonly string[]): boolean {
  *
  * A stream whose client reads nothing for a whole heartbeat interval while writes back up is
  * dropped. Every stream ends when the application shuts down, so open streams never hold up
- * `app.close()` (F-36).
+ * `app.close()` (F-35).
  *
  * Access is checked again at every heartbeat (task 3.3.4): a stream whose token no longer signs its
  * user in ends; one whose sites changed gets a poke, so the client pulls and learns them (the pull

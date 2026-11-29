@@ -39,7 +39,7 @@ describeWithDb('the simulation finds the defects of the mutators when they are p
     expect(report.failure?.unexpected.length).toBeGreaterThan(0);
   }, 120_000);
 
-  it('makes one seed give two different traces when ticket.create reads the wall clock (F-20)', async () => {
+  it('makes one seed give two different traces when ticket.create reads the wall clock (F-19)', async () => {
     MUTATORS['ticket.create'] = {
       reads: (args) => original.reads(args),
       apply: (tx, args) =>

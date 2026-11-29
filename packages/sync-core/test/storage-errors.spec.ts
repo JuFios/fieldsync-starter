@@ -61,7 +61,7 @@ afterEach(() => {
   for (const c of clients.splice(0)) c.dispose();
 });
 
-/** A write to the client's storage that fails is reported, never taken for a stored state (F-38). */
+/** A write to the client's storage that fails is reported, never taken for a stored state. */
 describe('a failed write to storage', () => {
   it('is reported as a storage error instead of a synced state', async () => {
     const client = new SyncClient({ clientId: CLIENT_ID, transport, storage: new FullAfterQueueStorage() });

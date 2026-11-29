@@ -4,7 +4,7 @@ export const DATABASE_PREFIX = 'fieldsync-';
 /**
  * The name of the database of the user a token belongs to: the prefix and the SHA-256 of the token,
  * in hex. Each user (each token) gets a database of their own, so nobody signing in after another
- * user of the browser sees that user's rows or sends under their client id (F-40). The name works
+ * user of the browser sees that user's rows or sends under their client id. The name works
  * offline from the first sign-in, and does not contain the token.
  */
 export async function databaseNameFor(token: string): Promise<string> {

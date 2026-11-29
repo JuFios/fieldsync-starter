@@ -297,7 +297,7 @@ export const MUTATORS: Record<MutatorName, MutatorDef> = {
 
   'ticket.delete': def<DeleteArgs>({
     reads: (a) => [{ entity: 'ticket', id: a.id }],
-    // A ticket's parts go with it, so no part outlives its ticket (F-31).
+    // A ticket's parts go with it, so no part outlives its ticket.
     partsOf: (a) => (typeof a.id === 'string' ? a.id : undefined),
     apply(tx, a) {
       uuids(a, 'id', 'siteId');

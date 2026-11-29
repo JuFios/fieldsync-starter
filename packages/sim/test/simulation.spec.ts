@@ -141,7 +141,7 @@ describe('simulation engine (against the in-memory reference server)', () => {
     });
 
     it('reports a client that waits forever on a hung request (as one without a request timeout would)', async () => {
-      // No timeout, as in the client before F-13.
+      // No timeout, as in the original client.
       const forever = { requestTimeoutMs: Number.POSITIVE_INFINITY };
       expect(await signaturesIn('full', [], forever)).toContain('stuck-request');
     });

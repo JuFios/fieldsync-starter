@@ -3,7 +3,7 @@ import { CLIENT_ID } from './support/ids';
 
 /**
  * A notification that arrives while a sync is running must lead to another pull: the running one may
- * have read its page before the announced change committed (F-39).
+ * have read its page before the announced change committed.
  */
 describe('a notification during a sync', () => {
   it('makes the client pull again once the running sync ends', async () => {
