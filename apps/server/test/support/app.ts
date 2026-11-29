@@ -1,4 +1,4 @@
-import type { INestApplication } from '@nestjs/common';
+import type { INestApplication, LoggerService } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { configureApp } from '../../src/app.factory';
@@ -34,14 +34,17 @@ const TEST_ENV: Record<string, string> = {
  * Settings go through the production validation, built from TEST_ENV plus the test's overrides
  * instead of the process environment.
  */
-export async function startApp(databaseUrl: string, env: Record<string, string> = {}): Promise<RunningApp> {
+export async function startApp(
+  databaseUrl: string,
+  env: Record<string, string> = {},
+  /** Where the application's log goes; nowhere unless a test reads it. */
+  logger: LoggerService | false = false,
+): Promise<RunningApp> {
   const moduleRef = await Test.createTestingModule({
     imports: [await AppModule.forRoot({ ...TEST_ENV, ...env, DATABASE_URL: databaseUrl })],
   }).compile();
   // abortOnError: false makes Nest reject instead of aborting the Jest worker on a bootstrap error.
-  const app = configureApp(
-    moduleRef.createNestApplication<NestExpressApplication>({ logger: false, abortOnError: false }),
-  );
+  const app = configureApp(moduleRef.createNestApplication<NestExpressApplication>({ logger, abortOnError: false }));
   try {
     await app.init();
   } catch (err) {
