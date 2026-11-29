@@ -937,7 +937,7 @@ state.
 | A revoked site leaves the client | at the client's next pull page; an open stream pokes within one `STREAM_HEARTBEAT_MS` (default 15 s) | `pull-access.spec.ts`, `stream-access.spec.ts`, `sites.spec.ts`, e2e `site-access.spec.ts` |
 | A granted site arrives whole | at the next sync, through a snapshot of that site | `sites.spec.ts`, e2e, simulation `access` |
 | Reads stay read-only | no write in a GET | design (no per-client server state) |
-| Cost of checking open streams | one query per stream and heartbeat: 2000 streams at 15 s are about 130 queries per second | `stream.service.ts` |
+| Cost of checking open streams | two queries per stream and heartbeat (the token, then the sites): 2000 streams at 15 s are about 270 queries per second | `stream.service.ts` |
 | Several instances | access is read from the database on every request and heartbeat | design; `two-instances.spec.ts` for pokes |
 
 **Where access is decided.** One injectable `AccessService` gives the sites of a user (an admin:

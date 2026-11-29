@@ -71,8 +71,9 @@ function sameSites(a: ReadonlySet<string>, b: readonly string[]): boolean {
  * user in ends; one whose sites changed gets a poke, so the client pulls and learns them (the pull
  * lists them and the client drops a revoked site's rows). Between two checks a poke may still
  * follow a change of a site just revoked; a poke carries no data, and the pull it causes returns
- * none of that site. One query per stream and heartbeat, not per change: pokes are filtered by the
- * sites last checked. Each user has at most `STREAMS_PER_USER` streams on this instance.
+ * none of that site. Two queries per stream and heartbeat (the token, then the sites), not per
+ * change: pokes are filtered by the sites last checked. Each user has at most `STREAMS_PER_USER`
+ * streams on this instance.
  */
 @Injectable()
 export class StreamService implements OnModuleDestroy {
