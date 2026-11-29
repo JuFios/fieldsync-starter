@@ -34,16 +34,17 @@ describeWithDb('request validation', () => {
       expect({ query, status: res.status }).toEqual({ query, status: 400 });
     });
 
-    it.each([
-      ['cursor=0'],
-      ['cursor=9007199254740991'],
-      ['limit=1'],
-      ['limit=500'],
-      [''],
-      [`clientId=${randomUUID()}`],
-    ])('accepts %j', async (query) => {
-      const res = await ctx.api.get<PullResponse>(`/sync/pull?${query}`, (await tech()).token);
-      expect({ query, status: res.status }).toEqual({ query, status: 200 });
+    it.each([['cursor=0'], ['limit=1'], ['limit=500'], [''], [`clientId=${randomUUID()}`]])(
+      'accepts %j',
+      async (query) => {
+        const res = await ctx.api.get<PullResponse>(`/sync/pull?${query}`, (await tech()).token);
+        expect({ query, status: res.status }).toEqual({ query, status: 200 });
+      },
+    );
+
+    it('takes the largest cursor JSON carries exactly as a cursor: ahead of the log, it is a reset, not a bad request', async () => {
+      const res = await ctx.api.get<{ code: string }>('/sync/pull?cursor=9007199254740991', (await tech()).token);
+      expect({ status: res.status, code: res.body.code }).toEqual({ status: 410, code: 'RESET_REQUIRED' });
     });
   });
 
