@@ -21,6 +21,10 @@ class CountingServer implements SimServer {
     return Promise.resolve(new Map<string, number>());
   }
 
+  setAccess(): Promise<void> {
+    return Promise.resolve();
+  }
+
   send(request: SimRequest): Promise<SimResponse> {
     this.received.push(request);
     const body = JSON.stringify({ handled: this.received.length });

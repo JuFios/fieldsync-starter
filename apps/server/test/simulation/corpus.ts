@@ -9,6 +9,7 @@ export const CORPUS: ReadonlyArray<{ profile: ProfileName; seed: number; runs: n
   { profile: 'baseline', seed: 1, runs: 40 },
   { profile: 'rejections', seed: 1, runs: 20 },
   { profile: 'multi-site', seed: 1, runs: 20 },
+  { profile: 'access', seed: 1, runs: 20 },
   { profile: 'full', seed: 1, runs: 20 },
 ];
 

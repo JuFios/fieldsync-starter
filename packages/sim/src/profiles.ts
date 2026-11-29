@@ -11,6 +11,8 @@ export const ACTION_KINDS = [
   'add-part',
   'increase-part',
   'adjust-part',
+  /** A ticket and its parts to another site of the user (`ticket.move`); a user of one site creates instead. */
+  'move-ticket',
 ] as const;
 export type ActionKind = (typeof ACTION_KINDS)[number];
 
@@ -29,6 +31,8 @@ export const STEP_KINDS = [
   'tab',
   'poke',
   'drop-stream',
+  'revoke',
+  'grant',
 ] as const;
 export type StepKind = (typeof STEP_KINDS)[number];
 
@@ -47,6 +51,11 @@ export const SIGNATURES = [
   'livelock',
   /** A client holds rows of a site its user cannot access. */
   'foreign-site-rows',
+  /**
+   * A pull or snapshot answer held data of a site the user could not access when the server answered,
+   * or did not list exactly the sites the user could access then.
+   */
+  'foreign-site-answer',
   /** A client's rows differ from the server's rows within the sites its user can access. */
   'divergence',
   /** The client code threw where it must not (for example while computing its view). */
@@ -139,6 +148,7 @@ const NO_ACTIONS: Record<ActionKind, number> = {
   'add-part': 0,
   'increase-part': 0,
   'adjust-part': 0,
+  'move-ticket': 0,
 };
 
 /** Every network fault, each common enough to occur several times per seed. */
@@ -166,6 +176,9 @@ const STEPS = {
   tab: 2,
   poke: 5,
   'drop-stream': 2,
+  // Changes of access: only in the profiles that are about them.
+  revoke: 0,
+  grant: 0,
 } as const;
 
 /**
@@ -273,6 +286,7 @@ const rejections: Profile = {
     'add-part': 4,
     'increase-part': 2,
     'adjust-part': 6,
+    'move-ticket': 0,
   },
   invalidText: true,
   allowed: [],
@@ -316,16 +330,64 @@ const multiSite: Profile = {
   },
 };
 
-/** Everything at once, hung requests included. */
+/**
+ * What a change of access does to rows the clients hold and to the mutations they queue: a revoked
+ * site's rows must leave the client and its queued writes be refused, a granted site's rows must
+ * arrive whole, a moved ticket must leave the old site and reach the new one, with its parts.
+ */
+const ACCESS_CHANGES: readonly RejectionCode[] = [
+  // A ticket or part of a site the user no longer accesses (revoked, or the ticket moved away) reads as missing.
+  'NOT_FOUND',
+  // A ticket created in, or moved to, a site the user no longer accesses.
+  'FORBIDDEN',
+];
+
+/**
+ * Multi-site plus changes of access, the one new variable on top of it: an administrator revokes and
+ * grants sites of technicians while their clients are online, offline or away, and technicians of
+ * several sites move tickets between them. Three sites, so a grant can bring a site that no client
+ * of the user held; a second device of the technician of two sites, so a revocation meets two
+ * clients of one user at different points of their sync.
+ */
+const access: Profile = {
+  ...multiSite,
+  name: 'access',
+  description: 'three sites, access revoked and granted, tickets moved between sites, every network fault',
+  sites: 3,
+  clients: [...multiSite.clients, { user: 2, skewMs: -5_000 }],
+  stepWeights: { ...STEPS, revoke: 6, grant: 6 },
+  actionWeights: {
+    ...NO_ACTIONS,
+    'create-ticket': 4,
+    'edit-ticket': 6,
+    'add-part': 3,
+    'increase-part': 2,
+    'move-ticket': 6,
+  },
+  allowed: [],
+  rejectionCodes: [...SAME_FIELD_EDITS, ...ACCESS_CHANGES],
+  minimumPerSeed: {
+    ...NETWORK_MINIMUM,
+    ...LIFECYCLE_MINIMUM,
+    ...CLIENT_MINIMUM,
+    crossClientWrites: CONTENTION_MULTI_SITE,
+    revokes: 1,
+    grants: 1,
+    moves: 1,
+  },
+};
+
+/** Everything at once: hung requests, every action, changes of access. */
 const full: Profile = {
   ...multiSite,
   name: 'full',
-  description: 'two sites, every network fault including hung requests, every action',
-  actionWeights: rejections.actionWeights,
+  description: 'two sites, every network fault including hung requests, every action, changes of access',
+  stepWeights: { ...STEPS, revoke: 2, grant: 2 },
+  actionWeights: { ...rejections.actionWeights, 'move-ticket': 3 },
   invalidText: true,
   requestFaults: { ...ALL_REQUEST_FAULTS, hang: 1 },
   allowed: [],
-  rejectionCodes: REJECTABLE,
+  rejectionCodes: [...REJECTABLE, ...ACCESS_CHANGES],
   minimumPerSeed: {
     ...NETWORK_MINIMUM,
     ...LIFECYCLE_MINIMUM,
@@ -333,10 +395,16 @@ const full: Profile = {
     crossClientWrites: CONTENTION_MULTI_SITE,
     serverRejections: 1,
     'action:change-status': 3,
+    revokes: 0.4,
+    grants: 0.3,
+    moves: 0.3,
   },
 };
 
-export const PROFILES = { baseline, rejections, 'multi-site': multiSite, full } satisfies Record<string, Profile>;
+export const PROFILES = { baseline, rejections, 'multi-site': multiSite, access, full } satisfies Record<
+  string,
+  Profile
+>;
 export type ProfileName = keyof typeof PROFILES;
 
 export function profileNamed(name: string): Profile {

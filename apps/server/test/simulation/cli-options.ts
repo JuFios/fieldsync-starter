@@ -4,7 +4,7 @@ import { Command, InvalidArgumentError, Option } from '@commander-js/extra-typin
  * Profile names, as in `@fieldsync/sim` (the CLI test checks they match). Listed here so that
  * `--help` and option errors do not load the simulation engine.
  */
-export const PROFILE_NAMES = ['baseline', 'rejections', 'multi-site', 'full'] as const;
+export const PROFILE_NAMES = ['baseline', 'rejections', 'multi-site', 'access', 'full'] as const;
 export type CliProfile = (typeof PROFILE_NAMES)[number];
 
 export interface CliOptions {

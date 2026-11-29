@@ -183,6 +183,21 @@ export class RealServer implements SimServer {
     return new Map(rows.map((r) => [r.client_id, Number(r.last_mutation_id)]));
   }
 
+  async setAccess(userId: string, sites: readonly string[]): Promise<void> {
+    const c = await this.db.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query('DELETE FROM user_sites WHERE user_id = $1', [userId]);
+      await c.query('INSERT INTO user_sites (user_id, site_id) SELECT $1, unnest($2::uuid[])', [userId, sites]);
+      await c.query('COMMIT');
+    } catch (err) {
+      await c.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      c.release();
+    }
+  }
+
   async liveRows(): Promise<StoredRow[]> {
     const { rows } = await this.db.query<{ entity: EntityName; id: string; site_id: string; data: Row }>(
       `SELECT entity, id, site_id, data FROM entities WHERE NOT deleted ORDER BY entity, id`,
