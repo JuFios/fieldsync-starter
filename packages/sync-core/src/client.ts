@@ -415,6 +415,12 @@ export class SyncClient {
   private lastError: SyncError | undefined;
   private changeCount = 0;
   private retryTimer: TimerHandle | undefined;
+  /**
+   * Until when (on the client's clock) the server asked for no request (429 or 503 with
+   * `Retry-After`): no sync starts before it, whatever asks for one (a change, a poke, `online`); the
+   * retry timer then sends everything that waited. 0 when the server asked for nothing.
+   */
+  private notBefore = 0;
   private inFlight: Promise<void> | undefined;
   /**
    * A sync was asked for while one was running: run another once it ends. The running one may have
@@ -694,7 +700,8 @@ export class SyncClient {
   /**
    * Pushes the queue and pulls the server's changes. Asked for while a sync is running (a
    * notification, a retry), it runs once more after the running one, unless that one failed (then
-   * the retry timer runs the next), and resolves when that one ends.
+   * the retry timer runs the next), and resolves when that one ends. While the server asked to wait
+   * (`Retry-After`), it sends nothing and resolves at once: the retry timer syncs once the time is up.
    */
   sync(): Promise<void> {
     if (this.disposed) return Promise.resolve();
@@ -714,9 +721,13 @@ export class SyncClient {
     return running.then(() => this.inFlight);
   }
 
-  /** Starts a sync unless one is running; the running one sends whatever is queued by then. */
+  /**
+   * Starts a sync unless one is running (the running one sends whatever is queued by then) or the
+   * server asked to wait (see `notBefore`).
+   */
   private start(): Promise<void> {
     if (this.disposed) return Promise.resolve();
+    if (!this.inFlight && this.clock.now() < this.notBefore) return Promise.resolve();
     if (!this.inFlight) {
       this.inFlight = this.runSync().finally(() => {
         this.inFlight = undefined;
@@ -1458,6 +1469,8 @@ export class SyncClient {
     const retryAfterMs = err instanceof TransportError ? (err.retryAfterSeconds ?? 0) * 1000 : 0;
     const delay = backoffDelay(this.failures, this.backoff, this.random, retryAfterMs);
     this.failures += 1;
+    // The timer is due no earlier than this (the delay is at least the one asked for).
+    this.notBefore = retryAfterMs > 0 ? this.clock.now() + retryAfterMs : 0;
     this.retryTimer = this.clock.setTimeout(() => {
       this.retryTimer = undefined;
       void this.sync();
