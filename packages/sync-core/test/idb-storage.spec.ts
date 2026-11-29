@@ -279,7 +279,7 @@ describe('IdbSyncStorage', () => {
       const name = fresh();
       const closed: StorageClosedReason[] = [];
       await open(name, { onClosed: (reason) => closed.push(reason) });
-      // A newer app: its schema is one version up (raw IndexedDB, since this code knows no step 1 → 2).
+      // A newer app: its schema is one version up (raw IndexedDB, since this code knows no step beyond its own schema).
       const newer = await openDB(name, LOCAL_SCHEMA_VERSION + 1);
       expect(closed).toEqual(['superseded']);
       newer.close();
@@ -290,7 +290,7 @@ describe('IdbSyncStorage', () => {
       const first = await open(name);
       await first.enqueue({ name: 'ticket.create', args: { id: ticket(1) }, queuedAt: 't0' });
       first.close();
-      // A newer app upgraded the database (raw IndexedDB: this code knows no step 1 → 2).
+      // A newer app upgraded the database (raw IndexedDB: this code knows no step beyond its own schema).
       (await openDB(name, LOCAL_SCHEMA_VERSION + 1)).close();
 
       const refused = await IdbSyncStorage.open(name).then(
