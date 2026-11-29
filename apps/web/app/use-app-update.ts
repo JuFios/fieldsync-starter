@@ -56,15 +56,31 @@ export function useAppUpdate(): { update: AppUpdate; reload: () => Promise<void>
     if (!serwist) return;
     let stopped = false;
     let watched: ServiceWorkerRegistration | undefined;
-    // A worker that waits: one found when the page started, or one that installs while it is open.
     // Watched on the registration itself (MDN "ServiceWorkerRegistration: updatefound"): Serwist tells
     // only pages a worker controls, and a page of the first visit is not one.
+    // A new version: a worker that installs while another one is active. It waits while pages use
+    // the active one; for a page of the first visit, which none controls, it may be activated at once
+    // (the old worker serves no page), and that page still runs the previous build too.
     const check = () => {
-      if (!stopped && watched?.waiting) setUpdate('ready');
+      if (!stopped && watched?.waiting && watched.active) setUpdate('ready');
     };
     // The worker that installs, also one that started before this page listened (a navigation looks
-    // for a new worker before the page's scripts run).
-    const onUpdateFound = () => watched?.installing?.addEventListener('statechange', check);
+    // for a new worker before the page's scripts run); one listener per worker.
+    let followed: ServiceWorker | null = null;
+    let onState: () => void = () => undefined;
+    const onUpdateFound = () => {
+      const installing = watched?.installing ?? null;
+      if (!installing || installing === followed) return;
+      followed?.removeEventListener('statechange', onState);
+      followed = installing;
+      const update = watched?.active !== null && watched?.active !== undefined;
+      onState = () => {
+        if (!stopped && update && (installing.state === 'installed' || installing.state === 'activated')) {
+          setUpdate('ready');
+        }
+      };
+      installing.addEventListener('statechange', onState);
+    };
     const onControlling = (event: { isExternal?: boolean }) => {
       if (event.isExternal) setUpdate('activated');
     };
@@ -79,6 +95,7 @@ export function useAppUpdate(): { update: AppUpdate; reload: () => Promise<void>
     return () => {
       stopped = true;
       watched?.removeEventListener('updatefound', onUpdateFound);
+      followed?.removeEventListener('statechange', onState);
       serwist.removeEventListener('controlling', onControlling);
     };
   }, []);

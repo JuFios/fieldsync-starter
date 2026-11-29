@@ -1,8 +1,21 @@
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { Page } from '@playwright/test';
 import { TicketsPage } from './support/tickets-page';
 import { expect, test } from './support/world';
+
+/**
+ * Deploys a new build: changes the service worker script the server serves, and waits until the
+ * server serves it (a file system shared with a container may show the change late).
+ */
+async function deploy(script: string, page: Page): Promise<void> {
+  const marker = `next build ${randomUUID()}`;
+  appendFileSync(script, `\n// ${marker}\n`);
+  await expect
+    .poll(() => page.evaluate(async () => (await fetch('/sw.js', { cache: 'no-store' })).text()), { timeout: 20_000 })
+    .toContain(marker);
+}
 
 // Both tests change the service worker the server serves: one at a time.
 test.describe.configure({ mode: 'serial' });
@@ -33,7 +46,7 @@ test('offers a new version once it is installed, and keeps the queue across the 
     await app.create(kept, site);
     await expect(app.status).toContainText('1 pending');
 
-    appendFileSync(script, `\n// next build ${randomUUID()}\n`);
+    await deploy(script, app.page);
     // A navigation looks for a new service worker (the script is served without caching).
     await app.page.reload();
     const notice = app.page.getByText('A new version of FieldSync is ready.');
@@ -79,16 +92,20 @@ test('reloads into a new version from a page no service worker controls yet', as
       await navigator.serviceWorker.ready;
     });
     expect(await app.page.evaluate(() => navigator.serviceWorker.controller)).toBeNull();
+    // The first worker is no new version.
+    const notice = app.page.getByText('A new version of FieldSync is ready.');
+    await expect(notice).toBeHidden();
 
-    appendFileSync(script, `\n// next build ${randomUUID()}\n`);
+    await deploy(script, app.page);
     await app.page.evaluate(async () => {
       await (await navigator.serviceWorker.getRegistration())?.update();
     });
-    const notice = app.page.getByText('A new version of FieldSync is ready.');
     await expect(notice).toBeVisible();
+    const reloaded = app.page.waitForEvent('load');
     await app.page.getByRole('button', { name: 'Reload' }).click();
+    await reloaded;
     // Reloaded under the new worker.
-    await expect.poll(() => app.page.evaluate(() => navigator.serviceWorker.controller !== null)).toBe(true);
+    expect(await app.page.evaluate(() => navigator.serviceWorker.controller !== null)).toBe(true);
     await expect(notice).toBeHidden();
     await app.expectSynced();
   } finally {

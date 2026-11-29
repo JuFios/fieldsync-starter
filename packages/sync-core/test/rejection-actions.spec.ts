@@ -16,6 +16,7 @@ import {
   type Transport,
 } from '../src';
 import { CLIENT_ID } from './support/ids';
+import { ManualClock } from './support/manual-clock';
 
 const NORTH = '11111111-1111-4111-8111-111111111111';
 const SOUTH = '22222222-2222-4222-8222-222222222222';
@@ -156,14 +157,26 @@ describe('kept rejections', () => {
 });
 
 describe('the profile', () => {
-  it('is optional for a sync: a failing /me leaves the sync successful and is asked again next time', async () => {
+  it('is optional for a sync: a failing /me leaves the sync successful and is asked again later', async () => {
     const server = new RejectingServer();
     server.reject = undefined;
     const me = jest.spyOn(server, 'me').mockRejectedValueOnce(new TransportError(503, 'TRANSIENT', 'busy'));
-    const c = client(server);
+    const clock = new ManualClock();
+    const c = new SyncClient({
+      clientId: CLIENT_ID,
+      transport: server,
+      storage: new MemoryStorage(),
+      live: false,
+      clock,
+    });
+    clients.push(c);
     await c.sync();
     expect(c.status).toBe('idle');
     expect(c.profile).toBeNull();
+    // Not at every sync: once the backoff ceiling has passed, or the sites change.
+    await c.sync();
+    expect(me).toHaveBeenCalledTimes(1);
+    await clock.advance(60_000);
     await c.sync();
     expect(me).toHaveBeenCalledTimes(2);
     expect(c.profile?.sites.map((s) => s.name)).toEqual(['North']);

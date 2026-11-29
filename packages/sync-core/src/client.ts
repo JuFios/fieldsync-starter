@@ -461,6 +461,8 @@ export class SyncClient {
   private acceptedSyncs = 0;
   private rejected: RejectedMutation[] = [];
   private me: Profile | null = null;
+  /** The last failed read of the profile: for which sites, and when to ask again (see refreshProfile). */
+  private profileFailed: { sites: string; retryAt: number } | undefined;
   private lastError: SyncError | undefined;
   private changeCount = 0;
   private retryTimer: TimerHandle | undefined;
@@ -1320,9 +1322,12 @@ export class SyncClient {
     const replaced = new Map(updated.map((q) => [q.seq, q]));
     this.pending = this.pending.filter((q) => !done.has(q.seq)).map((q) => replaced.get(q.seq) ?? q);
     this.lastMutationId = lastMutationId;
-    // Read back for the `seq` the storage gave each (last: the state above is stored already).
-    if (rejections.length > 0) this.rejected = (await this.readQueue()).rejections;
     this.emit();
+    // Read back for the `seq` the storage gave each (last: the state above is stored and shown).
+    if (rejections.length > 0) {
+      this.rejected = (await this.readQueue()).rejections;
+      this.emit();
+    }
   }
 
   /**
@@ -1401,6 +1406,9 @@ export class SyncClient {
     const named = sorted((this.me?.sites ?? []).map((s) => s.id));
     const replicated = sorted(this.sites);
     if (this.me !== null && named.join() === replicated.join()) return;
+    // After a failure, asked again once the sites change or a backoff ceiling later, not at every sync.
+    const key = replicated.join();
+    if (this.profileFailed?.sites === key && this.clock.now() < this.profileFailed.retryAt) return;
     let profile: Profile;
     try {
       profile = await this.request((init) => me(init));
@@ -1409,8 +1417,10 @@ export class SyncClient {
       // again. What says the client cannot sync (credentials, an update, dispose) still counts.
       if (err instanceof ClientDisposed || isUnauthorized(err)) throw err;
       if (err instanceof TransportError && err.code === 'CLIENT_UPDATE_REQUIRED') throw err;
+      this.profileFailed = { sites: key, retryAt: this.clock.now() + this.backoff.capMs };
       return;
     }
+    this.profileFailed = undefined;
     await this.commitSynced({ meta: { profile } });
     this.me = profile;
     this.emit();
