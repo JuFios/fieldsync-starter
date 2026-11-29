@@ -2,6 +2,7 @@ import {
   applyDecorators,
   BadRequestException,
   HttpException,
+  Logger,
   ValidationPipe,
   type ArgumentMetadata,
 } from '@nestjs/common';
@@ -44,11 +45,19 @@ export function IntegerIn(
  * not a function, which is answered 400 like any other invalid request instead of 500.
  */
 export class RequestValidationPipe extends ValidationPipe {
+  private readonly log = new Logger('Validation');
+
   override async transform(value: unknown, metadata: ArgumentMetadata): Promise<unknown> {
     try {
       return (await super.transform(value, metadata)) as unknown;
     } catch (err) {
       if (err instanceof HttpException) throw err;
+      // Logged, without the request's values: the same error from a defect of a DTO would otherwise
+      // pass for invalid requests.
+      this.log.warn(
+        `A request could not be copied into ${metadata.metatype?.name ?? metadata.type}`,
+        err instanceof Error ? err.stack : String(err),
+      );
       throw new BadRequestException('The request is not valid', { cause: err });
     }
   }
