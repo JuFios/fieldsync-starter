@@ -384,6 +384,7 @@ describe('SyncClient', () => {
         code: 'STATUS_CONFLICT',
         message: 'Status is now "done"',
         details,
+        seq: expect.any(Number),
       },
     ]);
     expect(client.pendingCount).toBe(0);

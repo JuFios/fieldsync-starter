@@ -5,6 +5,7 @@ import {
   type Mutation,
   type MutationId,
   type MutatorName,
+  type Profile,
   type Rejection,
   type Row,
   type Version,
@@ -74,6 +75,11 @@ export interface SyncMeta {
    * lists is deleted. Null while the client has no state (or one stored before sites were kept).
    */
   sites: readonly string[] | null;
+  /**
+   * Who the user is and the names of their sites, as `/me` last said (shown offline, for example to
+   * pick a site for a new ticket); null until it was read once.
+   */
+  profile: Profile | null;
 }
 
 /** Everything a client keeps. */
@@ -91,6 +97,11 @@ export interface NewMutation {
   name: MutatorName;
   args: Record<string, unknown>;
   queuedAt: string;
+  /**
+   * The `seq` of a kept rejection this mutation acts on (the user's answer to it): the rejection is
+   * removed in the same transaction, so an answer is queued once, whatever reloads in between.
+   */
+  resolves?: number;
 }
 
 /**
@@ -113,12 +124,13 @@ export interface StateChange {
   pending?: { put?: readonly StoredMutation[]; delete?: readonly number[] };
   /**
    * Kept rejections: `clear` removes every one first, `add` appends, `update` replaces stored ones by
-   * `seq` (it never adds one: a rejection dismissed meanwhile stays removed).
+   * `seq` (it never adds one: a rejection dismissed meanwhile stays removed), `delete` removes them.
    */
   rejections?: {
     add?: ReadonlyArray<Omit<StoredRejection, 'seq'>>;
     clear?: boolean;
     update?: readonly StoredRejection[];
+    delete?: readonly number[];
   };
   /**
    * `strict` (the default) waits until the write is on disk where the storage can tell (IndexedDB
@@ -162,6 +174,7 @@ function emptyMeta(): SyncMeta {
     updateRequired: null,
     retiring: null,
     sites: null,
+    profile: null,
   };
 }
 
@@ -245,6 +258,7 @@ export class MemoryStorage implements SyncStorage {
     };
     this.meta.nextMutationId = asMutationId(this.meta.nextMutationId + 1);
     this.pending.push(stored);
+    if (entry.resolves !== undefined) this.rejections = this.rejections.filter((r) => r.seq !== entry.resolves);
     return Promise.resolve(structuredClone(stored));
   }
 
@@ -261,7 +275,8 @@ export class MemoryStorage implements SyncStorage {
     this.pending = this.pending.filter((q) => !removed.has(q.seq)).map((q) => replaced.get(q.seq) ?? q);
     if (c.rejections?.clear) this.rejections = [];
     const updated = new Map((c.rejections?.update ?? []).map((r) => [r.seq, r]));
-    this.rejections = this.rejections.map((r) => updated.get(r.seq) ?? r);
+    const dismissed = new Set(c.rejections?.delete ?? []);
+    this.rejections = this.rejections.filter((r) => !dismissed.has(r.seq)).map((r) => updated.get(r.seq) ?? r);
     for (const r of c.rejections?.add ?? []) {
       this.seq += 1;
       this.rejections.push({ ...r, seq: this.seq });

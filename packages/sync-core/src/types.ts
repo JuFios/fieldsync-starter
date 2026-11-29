@@ -129,6 +129,19 @@ export type EditableTicketField = 'title' | 'description';
 export const WITHHELD_REJECTION_MESSAGE =
   'This change was rejected; the reason is not shown because you no longer have access to its site';
 
+/** A site the user can access, with its name (`GET /me`). */
+export interface SiteInfo {
+  id: string;
+  name: string;
+}
+
+/** Who a token signs in, and the sites they can access now, ordered by name (`GET /me`). */
+export interface Profile {
+  id: string;
+  role: 'admin' | 'technician';
+  sites: readonly SiteInfo[];
+}
+
 export interface Rejection {
   code: RejectionCode;
   /** For people; not for parsing. */

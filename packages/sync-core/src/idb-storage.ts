@@ -1,3 +1,4 @@
+import { isProfile } from './transport';
 import { deleteDB, openDB, type DBSchema, type IDBPDatabase, type IDBPTransaction, type StoreNames } from 'idb';
 import {
   changedMeta,
@@ -94,6 +95,7 @@ const STEPS = [
       updateRequired: null,
       retiring: null,
       sites: null,
+      profile: null,
       ...(legacy ? { legacyImported: true } : {}),
     };
     void tx.objectStore('meta').put(meta, META_KEY);
@@ -303,8 +305,9 @@ export class IdbSyncStorage implements SyncStorage {
     if (!isMeta(meta)) throw new Error('The stored client state is damaged');
     const { legacyImported: _imported, ...clean } = meta;
     return {
-      // Without a cursor the client reloads a snapshot, which replaces the rows as well.
-      meta: { ...clean, ...stateOf(clean) },
+      // Without a cursor the client reloads a snapshot, which replaces the rows as well. A profile
+      // stored before profiles were kept, or damaged, is read again at the next sync.
+      meta: { ...clean, ...stateOf(clean), profile: isProfile(clean.profile) ? clean.profile : null },
       base: new Map(keys.map((key, i) => [key, rows[i] as Row])),
       pending,
       rejections,
@@ -341,8 +344,9 @@ export class IdbSyncStorage implements SyncStorage {
   }
 
   private async write(entry: NewMutation): Promise<StoredMutation> {
-    const tx = this.db.transaction(['meta', 'pending'], 'readwrite', { durability: 'strict' });
+    const tx = this.db.transaction(['meta', 'pending', 'rejections'], 'readwrite', { durability: 'strict' });
     return writeAll(tx, async () => {
+      if (entry.resolves !== undefined) await tx.objectStore('rejections').delete(entry.resolves);
       const meta = await tx.objectStore('meta').get(META_KEY);
       if (!meta) throw new Error('The stored client state is missing');
       const draft = {
@@ -397,6 +401,7 @@ export class IdbSyncStorage implements SyncStorage {
     for (const q of change.pending?.put ?? []) work.push(pending.put(q));
     const rejections = tx.objectStore('rejections');
     if (change.rejections?.clear) work.push(rejections.clear());
+    for (const seq of change.rejections?.delete ?? []) work.push(rejections.delete(seq));
     for (const r of change.rejections?.update ?? []) {
       work.push(rejections.getKey(r.seq).then((stored) => (stored === undefined ? undefined : rejections.put(r))));
     }

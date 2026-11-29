@@ -25,6 +25,7 @@ import {
   type LastMutationId,
   type Mutation,
   type MutatorName,
+  type Profile,
   type PullResponse,
   type PushResponse,
   type Rejection,
@@ -272,8 +273,14 @@ export interface SyncError {
   details?: Readonly<Record<string, unknown>>;
 }
 
-/** A mutation the server refused, with its reason; the client keeps it for the user to see. */
+/**
+ * A mutation the server refused, with its reason; the client keeps it for the user to see and act on.
+ * `seq` is its place among the kept rejections: unique and never reused (mutation ids start again
+ * from 1 under a new client id), so it keys it in a list and names it to {@link SyncClient.dismissRejection}
+ * and to `mutate`'s `resolves`.
+ */
 export interface RejectedMutation extends Rejection {
+  seq: number;
   mutation: Mutation;
 }
 
@@ -286,6 +293,15 @@ function jsonBytes(value: unknown): number {
 
 /** The longest mutation id, for the size of a mutation before the storage gives it its id. */
 const LONGEST_ID = Number.MAX_SAFE_INTEGER;
+
+/** How {@link SyncClient.mutate} queues a mutation. */
+export interface MutateOptions {
+  /**
+   * The `seq` of a kept rejection the mutation answers (retrying it, or another step instead): the
+   * rejection is removed in the same write that queues the mutation, so the answer is queued once.
+   */
+  resolves?: number;
+}
 
 export interface SyncClientOptions {
   /** The client id to take when the storage holds none yet (its first start); otherwise a new UUID. */
@@ -444,6 +460,7 @@ export class SyncClient {
   /** Syncs the server accepted, counted so the stream can tell whether one came after its request. */
   private acceptedSyncs = 0;
   private rejected: RejectedMutation[] = [];
+  private me: Profile | null = null;
   private lastError: SyncError | undefined;
   private changeCount = 0;
   private retryTimer: TimerHandle | undefined;
@@ -499,7 +516,7 @@ export class SyncClient {
       this.id = state.meta.clientId ?? (await this.storage.ensureClientId(this.initialClientId ?? this.newClientId()));
       this.lastMutationId = state.meta.lastMutationId;
       this.pending = state.pending;
-      this.rejected = state.rejections.map(({ seq: _seq, ...rejection }) => rejection);
+      this.rejected = state.rejections;
       if (state.meta.cursor !== null && state.meta.sites !== null) {
         this.cursor = state.meta.cursor;
         this.sites = new Set(state.meta.sites);
@@ -507,6 +524,7 @@ export class SyncClient {
         this.hasState = true;
       }
       this.retiring = state.meta.retiring;
+      this.me = state.meta.profile;
       const refused = state.meta.updateRequired;
       if (refusesThisApp(refused)) this.updateRequired = refused;
       else if (refused) await this.storage.commit({ meta: { updateRequired: null } });
@@ -558,6 +576,7 @@ export class SyncClient {
       this.id = state.meta.clientId ?? this.id;
       this.lastMutationId = state.meta.lastMutationId;
       this.retiring = state.meta.retiring;
+      this.me = state.meta.profile;
       if (state.meta.cursor !== null && state.meta.sites !== null) {
         this.cursor = state.meta.cursor;
         this.sites = new Set(state.meta.sites);
@@ -566,7 +585,7 @@ export class SyncClient {
       }
     }
     this.pending = state.pending;
-    this.rejected = state.rejections.map(({ seq: _seq, ...rejection }) => rejection);
+    this.rejected = state.rejections;
     const refused = state.meta?.updateRequired ?? null;
     const required = refusesThisApp(refused) ? refused : requiredByQueue(this.pending);
     if (required) this.stopForUpdate(required);
@@ -633,6 +652,14 @@ export class SyncClient {
     return pending.filter(isUnsent).length;
   }
 
+  /**
+   * Whether the client holds a state read from the server: until its first snapshot is stored, an
+   * empty view means "not loaded yet", not "nothing there".
+   */
+  get loaded(): boolean {
+    return this.hasState;
+  }
+
   /** See {@link SyncIndicator}. */
   get indicator(): SyncIndicator {
     switch (this.currentStatus) {
@@ -656,6 +683,15 @@ export class SyncClient {
 
   get rejections(): readonly RejectedMutation[] {
     return this.rejected;
+  }
+
+  /**
+   * Who the user is and their sites with names, as the server last said (`/me`, read again whenever
+   * the sites the client replicates change); null until read once. Kept with the state, so it is
+   * there offline.
+   */
+  get profile(): Profile | null {
+    return this.me;
   }
 
   /**
@@ -683,7 +719,7 @@ export class SyncClient {
    * (a BigInt, a cycle; see {@link wireArgs}) or would not fit in one push, and with a
    * {@link StorageFailure} when the storage refuses the write (the client then reports `STORAGE`).
    */
-  async mutate(name: MutatorName, args: Record<string, unknown>): Promise<void> {
+  async mutate(name: MutatorName, args: Record<string, unknown>, options: MutateOptions = {}): Promise<void> {
     await this.ready;
     if (this.broken) throw this.broken;
     if (this.disposed) throw new ClientDisposed();
@@ -693,7 +729,12 @@ export class SyncClient {
     }
     let queued: StoredMutation;
     try {
-      queued = await this.storage.enqueue({ name, args: wire, queuedAt: new Date(this.clock.now()).toISOString() });
+      queued = await this.storage.enqueue({
+        name,
+        args: wire,
+        queuedAt: new Date(this.clock.now()).toISOString(),
+        ...(options.resolves === undefined ? {} : { resolves: options.resolves }),
+      });
     } catch (err) {
       const failure = new StorageFailure(err);
       this.lastError = syncErrorOf(failure);
@@ -703,6 +744,7 @@ export class SyncClient {
     if (this.disposed) return;
     // A read of the queue since may already hold it.
     if (!this.pending.some((q) => q.seq === queued.seq)) this.pending.push(queued);
+    if (options.resolves !== undefined) this.rejected = this.rejected.filter((r) => r.seq !== options.resolves);
     this.emit();
     if (this.leader) void this.start();
     else this.tabs.post({ kind: 'enqueued' });
@@ -714,6 +756,15 @@ export class SyncClient {
     if (this.rejected.length === 0) return;
     await this.commit({ rejections: { clear: true } });
     this.rejected = [];
+    this.emit();
+  }
+
+  /** Removes one kept rejection (the user has seen it, or answered it another way). */
+  async dismissRejection(seq: number): Promise<void> {
+    await this.ready;
+    if (this.broken) throw this.broken;
+    await this.commit({ rejections: { delete: [seq] } });
+    this.rejected = this.rejected.filter((r) => r.seq !== seq);
     this.emit();
   }
 
@@ -1009,6 +1060,7 @@ export class SyncClient {
       }
       // The stream may have been refused while the last page was being stored.
       if (this.updateRequired) return;
+      await this.refreshProfile();
       this.lastError = undefined;
       this.failures = 0;
       this.setStatus('idle');
@@ -1198,7 +1250,7 @@ export class SyncClient {
     // step as the read, with no await between, so no mutation queued meanwhile slips into it.
     const stored = await this.readQueue();
     this.pending = stored.pending;
-    this.rejected = stored.rejections.map(({ seq: _seq, ...rejection }) => rejection);
+    this.rejected = stored.rejections;
     const required = requiredByQueue(this.pending);
     if (required) {
       this.stopForUpdate(required);
@@ -1267,7 +1319,8 @@ export class SyncClient {
     });
     const replaced = new Map(updated.map((q) => [q.seq, q]));
     this.pending = this.pending.filter((q) => !done.has(q.seq)).map((q) => replaced.get(q.seq) ?? q);
-    this.rejected.push(...rejections);
+    // Read back for the `seq` the storage gave each.
+    if (rejections.length > 0) this.rejected = (await this.readQueue()).rejections;
     this.lastMutationId = lastMutationId;
     this.emit();
   }
@@ -1336,6 +1389,22 @@ export class SyncClient {
   private withholdKept(lost: ReadonlySet<string>): void {
     if (lost.size === 0) return;
     this.rejected = this.rejected.map((r) => (!isWithheld(r) && concernsSites(r, this.base, lost) ? withheld(r) : r));
+  }
+
+  /**
+   * Reads `/me` again when the sites the client replicates are not the ones its profile names (the
+   * first sync, a grant or a revocation): the names of the sites, for the user to pick one offline.
+   */
+  private async refreshProfile(): Promise<void> {
+    const me = this.transport.me?.bind(this.transport);
+    if (!me) return;
+    const named = sorted((this.me?.sites ?? []).map((s) => s.id));
+    const replicated = sorted(this.sites);
+    if (this.me !== null && named.join() === replicated.join()) return;
+    const profile = await this.request((init) => me(init));
+    await this.commitSynced({ meta: { profile } });
+    this.me = profile;
+    this.emit();
   }
 
   private coverage(live: readonly string[]): { loaded: Set<string>; added: string[] } {
