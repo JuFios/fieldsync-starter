@@ -384,10 +384,10 @@ run a mutation on the same input. The shared mutators check their id arguments a
 text Postgres cannot store (NUL, or a string that is not well-formed UTF-16:
 `String.prototype.isWellFormed`, with its `core-js` polyfill in the web app, since Next.js 14
 supports browsers that lack it) with `BAD_ARGS`, and a long description is cut without splitting a
-surrogate pair. Before, only the server checked ids, and the client applied what the server could
-only fail on (`arguments.spec.ts`, `unstorable-arguments.spec.ts`). `mutate` queues and applies a
+surrogate pair. In the original, only the server checked ids, and the client applied what the server
+could only fail on (`arguments.spec.ts`, `unstorable-arguments.spec.ts`). `mutate` queues and applies a
 JSON round trip of the arguments, which is what the server receives, and throws a `TypeError`
-without queueing anything when they cannot be serialised: it used to keep the caller's object, so a
+without queueing anything when they cannot be serialised: the original kept the caller's object, so a
 later change of it split the view from what was sent, and a `BigInt` made every push throw
 (`client.spec.ts`). Not chosen: `toWellFormed`, which changes what the user typed without saying
 so, and `structuredClone`, which keeps `Date`, `Map` and `BigInt` values that JSON changes or
@@ -471,14 +471,14 @@ resynced from the start of the log, while `cursor=1.5` or a client id with a NUL
 a 500 (`request-validation.spec.ts`). `ParseIntPipe` checks no range, and
 `enableImplicitConversion` turns `""` into 0. Mutator arguments are left to the shared mutators, so
 one bad argument rejects its own mutation, not the batch. A mutator is looked up among the table's
-own entries (`Object.hasOwn`): names such as `toString` or `__proto__` used to pass the lookup and
-end in a 500, and are now rejected as `UNKNOWN_MUTATOR` (`mutator-lookup.spec.ts`).
+own entries (`Object.hasOwn`): names such as `toString` or `__proto__` passed the original lookup and
+ended in a 500; they are rejected as `UNKNOWN_MUTATOR` (`mutator-lookup.spec.ts`).
 
 **Batch size.** The protocol fixes the largest push body (`MAX_PUSH_BODY_BYTES`, 1 MiB of UTF-8
 JSON). The client splits its queue into bodies of at most 100 mutations and that many bytes, and
 `mutate` refuses a single mutation that could never fit; the server's JSON limit
 (`JSON_BODY_LIMIT_BYTES`) is set with `app.useBodyParser` and is never below the protocol's.
-Before, the client counted only mutations and the server kept Express's 100 KB: ten tickets with
+The original client counted only mutations and the server kept Express's 100 KB: ten tickets with
 long descriptions were refused with 413 on every retry, and everything queued behind them waited
 (`body-limit.spec.ts`, `push-batches.spec.ts`). Raising only the server's limit would not do: any
 fixed limit can be exceeded by a long enough batch.
@@ -602,8 +602,7 @@ pool closes (NestJS lifecycle events).
 A cursor (or snapshot watermark) ahead of the head is answered the same way, with `details.head`:
 the server only hands out versions up to its head, so such a cursor means the database went back to
 an older state (a restore, a replica that lagged), and the versions after the head, once given to new
-changes, would be taken by the client for ones it has and skipped for good. Before, pull kept such a
-cursor and a snapshot answered 400, which the client cannot act on (`pull-snapshot.spec.ts`).
+changes, would be taken by the client for ones it has and skipped for good (`pull-snapshot.spec.ts`).
 
 A pull with a cursor below the floor is answered **410 Gone** with the problem code
 `RESET_REQUIRED` and `details.floor`: the history after the cursor is gone for good, which is what
@@ -650,9 +649,8 @@ place and starts over at the next sync; after three resets in one sync the clien
 next retry.
 
 *Tombstones and results.* Tombstones (key, site and version, no data) are kept for good, so a deleted
-id is never taken again. The log lifecycle change first removed a tombstone with the log entry of its
-deletion; then an offline client's queued `ticket.delete` of the old ticket would have deleted a new
-ticket created under the same id, so the offline-client change keeps them. Results of applied mutations go
+id is never taken again: otherwise an offline client's queued `ticket.delete` of the old ticket would
+delete a new ticket created under the same id. Results of applied mutations go
 with their log entries too (their `version` would point into the collected log). Rejections, and
 mutations that changed nothing, have no version; they are kept for `MUTATION_RESULT_RETENTION_SECONDS`
 (by default twice the log retention and at least 14 days, never less than the log retention), so a client reset after a week offline
@@ -681,11 +679,9 @@ of a batch), `log-retention.spec.ts` (tombstones and results), unit tests of `Gc
 `sync-core`), and the simulation's `compact` and `away` steps.
 
 **Remaining limitations.** Partitioning (option 4) is the documented way once the log outgrows the
-database server's memory. A client released before this change does not know `RESET_REQUIRED`: it
-keeps retrying the pull until it is updated (versioning of the protocol, 3.3.7). During a rolling
-update the old server's GC still deletes by age without raising the floor: stop the old instances
-(or their GC) before the new ones migrate the database. Reverting the migration removes the floor,
-so a revert needs every client to reload.
+database server's memory. When the original server is replaced, its instances must be stopped before
+the migrations run: its GC deletes by age without raising the floor. Reverting the migration removes
+the floor, so a revert needs every client to reload.
 
 ### Offline-first client (3.3.3)
 
@@ -706,7 +702,7 @@ send again, `relaxed`. A mutation gets its id in the transaction that queues it 
 once stored: what the user sees survives a reload. A pull page is stored as what each row ends as in
 the log's order: a row created or edited and then deleted in one page is deleted, and both storages
 refuse a change that puts and deletes one row, whose result would depend on the order they apply it
-in (before, IndexedDB applied every delete first, so such a row came back after a reload).
+in.
 `MemoryStorage` implements the same interface for tests and the simulation.
 
 A write the storage refuses (a full quota) rejects: the client reports `STORAGE` with the status
@@ -771,7 +767,7 @@ client syncs, a stream silent for three heartbeat intervals is reopened, every r
 backoff delay. A stream the server cannot open ends without an error event, which would carry the
 error's text to the client, and the server logs why. A sync asked for while one runs makes one more
 run after it, unless that one failed (the retry timer runs the next), and resolves when it ends;
-before, the poke of a change committed after the running sync's pull was dropped (`pokes.spec.ts`).
+in the original, the poke of a change committed after the running sync's pull was dropped (`pokes.spec.ts`).
 A pull stops at the head of its first page, and a snapshot is installed once its tail reaches the
 highest head of its pages (each page says the head it was read at): under writes faster than a page
 per request, neither waits for a page without more changes, which never comes. For the same reason a
@@ -799,9 +795,9 @@ process until the process manager kills it (Docker: after 10 s by default).
 rejections), plus `loading`, `error` (the storage refuses writes), `update-required` and
 `unauthorized`. A 401, or a 403 other than `CLIENT_FORBIDDEN`, is no network failure: the client
 shows `unauthorized`, keeps its queue, makes no request of its own (no retry timer, no stream
-reconnection) until a sync the user starts is accepted, and the web app says to sign in again; before,
-it showed `offline` and retried for ever while new changes waited in the queue of a token that would
-never sync (`credentials.spec.ts`, e2e "says the token is not accepted, instead of offline"). The pages get
+reconnection) until a sync the user starts is accepted, and the web app says to sign in again:
+showing `offline` and retrying would wait for ever on a token that cannot sync (`credentials.spec.ts`,
+e2e "says the token is not accepted, instead of offline"). The pages get
 the client once it has loaded the stored state, so signing out can ask the queue; a change
 the browser refuses to store goes back into its form, to be saved again (e2e
 `offline-client.spec.ts`).
@@ -812,18 +808,18 @@ an old request apply one twice, so the client gives the id up: it stores the int
 on the server (`DELETE /sync/clients/:clientId`, owner only; from then on the id applies nothing new,
 410 `CLIENT_RETIRED`, while copies of handled mutations still get their results), sends the
 mutations up to the last id the server handled under the old id again under that id to learn their
-outcome (a rejection there reaches the user's list; before, they were all taken as applied, and such a
-rejection vanished), and continues under a new id, the others renumbered from 1. A copy whose result
+outcome (a rejection there reaches the user's list), and continues under a new id, the others
+renumbered from 1. A copy whose result
 has expired (`MUTATION_RESULT_RETENTION_SECONDS`) is answered `duplicate` and waits for a pull
 (`versioning.spec.ts`, `client-retirement.spec.ts` on Postgres).
 
 *Deliberately not hardened.* The last id `DELETE` answers is final only while every instance that
-accepts pushes knows retired ids: an instance of a release before them would still apply a late copy
-of an old request under the retired id, and the client would send that mutation again under the new
-one. A rolling update from such a release therefore stops pushes on the old instances first, as it
-already stops their GC (see [3.3.6](#change-log-lifecycle-336)). A database trigger refusing to raise
-a retired id's last mutation id would hold for any release, but costs a migration and its tests for a
-case that only an update across that release can produce.
+accepts pushes knows retired ids: an instance of the original server would still apply a late copy of
+an old request under the retired id, and the client would send that mutation again under the new
+one. Replacing the original server therefore stops its instances first (see
+[3.3.6](#change-log-lifecycle-336)). A database trigger refusing to raise a retired id's last mutation
+id would hold for any server, but costs a migration and its tests for a case only that replacement
+can produce.
 
 **Options considered.** `localStorage` (synchronous, small, no transactions); a client id per tab
 (a closed tab's queue is stranded); a SharedWorker owning the queue (missing on Safari before 16 and
@@ -864,8 +860,7 @@ client that was offline. The task asks for a clear "update required" answer to a
 and a local database that migrates without losing its queue.
 
 **Protocol.** Every request carries `FieldSync-Protocol: <integer>`; the server accepts a range
-(`SUPPORTED_PROTOCOL`, now 2 to 2: version 2 came with partial replication,
-[3.3.4](#partial-replication-and-access-334)) and checks it before authentication, on every sync route and the
+(`SUPPORTED_PROTOCOL`, currently version 2 only) and checks it before authentication, on every sync route and the
 stream. A client without the header (every client before versioning) or below the range gets **400**
 `CLIENT_UPDATE_REQUIRED` with `details: { min, max }`; one above the range (updated before the
 server, during a rolling update) gets 503 `SERVER_UPDATE_REQUIRED` with `Retry-After`. Not 426: RFC
@@ -881,8 +876,8 @@ the original client's `localStorage`: its keys were shared by every user of the 
 its rows nor its client id can be attributed to the one signing in (an id of another user is refused
 with 403), and it kept no queue, so nothing is lost; the client starts under a new id with a snapshot,
 and the original keys are removed once the upgrade committed. Step 1 → 2 adds the sites the rows
-cover and clears the cursor: a state stored before may hold rows of sites the user never could
-access (F-07), so the client reloads a snapshot; the queue is kept. A tab that holds the
+cover and clears the cursor, since which sites a state stored without them covers is not known: the
+client reloads a snapshot, and the queue is kept. A tab that holds the
 database open when another tab opens a newer version closes it at once (`versionchange`) and asks
 for a reload, so the upgrade is never kept waiting by this app's handler. A connection that does not
 close on `versionchange` blocks the open of the newer version: meanwhile the app says to close the
@@ -900,8 +895,7 @@ no upgrader is needed yet.
 
 **Options considered.** URI versions (`/v1/sync/...`, the usual default for HTTP APIs and a mode of
 Nest's `enableVersioning`): routes per version, no range, and Nest answers an unknown version with
-404, not "update required". No versions: an outdated client retries forever (the client before the log
-lifecycle change does that on 410).
+404, not "update required". No versions: an outdated client retries forever.
 
 **Evidence.** `protocol-version.spec.ts` (every route and the stream, below, above, malformed,
 health not checked, `Retry-After` readable across origins), `versioning.spec.ts`,
@@ -913,10 +907,8 @@ connection without a `versionchange` handler, and a tab that acts as the next re
 test raises the version it asks for by one; the queued change survives the upgrade and is sent
 once).
 
-**Remaining limitations.** A client before versioning (the original one) cannot understand the
-answer: it shows offline and retries; only a reload with the new app helps. A client of protocol 1
-(released before partial replication) is told to update; its queue waits for the updated app.
-The browser sends `blocked` only to the open request that is first in line: tabs of the newer app
+**Remaining limitations.** The original client, which sends no version, cannot understand the
+answer: it shows offline and retries; only a reload with the new app helps. The browser sends `blocked` only to the open request that is first in line: tabs of the newer app
 opened while one already waits show "Loading…" without the notice until the older tab is closed.
 
 ### Partial replication and access (3.3.4)
@@ -952,11 +944,11 @@ filters, and a change of access lands before or after a request, never in the mi
 | Push | checked in the mutation's transaction, below every mutator (`BufferedTx`, F-08): a stored row of a site the user cannot access reads as missing, so the mutator answers exactly as for a row that does not exist (`NOT_FOUND`, no details); a write to a site the user cannot access, a new ticket or a move's target, is `FORBIDDEN`, with the same message for a site that does not exist; the `siteId` the client names is ignored. A mutator can only change rows it has read, so it cannot write past the check |
 | Stream | the sites of the user when it opens; at every heartbeat the token and the sites are read again: a token that no longer signs the user in ends the stream, a change of sites sends a poke, and pokes go out for the sites last checked only |
 | `/me` | the sites from `AccessService` (`MeResponseDto`) |
-| Copies of handled mutations | a rejection's message and details can show the data of the rows the mutator saw (a field's current value, a status, a quantity); their sites are stored with it (`mutation_results.sites`), and a copy (a retry, or the outcomes a client collects after a 409) gets them only while the user can access every one of these sites, read in the copy's transaction. Otherwise it gets the code alone, with a message saying the reason is not shown: the code is the outcome of the user's own mutation, which stays final. Rejections stored before the column existed show unknown sites and are answered the same way |
+| Copies of handled mutations | a rejection's message and details can show the data of the rows the mutator saw (a field's current value, a status, a quantity); their sites are stored with it (`mutation_results.sites`), and a copy (a retry, or the outcomes a client collects after a 409) gets them only while the user can access every one of these sites, read in the copy's transaction. Otherwise it gets the code alone, with a message saying the reason is not shown: the code is the outcome of the user's own mutation, which stays final |
 | Client ids | a client id belongs to the user who used it first: push (an empty batch too), pull and retire under another user's id are answered 403 `CLIENT_FORBIDDEN` and logged as a security event, without the token (F-33) |
 
 A row of another site and a row that does not exist get the same answer, so the codes and details of
-rejections cannot be used to read another site's tickets (`STATUS_CONFLICT` used to tell their
+rejections cannot be used to read another site's tickets (the original `STATUS_CONFLICT` told their
 status). One exception is kept on purpose: creating a row under an id that is taken is `ID_CONFLICT`
 whoever holds it. Ids are random UUIDs chosen by the client, the answer carries no data, and without
 it a client-chosen id could overwrite another site's row.
@@ -1013,10 +1005,10 @@ parts, like `ticket.delete`, so a part added or adjusted meanwhile moves too (`m
 The row's `version` is the highest of its log entries: `UPDATE … FROM` with two log entries for one
 row takes either (PostgreSQL, UPDATE, Notes).
 
-**Protocol 2.** Lists of sites in pull and snapshot answers, `?sites=`, `ticket.move`,
-`CLIENT_FORBIDDEN` and `TOO_MANY_REQUESTS` change what a client must do, so the protocol version is 2
-and the server accepts 2 only: a client of version 1 would keep the rows of revoked sites. It is told
-to update and its queue waits ([3.3.7](#schema-evolution-337)).
+**Protocol.** Lists of sites in pull and snapshot answers, `?sites=`, `ticket.move`,
+`CLIENT_FORBIDDEN` and `TOO_MANY_REQUESTS` are part of protocol version 2, the only one the server
+accepts: a client that ignored the lists would keep the rows of revoked sites. Any other version is
+told to update, and its queue waits ([3.3.7](#schema-evolution-337)).
 
 **Consequences and limitations.** An open stream learns of a revocation within a heartbeat; until
 then it may poke for a revoked site, but pokes carry no data and the pull that follows is filtered.
@@ -1040,8 +1032,8 @@ simulation profile `access`; e2e `site-access.spec.ts`.
 in the stream's URL, and the server accepted `?token=` on the stream route (F-41). A URL ends up
 in the browser's history, in the access logs of every proxy on the way and in `Referer` headers.
 
-**Options.** (1) The `Authorization` header, with the stream read through `fetch` (chosen; the
-client has read it that way since the offline-client change). (2) The token in the URL, as before.
+**Options.** (1) The `Authorization` header, with the stream read through `fetch` (chosen). (2) The
+token in the URL, as the original did.
 (3) A cookie: the API would need credentialed CORS and protection against cross-site requests, for
 one route. (4) A short-lived ticket from a `POST` for the stream's URL: one more endpoint and state
 on the server for what a header already does.
@@ -1116,14 +1108,7 @@ alternatives there were, and names the commits.
 | F-27 | 9 | An edit of one ticket field overwrites another client's edit of the other field | Fixed |
 | F-01–F-05 | 10 | Five starter tests cannot fail when the behaviour they name is broken | Fixed |
 
-Ids are the ones used in commit messages, pull requests and code comments, so they have gaps. F-09
-is part of F-23, F-20 of F-19, F-32 of F-30 and F-36 of F-35. The other ids name work described with
-its area: F-06 in [Changes to starter tests](#changes-to-starter-tests); F-14 and F-15 in
-[Data access](#data-access-typeorm); F-16 in [Configuration](#configuration); F-17 in
-[With Docker](#with-docker); F-18 in [Checks and tests](#checks-and-tests); F-21 and F-22 in
-[3.3.2](#deterministic-simulation-332); F-12, F-28 and F-29 in
-[3.3.1](#protocol-correctness-331); F-24 and F-31 in [3.3.5](#merge-semantics-335); F-13, F-38,
-F-39 and F-40 in [3.3.3](#offline-first-client-333).
+Ids are the ones used in commit messages and pull requests, so they are not consecutive.
 
 ### F-25: a change that commits after a later one is never delivered (category 1)
 
@@ -1186,17 +1171,16 @@ F-39 and F-40 in [3.3.3](#offline-first-client-333).
 - **What.** On the server, `PushService` does not catch `MutationRejected`: any mutation the mutator
   rejects (`STATUS_CONFLICT`, `NOT_FOUND`, `NEGATIVE_QUANTITY`, `BAD_ARGS`, …) makes the push answer
   500, and the client's last mutation id does not advance. In the client, which already handles a
-  `rejected` result, `SyncClient.mutate` derives the next id as `lastMutationId + pending.length + 1`
-  (F-09 in the commits): once a rejected mutation leaves the queue without that id advancing, the
+  `rejected` result, `SyncClient.mutate` derives the next id as `lastMutationId + pending.length + 1`:
+  once a rejected mutation leaves the queue without that id advancing, the
   next mutation gets the rejected one's id.
 - **Why it is dangerous.** The client never learns the reason and retries the same batch forever;
   every mutation queued after the rejected one is blocked (a poison mutation). A reused id is taken
   for a duplicate, so the server drops the new mutation.
 - **Reproduce.** `rejections.spec.ts` and `client-ids.spec.ts` ("tells the client that a create was
   rejected with ID_CONFLICT"); `client.spec.ts`, "never reuses a mutation id after the server
-  rejects a mutation". Both were known defects until fixed; in the simulation, the server side is the
-  signature `rejected-mutation-500` in the `rejections` and `full` profiles, which no longer tolerate
-  it (see [Simulation](#simulation)).
+  rejects a mutation". In the simulation the server side shows as the signature
+  `rejected-mutation-500` in the `rejections` and `full` profiles (see [Simulation](#simulation)).
 - **Fix.** Each mutation's transaction runs the mutator inside a savepoint. A rejection rolls back
   to it, which undoes the mutator's writes and the locks they took, and the same transaction then
   advances the client's last mutation id, exactly as an application does: the rejected mutation is
@@ -1233,8 +1217,7 @@ F-39 and F-40 in [3.3.3](#offline-first-client-333).
   profiles (from the first runs of any seed).
 - **Fix.** Every page is filtered by the sites read in the page's snapshot, from any cursor, and
   lists them, so the client also drops what it holds of other sites
-  ([3.3.4](#partial-replication-and-access-334)). The local schema upgrade 1 → 2 reloads the state of
-  clients that stored rows of other sites before the fix.
+  ([3.3.4](#partial-replication-and-access-334)).
 - **Alternatives.** Filtering in the client: the data would still leave the server.
 - **Commits.** `1bac9ad` (test), `fa7ffb0` (fix).
 
@@ -1325,7 +1308,7 @@ F-39 and F-40 in [3.3.3](#offline-first-client-333).
 
 - **What.** `StreamService` added every stream's response to a set and never removed it; nothing was
   written to an idle stream. And `app.close()` closes the HTTP server, which waits for every open
-  connection, while an event stream never ends (F-36 in the commits).
+  connection, while an event stream never ends.
 - **Why it is dangerous.** Every reload of a page left a subscriber behind for the life of the
   process: memory grows, and every notification writes to dead sockets. Without traffic a proxy
   drops an idle stream, and neither end notices a dead connection. A deploy or restart hangs until
@@ -1369,7 +1352,7 @@ F-39 and F-40 in [3.3.3](#offline-first-client-333).
 
 - **What.** `ticket.create` called `crypto.randomUUID()` itself: the client ran it once per
   recomputation of its optimistic view and the server once more, so every run produced another id.
-  `createdAt` and `updatedAt` came from `new Date()` inside the mutators (F-20 in the commits); on
+  `createdAt` and `updatedAt` came from `new Date()` inside the mutators; on
   the server, a row's data took the Node clock while its change-log entry
   (`created_at DEFAULT now()`) and the GC cutoff took Postgres's clock.
 - **Why it is dangerous.** An optimistic ticket changed its id on every render, so its link broke
@@ -1417,8 +1400,8 @@ F-39 and F-40 in [3.3.3](#offline-first-client-333).
   queue, and kept the list of rejected mutations only in memory.
 - **Why it is dangerous.** Work done offline disappears when the page reloads, and so does the
   reason a change was refused: the user cannot tell that it never reached the server.
-- **Reproduce.** `client.spec.ts`, "keeps unsynced mutations across a reload" (a known defect from
-  the start); `idb-storage.spec.ts`, "serves a client across a reload"; e2e `offline-client.spec.ts`,
+- **Reproduce.** `client.spec.ts`, "keeps unsynced mutations across a reload" (an `it.todo` in the
+  starter); `idb-storage.spec.ts`, "serves a client across a reload"; e2e `offline-client.spec.ts`,
   "keeps changes made without the server across a reload".
 - **Fix.** The client's whole state (meta, rows, queue, rejections) is in its storage, IndexedDB in
   the browser (`IdbSyncStorage`, through `idb`), and every change of it is one transaction. A
@@ -1434,8 +1417,8 @@ F-39 and F-40 in [3.3.3](#offline-first-client-333).
 - **What.** Tabs shared `clientId` and storage but allocated mutation ids in memory, so both used
   id 1 and the server dropped the second as a duplicate.
 - **Why it is dangerous.** A user with two tabs open loses changes without any message.
-- **Reproduce.** `client.spec.ts`, "does not lose mutations when two tabs share one clientId" (a
-  known defect from the start); `tabs.spec.ts` (a property test over any order of mutations, syncs
+- **Reproduce.** `client.spec.ts`, "does not lose mutations when two tabs share one clientId" (an
+  `it.todo` in the starter); `tabs.spec.ts` (a property test over any order of mutations, syncs
   and tabs closing); e2e "lets two tabs of one user work at once".
 - **Fix.** The storage gives a mutation its id in the transaction that queues it, so ids are unique
   however many tabs queue (`373c2a8`); and one tab talks to the server for all of them (Web Locks and
@@ -1452,7 +1435,7 @@ F-39 and F-40 in [3.3.3](#offline-first-client-333).
   it was applied, and again as soon as any pull page reported a last mutation id covering it, even
   when the change itself was still on a later page: its view is the pulled state plus the queue, so
   until a later pull delivered the change the user's edit was gone from the screen. And the client
-  stored its last applied mutation id only after a completed pull (F-32 in the commits): when a push
+  stored its last applied mutation id only after a completed pull: when a push
   was applied, the pull after it failed and the page was reloaded, it numbered again after the stale
   id; the server answered the next mutation as a duplicate of the old one with that id, and the
   client dropped it.
@@ -1513,7 +1496,7 @@ F-39 and F-40 in [3.3.3](#offline-first-client-333).
 
 | Id | Starter test | Why it could not fail | Fix, and the alternative not taken | Commits |
 |---|---|---|---|---|
-| F-01 | `pull.spec.ts`, "only returns changes for sites the user can access" | The database was mocked so that every query returned no rows: a pull that ignores access entirely still returns nothing (it did: F-07) | Replaced by `pull-access.spec.ts` on Postgres: the initial and the incremental pull are filtered by site (the incremental one was known defect F-07 until fixed). A mock that evaluates `WHERE` would re-implement SQL and test the mock | `1bac9ad` |
+| F-01 | `pull.spec.ts`, "only returns changes for sites the user can access" | The database was mocked so that every query returned no rows: a pull that ignores access entirely still returns nothing (it did: F-07) | Replaced by `pull-access.spec.ts` on Postgres: the initial and the incremental pull are filtered by site. A mock that evaluates `WHERE` would re-implement SQL and test the mock | `1bac9ad` |
 | F-02 | `mutators.spec.ts`, "rejects an invalid status transition" | The assertion sat in a `catch` with no assertion count, so an allowed transition passed; the other rejection tests accepted any `MutationRejected`, whatever its code, which clients act on | Every rejection test requires the exact code and an unchanged state; "creates a ticket" checks that one row is written. `expect.assertions(1)` alone would leave codes and state unchecked | `9766718` |
 | F-03 | `client.spec.ts`, "numbers local mutations sequentially" | It counted rows and pending mutations and never read an id (the ids the server deduplicates by): it passed with every id equal to 1; "shows a locally created ticket…" counted rows only | A recording transport captures what is pushed and the test expects ids `[1, 2, 3]`; the optimistic create checks the row's content. Reading the client's private queue would tie the test to its internals, not to what the server receives | `a96263e` |
 | F-04 | `access.spec.ts`, "rejects a mutation on a site the user cannot access" | It only varied the `siteId` argument the client sends, so it stays green while the code lets a technician change another site's ticket by naming their own site (F-08). Its fake database answered every query alike, and the admin branch was untested | Renamed to what they check; the fake answers by table and user; admin and missing-`siteId` cases added. The real rule is tested on Postgres (F-08, fixed); the `authorize` tests went with `authorize` | `9edc67e` |
@@ -1526,21 +1509,21 @@ F-39 and F-40 in [3.3.3](#offline-first-client-333).
 | `packages/sync-core/test/mutators.spec.ts` | Rejection tests require the exact code and unchanged state; "creates a ticket" checks that one row is written | F-02 |
 | `packages/sync-core/test/client.spec.ts` "shows a locally created ticket…" | Checks the row content, not only the count | F-03 |
 | `packages/sync-core/test/client.spec.ts` "numbers local mutations sequentially" | Checks the ids the client pushes | F-03 |
-| `packages/sync-core/test/client.spec.ts` two `it.todo` | Real tests, first tracked as known defects F-10 and F-11 (`f943f8d`) | An `it.todo` never runs: both behaviours read like a specification, were broken and were checked by nothing (F-06 in the commits) |
+| `packages/sync-core/test/client.spec.ts` two `it.todo` | Real tests (`f943f8d`) | An `it.todo` never runs: both behaviours read like a specification, were broken and were checked by nothing (F-10, F-11) |
 | `packages/sync-core/test/mutators.spec.ts` "creates a ticket in the open status" | Passes an `id`; the fake transaction implements `insert` and `now` | Protocol change of F-19: `ticket.create` requires a client-chosen id and writes through `MutatorTx.insert`; timestamps come from `MutatorTx.now` (F-19) |
 | `packages/sync-core/test/client.spec.ts` "shows a locally created ticket…", "numbers local mutations sequentially" | Every `ticket.create` passes an `id` | Protocol change of F-19 |
 | `packages/sync-core/test/mutators.spec.ts` "creates a ticket in the open status" | Reads the created row with optional chaining (`created?.status`) | `sync-core` compiles with `noUncheckedIndexedAccess`: an array element may be `undefined`, so the type checker rejects the unguarded access |
 | `packages/sync-core/test/client.spec.ts` `OfflineTransport` | Implements `snapshot` (it fails like the other requests) | Protocol change of F-34: a `Transport` also reads snapshots, and a client without a stored state starts with one |
 | `packages/sync-core/test/client.spec.ts` (all) | Clients are disposed in `afterEach`, not at the end of the test body: a failing assertion skipped `dispose()`, the client's retry timer stayed alive and Jest never exited | A failing test must fail, not hang |
 | `packages/sync-core/test/client.spec.ts` (all that call `mutate`) | `await client.mutate(...)`; the tests that read the view right after it are `async`; the unsendable-arguments test expects a rejection instead of a throw | The queue is written to IndexedDB before a mutation is shown, so `mutate` is asynchronous (F-10) |
-| `packages/sync-core/test/client.spec.ts` fake transports | Pull answers and snapshot pages carry `head` | Protocol change of the offline-client work: the head bounds every sync under constant writes |
+| `packages/sync-core/test/client.spec.ts` fake transports | Pull answers and snapshot pages carry `head` | The head bounds every sync under constant writes ([3.3.3](#offline-first-client-333)) |
 | `packages/sync-core/test/client.spec.ts` "retries and stamps optimistic rows…" | The client gets `random: () => 0.5` and the retry comes after 500 ms instead of 5 s | Retries use exponential backoff with jitter (task 3.3.3) instead of a fixed 5 s |
-| `packages/sync-core/test/client.spec.ts` known defects (reload, two tabs, a request that never answers) | They become regular tests; the reload test waits for `ready`, the timeout test uses the client's clock and checks the `TIMEOUT` error | Fixed by the offline-client change |
+| `packages/sync-core/test/client.spec.ts` the reload test | Waits for `ready` before it reads the view | The client loads its state from IndexedDB asynchronously (F-10) |
 | `e2e/ticket-sharing.spec.ts` | Expects `synced · 0 pending` instead of `idle · 0 pending` | The status line shows the indicator of task 3.3.3 |
 | `packages/sync-core/test/client.spec.ts` (all that name a client or answer with ids), `apps/server/test/access.spec.ts` | The client id `c1` becomes a UUID constant, and the mutation ids of fake answers and mutations are built with `asMutationId`; no assertion changed | Mutation and client ids are branded types, so a version cannot stand in for a mutation id; a client id is a lower-case UUID (the server accepts only UUIDs, see [3.3.1](#protocol-correctness-331)) |
 | `apps/server/test/access.spec.ts` | Tests renamed to what they check; the fake answers per query; admin and missing-`siteId` cases added | F-04 |
 | `apps/server/test/access.spec.ts` `authorize` tests | Removed with `authorize`; the tests of `accessibleSites` stay | F-08: write access is no longer decided by a function of the mutation's arguments but on the stored rows in the mutation's transaction, tested on Postgres (`write-access.spec.ts`, `access-matrix.spec.ts`, `foreign-writes.property.spec.ts`) |
-| `packages/sync-core/test/client.spec.ts` fake transports | Pull answers and snapshot pages list the user's `sites`; the site constant moved up to be shared | Protocol 2: a pull answer without the list of sites is refused, since the list decides what the client drops ([3.3.4](#partial-replication-and-access-334)) |
+| `packages/sync-core/test/client.spec.ts` fake transports | Pull answers and snapshot pages list the user's `sites`; the site constant moved up to be shared | A pull answer without the list of sites is refused, since the list decides what the client drops ([3.3.4](#partial-replication-and-access-334)) |
 | `apps/server/test/pull.spec.ts` | Removed; replaced by `test/integration/pull-access.spec.ts` | F-01 |
 | `apps/server/test/sync.integration.spec.ts` | Removed; replaced by `test/integration/sync.characterization.spec.ts` | F-05 |
 | Jest configuration | Server tests resolve the workspace packages from source; integration tests are a separate project with global setup | Tests could pass against a stale `sync-core` build; integration tests need a database per file |
@@ -1566,7 +1549,7 @@ generates its mutants with its own mutators, is not used here.
 | F-05 | push reports applied mutations as duplicates | PASS | FAIL | PASS | vacuous starter test |
 
 F-04: no sabotage; the starter code lets a technician change another site's ticket (F-08). The starter access.spec: PASS; tests of the stored row that reproduce the defect: 2.
-F-06: the starter client.spec reports 2 todo tests (never executed); the replacement runs 2 known-defect tests that assert the behaviour.
+The two `it.todo`: the starter client.spec reports 2 todo tests (never executed); the replacement runs 2 tests that assert the behaviour.
 
 ## Simulation
 
@@ -1641,7 +1624,7 @@ random) on an emptied database. Then:
 ### Properties
 
 - **Liveness.** After the network heals, every client's queue drains within the heal budget. A
-  client still busy at the end is a livelock (or the signature of the known defect that stuck it).
+  client still busy at the end is a livelock.
 - **Convergence.** Then every client holds exactly the server's live rows of the sites its user can
   access, with the same contents (key order ignored). When some clients never drained, the others
   are still checked: they sync once more with only their own requests delivered, so the server's
@@ -1676,14 +1659,14 @@ random) on an emptied database. Then:
 
 Each violation has a **signature**:
 
-| Signature | Meaning | Known defect |
+| Signature | Meaning | Defect of the starter code it found |
 |---|---|---|
-| `rejected-mutation-500` | a queue never drained because the server answered 500 to a mutation it rejected | — (F-23, fixed) |
+| `rejected-mutation-500` | a queue never drained because the server answered 500 to a mutation it rejected | F-23 |
 | `unexpected-rejection` | the server rejected a mutation with a code none of the profile's actions can cause | — |
 | `lost-edit` | a ticket field does not hold the last applied write of that field | — |
-| `foreign-site-rows` | a client holds rows of a site its user cannot access | — (F-07, fixed) |
+| `foreign-site-rows` | a client holds rows of a site its user cannot access | F-07 |
 | `foreign-site-answer` | a pull or snapshot answer carried or listed a site the user could not access when it was answered | — |
-| `stuck-request` | a client waits forever on a request that never completes | — (fixed: requests time out) |
+| `stuck-request` | a client waits forever on a request that never completes | the original client had no request timeout ([3.3.3](#offline-first-client-333)) |
 | `livelock` | a queue never drained for another reason | — |
 | `divergence` | a client's rows differ from the server's within its sites | — |
 | `client-error` | the client code threw (for example while computing its view) | — |
@@ -1706,29 +1689,18 @@ seed of its run statistics (every fault kind occurs, timers fire, clients write 
 wrote last, the rejection profiles see rejections), so a profile cannot quietly stop exercising what
 it is for. Lowering a minimum needs a reason here.
 
-The offline-client change added `reload` (weight 2), `tab` (2), `poke` (5) and `drop-stream` (2) to
-every profile, the request fault `cut-request`, and minimums of 0.3 reloads, 0.3 tab changes, 0.6
-pokes, 0.15 dropped streams and 0.4 cut requests per seed. It lowered the minimum of writes to a row
-another client wrote last from 0.8 to 0.4 (0.6 to 0.2 with two sites): every stream that opens and
-every poke queues a pull, so more exchanges wait on the network and the views users act on are older;
-raising the weight of `act` did not bring it back.
-
-The access change added the profile `access`, with `revoke` and `grant` (weight 6 each) and moves
-(weight 6 among the actions) on top of `multi-site`: the one new variable is the change of access,
-so a failure there points at it. It has minimums of one revocation, one grant and one move per seed;
-`full` got the same steps and action at weight 2, 2 and 3, with minimums of 0.4 revocations, 0.3
-grants and 0.3 moves. The engine's own tests now average the minimums over 200 runs of the
-in-memory server instead of 60: over 60 runs the rarest statistic, resets in `full`, moved between
-0.07 and 0.23 from one seed to another after the two steps were added (about two seconds per
-profile).
-
-The log lifecycle change added `compact` (weight 4) and `away` (weight 3) to every profile, with
-minimums of 0.8 compactions, 0.5 periods away and 0.1 resets (410 answers) per seed, and lowered the
-minimum of writes to a row another client wrote last from 1.5 to 0.8 (1 to 0.6 with two sites): every
-client now starts from a snapshot and then the log, one exchange more before it sees the other
-clients' rows, and the two new steps take a share of the commands. Over 60 runs per profile from
-seed 1 the real server averaged 0.98 such writes (`baseline`), 1.3 compactions, 1.0 periods away and
-0.45 resets per run.
+Every profile weighs the steps alike: `act` 60, `deliver` 60, `respond` 60, `sync` 15, `tick` 15,
+`redeliver` 10, `link` 8, `poke` 5, `compact` 4, `away` 3, `reload` 2, `tab` 2, `drop-stream` 2;
+`revoke` and `grant` 6 each in `access` and 2 each in `full`, where moving a ticket has the action
+weight 6 and 3. The minimums per seed cover every network fault, the log lifecycle (0.8
+compactions, 0.5 periods away, 0.1 resets), the client (0.3 reloads, 0.3 tab changes, 0.6 pokes,
+0.15 dropped streams), writes to a row another client wrote last (0.4, or 0.2 with two sites, where
+users see fewer of each other's tickets), and in `access` one revocation, one grant and one move per
+seed (0.4, 0.3 and 0.3 in `full`). The contention minimum is low because every client starts from a
+snapshot and every stream that opens and every poke queues a pull: more exchanges wait on the network,
+so the views users act on are older, and raising the weight of `act` does not change that. The
+engine's own tests average the minimums over 200 runs of the in-memory server: over 60 runs the
+rarest statistic, resets in `full`, varies between 0.07 and 0.23 from one seed to another.
 
 ### Reproducing a failure
 
@@ -1778,9 +1750,7 @@ The integration job runs `npm run test:sim` (`corpus.ts`): from seed 1, the firs
 `baseline` and the first 20 of each other profile, `access` included (the runs fast-check
 generates first, so no scenario is chosen for being convenient), the check that one seed gives the same traces twice on the
 real server, the binding's own tests and the detection checks below. The first unexpected failure
-of a profile is shrunk for up to 60 s. Budget: 60 s on the CI runner (about 25 s locally before
-the access change, 45 s with it: the `access` profile adds 20 runs and every page carries the list
-of sites; the CI figure is to be read again from the first CI run of that change); the step
+of a profile is shrunk for up to 60 s. Budget: 60 s on the CI runner (about 45 s locally); the step
 has a 5-minute timeout as a safety net only, since a timing assertion would be flaky on shared
 runners. Changing a seed, a run count or the budget needs a reason here.
 
@@ -1809,11 +1779,10 @@ The `sim-cli` job checks the command itself on Linux, macOS and Windows without 
 
 ### Results
 
-After the access change, a local search of 1000 runs per profile from seed 20261129
+A local search of 1000 runs per profile from seed 20261129
 (`npm run sim -- --profile <name> --seed 20261129 --runs 1000`, the five profiles in parallel, about
-7 minutes) found no violation at all: no data of a site the user could not access in any answer or
-on any client, no divergence, lost edit, lost mutation, unexpected rejection or stuck request. No
-profile tolerates any signature any more.
+7 minutes) finds no violation at all: no data of a site the user could not access in any answer or
+on any client, no divergence, lost edit, lost mutation, unexpected rejection or stuck request.
 
 | Profile | Runs without violations | Revocations per run | Grants per run | Moves per run | Server rejections per run | Resets (410) per run | Time per run |
 |---|---|---|---|---|---|---|---|
@@ -1823,69 +1792,23 @@ profile tolerates any signature any more.
 | `access` | 1000 / 1000 | 1.69 | 1.91 | 3.02 | 3.95 | 0.26 | 436 ms |
 | `full` | 1000 / 1000 | 0.66 | 0.45 | 0.73 | 3.52 | 0.28 | 415 ms |
 
-Times are with five processes at once; one profile alone runs at about 250 ms per run. Before the
-change, `multi-site` and `full` showed `foreign-site-rows` (F-07) in most runs (below). Taking the
-purge of revoked sites out of the client, or the loading of granted ones, fails the `access` profile
-within its first ten runs from seed 1 (`foreign-site-rows`, `divergence`).
+Times are with five processes at once; one profile alone runs at about 250 ms per run. Per run of
+`full` on average: about 90 fault-phase steps, 5.7 dropped requests, 1.3 duplicates, 1.3 held copies
+redelivered later, 0.4 hung requests, 0.9 cut requests, 2.4 dropped answers, 0.7 bad gateways, 0.7
+truncated bodies, 1.6 links down, 0.5 one-way partitions, 0.7 reloads, 0.7 tab changes, 1.1 pokes,
+1.5 compactions and 0.3 resets. Taking the purge of revoked sites out of the client, or the loading
+of granted ones, fails the `access` profile within its first ten runs from seed 1
+(`foreign-site-rows`, `divergence`).
 
-After the offline-client change, a local search of 1000 runs per profile from seed 20261128
-(`npm run sim -- --profile <name> --seed 20261128 --runs 1000`, one process per profile, about
-7 minutes) found no violation other than the access-control defect F-07: no divergence, lost edit,
-lost mutation, unexpected rejection, and no request stuck any more, with reloads at any point, a
-second tab, the notification stream and requests cut in the middle in every profile.
+**Seeds that found defects of the starter code.** Each was found by a search of 1000 runs per
+profile; a found run replays on the commit before the fix with
+`npm run sim -- --profile <name> --seed <seed> --path <path> --trace`.
 
-| Profile | Runs without violations | Known-defect runs | Reloads per run | Tab changes per run | Pokes per run | Dropped streams per run | Cut requests per run |
-|---|---|---|---|---|---|---|---|
-| `baseline` | 1000 / 1000 | — | 0.73 | 0.70 | 1.16 | 0.58 | 0.94 |
-| `rejections` | 1000 / 1000 | — | 0.68 | 0.76 | 1.21 | 0.55 | 0.91 |
-| `multi-site` | 102 / 1000 | `foreign-site-rows` (F-07): 898 | 0.73 | 0.70 | 1.16 | 0.58 | 0.94 |
-| `full` | 124 / 1000 | `foreign-site-rows` (F-07): 876 | 0.68 | 0.76 | 1.21 | 0.55 | 0.89 |
-
-Run again (2026-11-28) once mutation and client ids became types of their own in `sync-core` and the
-simulation: the same counts and per-run figures in every profile, as expected of a change of types.
-
-The same search before the change (no reloads, tabs or stream in the simulation): `baseline` and
-`rejections` 1000 / 1000, `multi-site` 119 without violations (F-07 in 881), `full` 105 (F-07 in 762,
-`stuck-request` in 370).
-
-After the log lifecycle change, a local search of 1000 runs per profile from seed 20261127
-(`npm run sim -- --profile <name> --seed 20261127 --runs 1000`, one process per profile, about
-7 minutes) found no violation other than the known defects each profile tolerates: no divergence,
-lost edit, lost mutation or unexpected rejection, with compaction and clients away longer than the
-retention in every profile.
-
-| Profile | Runs without violations | Known-defect runs | Resets (410) per run | Compactions per run | Time per run |
+| Defect | Signature | Seed | Runs that showed it | First paths | Fix |
 |---|---|---|---|---|---|
-| `baseline` | 1000 / 1000 | — | 0.38 | 1.49 | 432 ms |
-| `rejections` | 1000 / 1000 | — | 0.44 | 1.57 | 429 ms |
-| `multi-site` | 126 / 1000 | `foreign-site-rows` (F-07): 874 | 0.38 | 1.49 | 433 ms |
-| `full` | 137 / 1000 | `foreign-site-rows` (F-07): 729; `stuck-request`: 359 | 0.36 | 1.57 | 405 ms |
-
-The same search before the change (no compaction in the simulation) found the same known defects;
-the simulation could not see category 5 at all, since the GC never ran.
-
-Earlier, after the protocol change, a local search of 1000 runs per profile from seed 20261126
-(`npm run sim -- --profile all --seed 20261126 --runs 1000`, about 15 minutes in all, fast-check
-4.11.0) found no violation other than the known defects each profile tolerates. No run shows a
-divergence, a lost edit, an unexpected rejection or `rejected-mutation-500`:
-
-| Profile | Runs without violations | Known-defect runs | First paths (replay with `--seed 20261126 --path N`) | Time per run |
-|---|---|---|---|---|
-| `baseline` | 1000 / 1000 | — | — | 253 ms |
-| `rejections` | 1000 / 1000 | — | — | 226 ms |
-| `multi-site` | 123 / 1000 | `foreign-site-rows` (F-07): 877 | 0, 1, 2 | 224 ms |
-| `full` | 100 / 1000 | `foreign-site-rows` (F-07): 777; `stuck-request`: 415 | `foreign-site-rows`: 0, 1, 2; `stuck-request`: 0, 1, 3 | 204 ms |
-
-Per run on average: about 90 fault-phase steps, 4.5 dropped requests, 1.7 duplicates, 1.7 held
-copies redelivered later, 2.9 dropped answers, 0.9 bad gateways, 0.9 truncated bodies, one link down
-and half a one-way partition; 2.6 writes per run (`baseline`) to a row another client wrote last; in
-the rejection profiles about 4 mutations per run rejected by the server, each with a code the
-profile's actions can cause.
-
-Before the protocol change, the same search from seed 1 found `rejected-mutation-500` (F-23) in 703
-of 1000 `rejections` runs and 644 of 1000 `full` runs (first path 0; for example
-`npm run sim -- --profile full --seed 1 --path 3 --trace` on the commit before `0abb406` shows the
-request that hung without a timeout, together with F-23 and F-07).
+| F-23: a rejected mutation fails the push | `rejected-mutation-500` | 1 | `rejections` 703 / 1000, `full` 644 / 1000 | 0 | `0abb406` |
+| F-07: incremental pull returns other sites' changes | `foreign-site-rows` | 20261126 | `multi-site` 877 / 1000, `full` 777 / 1000 | 0, 1, 2 | `fa7ffb0` |
+| The original client has no request timeout | `stuck-request` | 20261126 | `full` 415 / 1000 | 0, 1, 3 | `c1605bb` |
 
 ### Limitations
 
@@ -1899,13 +1822,13 @@ request that hung without a timeout, together with F-23 and F-07).
   HTTP (`stream.spec.ts`) and in the browser (e2e).
 - **One storage per device in memory** (`MemoryStorage`): IndexedDB is tested on fake-indexeddb and
   in Chromium, not in the simulation.
-- **Not yet simulated:** two server instances (the observability change), which adds its events as
-  new commands. Access changes come from outside the server's API (an administrator's change in the
+- **Not yet simulated:** two server instances, planned with the observability work as new
+  commands. Access changes come from outside the server's API (an administrator's change in the
   tables), as the application has no endpoint for them.
 - Traces are compared within one environment; a different Node.js or Postgres version may change
   response bodies (for example error messages) and with them the trace digest, but not whether a
   run passes. A new fast-check version may generate different scenarios from the same seed, so the
-  corpus and the documented paths below hold for the locked version.
+  corpus and the documented paths above hold for the locked version.
 
 ## Load test
 
@@ -1913,7 +1836,7 @@ Not written yet: the load scenario (≥ 200 clients) is added with the observabi
 
 ## Indexes
 
-**Access queries.** With every pull page filtered by the user's sites (F-07), a page of a technician
+**Access queries.** With every pull page filtered by the user's sites, a page of a technician
 whose sites change rarely walked the log's primary key over every other site's changes. Measured with
 `EXPLAIN (ANALYZE, BUFFERS)` on 1 000 000 log entries over 100 sites and 300 000 entities, after
 `ANALYZE` (local Postgres 16):
@@ -1928,8 +1851,8 @@ whose sites change rarely walked the log's primary key over every other site's c
 
 The new index costs one more entry per change written: the push benchmark (`npm run test:bench`)
 gave 607 to 638 mutations per second and a p95 of 50 to 55 ms with and without it, within the
-noise between runs. That p95 is at the 50 ms bound the protocol change set for this benchmark on the
-same machine even without the index, so the benchmark is close to its limit there. Not added, though
+noise between runs. That p95 is at the 50 ms bound set for this benchmark
+([3.3.1](#protocol-correctness-331)) on the same machine even without the index, so the benchmark is close to its limit there. Not added, though
 planned: `user_sites (site_id)` and `clients (user_id)`, since no query reads those tables by those
 columns (sites and users are never deleted), and each would cost every write. The pull reads each
 change's `data`, so a covering index would copy the log; a page reads at most 501 rows from the
@@ -1938,14 +1861,13 @@ after `ANALYZE`: no sequential scan of the log or the entities, and the index na
 index is built concurrently by a migration outside a transaction, which drops an invalid index left
 by a failed build first.
 
-**Log lifecycle.** The log lifecycle added the indexes of its own queries, each chosen with `EXPLAIN (ANALYZE, BUFFERS)` before and
+**Log lifecycle.** The indexes of the GC and snapshot queries, each chosen with `EXPLAIN (ANALYZE, BUFFERS)` before and
 after, on a database of 1 000 000 log entries over 100 sites, 300 000 entities (10 % deleted) and
 500 000 mutation results (local Postgres 16):
 
 | Query | Without the index | With it | Index |
 |---|---|---|---|
 | Snapshot page in the middle of a site of 100 000 rows (`WHERE NOT deleted AND site_id = ANY(…) AND (site_id, entity, id) > (…) ORDER BY site_id, entity, id LIMIT 501`) | 19 ms, 50 101 rows read through `entities_site_idx` and sorted | 2.6 ms, index scan of 501 rows | `entities_snapshot_idx (site_id, entity, id) WHERE NOT deleted` |
-| Tombstones of one GC batch (`WHERE deleted AND version > … AND version <= …`) | 36 ms (sequential scan of `entities` per batch) | 4 ms | `entities_tombstone_idx (version) WHERE deleted`; dropped by the offline-client change, which keeps tombstones, so no query uses it |
 | Results of the applied mutations of one batch | 25 ms (sequential scan) | 2 ms | `mutation_results_applied_version_idx (version) WHERE status = 'applied'` |
 | Next batch of the log (`WHERE version > floor ORDER BY version LIMIT 5000`) | — | 7 ms, primary key | `change_log_pkey` |
 | Expired results without a version, 5000 at a time | 72 ms with `IN (subquery)` (hash join over the whole table) | 8.7 ms with `ctid = ANY(ARRAY(subquery))` (TID scan); a partial index on `created_at` made it slower (17 ms) | none |
@@ -2007,16 +1929,14 @@ work.
   needs IndexedDB, Web Locks and BroadcastChannel (secure contexts); pokes come only from the server
   instance that applied a change, so with several instances an idle client may not learn of a change
   until something else makes it sync; signing out with unsynced changes discards them after a
-  confirmation; a client released before protocol versioning cannot understand "update required".
-  Every deletion keeps a tombstone for good.
+  confirmation; the original client, which sends no protocol version, cannot understand "update
+  required". Every deletion keeps a tombstone for good.
 - Log lifecycle (see [3.3.6](#change-log-lifecycle-336)): a snapshot must finish within the
   retention; a
   rejection's reason is lost after `MUTATION_RESULT_RETENTION_SECONDS`; push p95 rises by up to
   about 5 ms while the GC collects a large backlog; partitioning the log is the documented way once
-  it outgrows the database server's memory; a client released before this change cannot handle
-  `RESET_REQUIRED`; during a rolling update the old instances' GC must be stopped (and, from a release
-  before client id retirement, their pushes); holes the original
-  GC left inside the kept log cannot be told apart from versions rolled back under the old sequence,
+  it outgrows the database server's memory; the original server's instances must be stopped before
+  the migrations run; holes the original GC left inside the kept log cannot be told apart from versions rolled back under the old sequence,
   so the migration cannot reset the clients they affect.
 - A session waiting for a lock does not notice that its client process died; it ends when it gets
   the lock or its `lock_timeout` expires, so a crash leaves no trace either way.
