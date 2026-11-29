@@ -579,7 +579,7 @@ export class SimSystem {
       case 'grant': {
         const technicians = this.fixtures.users.filter((u) => u.role === 'technician');
         const user = technicians[step.user % Math.max(technicians.length, 1)];
-        const sites = user && (this.access.get(user.id) as Set<string>);
+        const sites = user && this.access.get(user.id);
         const candidates =
           user && sites
             ? step.kind === 'revoke'
