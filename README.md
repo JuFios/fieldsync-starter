@@ -1811,17 +1811,17 @@ The `sim-cli` job checks the command itself on Linux, macOS and Windows without 
 
 After the access change, a local search of 1000 runs per profile from seed 20261129
 (`npm run sim -- --profile <name> --seed 20261129 --runs 1000`, the five profiles in parallel, about
-9 minutes) found no violation at all: no data of a site the user could not access in any answer or
+7 minutes) found no violation at all: no data of a site the user could not access in any answer or
 on any client, no divergence, lost edit, lost mutation, unexpected rejection or stuck request. No
 profile tolerates any signature any more.
 
 | Profile | Runs without violations | Revocations per run | Grants per run | Moves per run | Server rejections per run | Resets (410) per run | Time per run |
 |---|---|---|---|---|---|---|---|
-| `baseline` | 1000 / 1000 | — | — | — | 0.54 | 0.30 | 525 ms |
-| `rejections` | 1000 / 1000 | — | — | — | 2.56 | 0.29 | 524 ms |
-| `multi-site` | 1000 / 1000 | — | — | — | 0.41 | 0.30 | 527 ms |
-| `access` | 1000 / 1000 | 1.69 | 1.91 | 3.02 | 3.95 | 0.26 | 535 ms |
-| `full` | 1000 / 1000 | 0.66 | 0.45 | 0.73 | 3.55 | 0.28 | 511 ms |
+| `baseline` | 1000 / 1000 | — | — | — | 0.54 | 0.30 | 426 ms |
+| `rejections` | 1000 / 1000 | — | — | — | 2.50 | 0.29 | 425 ms |
+| `multi-site` | 1000 / 1000 | — | — | — | 0.41 | 0.30 | 428 ms |
+| `access` | 1000 / 1000 | 1.69 | 1.91 | 3.02 | 3.95 | 0.26 | 436 ms |
+| `full` | 1000 / 1000 | 0.66 | 0.45 | 0.73 | 3.52 | 0.28 | 415 ms |
 
 Times are with five processes at once; one profile alone runs at about 250 ms per run. Before the
 change, `multi-site` and `full` showed `foreign-site-rows` (F-07) in most runs (below). Taking the
