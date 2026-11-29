@@ -72,11 +72,36 @@ class TokenServer implements Transport {
   }
 }
 
+/** Accepts the token, but its first stream is refused with 401 only once the test releases it. */
+class LateStreamRefusal extends TokenServer {
+  private refuseNext = true;
+  private releaseRefusal: (() => void) | undefined;
+
+  constructor() {
+    super();
+    this.refusal = null;
+  }
+
+  /** Lets the first stream request end with its 401. */
+  refuseNow(): void {
+    this.releaseRefusal?.();
+  }
+
+  override async stream(onEvent: (event: StreamEvent) => void, init?: RequestOptions): Promise<void> {
+    if (!this.refuseNext) return super.stream(onEvent, init);
+    this.refuseNext = false;
+    await new Promise<void>((resolve) => {
+      this.releaseRefusal = resolve;
+    });
+    throw new TransportError(401, 'UNAUTHORIZED', 'Unauthorized');
+  }
+}
+
 const clients: SyncClient[] = [];
 afterEach(() => {
   for (const c of clients.splice(0)) c.dispose();
 });
-function client(server: TokenServer, clock: ManualClock, live = false) {
+function client(server: Transport, clock: ManualClock, live = false) {
   const c = new SyncClient({
     clientId: CLIENT_ID,
     transport: server,
@@ -146,6 +171,23 @@ describe('a token the server does not accept', () => {
 
     server.refusal = null;
     await c.sync();
+    await settle();
+    expect({ indicator: c.indicator, opened: server.streamsOpened }).toEqual({ indicator: 'synced', opened: 1 });
+  });
+
+  it('reconnects with its backoff, and stays synced, when the stream was refused before a sync was accepted', async () => {
+    const server = new LateStreamRefusal();
+    const clock = new ManualClock();
+    const c = client(server, clock, true);
+    await c.ready;
+    await c.sync();
+    expect(c.indicator).toBe('synced');
+
+    // The answer to the stream's request, sent before that sync, arrives only now.
+    server.refuseNow();
+    await settle();
+    expect(c.indicator).toBe('synced');
+    await clock.advance(60_000);
     await settle();
     expect({ indicator: c.indicator, opened: server.streamsOpened }).toEqual({ indicator: 'synced', opened: 1 });
   });

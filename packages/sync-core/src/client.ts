@@ -405,6 +405,8 @@ export class SyncClient {
   private currentStatus: SyncStatus = 'idle';
   /** What waits for the server to accept the credentials again (see untilCredentialsAccepted). */
   private readonly credentialWaiters = new Set<() => void>();
+  /** Syncs the server accepted, counted so the stream can tell whether one came after its request. */
+  private acceptedSyncs = 0;
   private rejected: RejectedMutation[] = [];
   private lastError: SyncError | undefined;
   private changeCount = 0;
@@ -804,6 +806,7 @@ export class SyncClient {
         }, silenceMs);
       };
       arm();
+      const acceptedBefore = this.acceptedSyncs;
       let failure: unknown;
       try {
         await stream(
@@ -833,7 +836,9 @@ export class SyncClient {
         await this.requireUpdate(failure);
         return;
       }
-      if (isUnauthorized(failure)) {
+      // A sync the server accepted after this stream's request was sent says the token is taken now:
+      // the refusal is older than that, so the stream reconnects with its backoff like after any failure.
+      if (isUnauthorized(failure) && this.acceptedSyncs === acceptedBefore) {
         // Reconnecting cannot help: the stream opens again once a sync is accepted (the user signed in
         // again with a token the server takes), without a backoff delay.
         this.lastError = syncErrorOf(failure);
@@ -874,6 +879,7 @@ export class SyncClient {
   }
 
   private credentialsAccepted(): void {
+    this.acceptedSyncs += 1;
     for (const done of [...this.credentialWaiters]) done();
   }
 
