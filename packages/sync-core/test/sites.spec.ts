@@ -12,11 +12,13 @@ import {
   type PullResponse,
   type PushRequest,
   type PushResponse,
+  type Rejection,
   type Row,
   type SnapshotPage,
   type SnapshotRequest,
   type SyncStorage,
   type Transport,
+  WITHHELD_REJECTION_MESSAGE,
 } from '../src';
 import { CLIENT_ID } from './support/ids';
 
@@ -51,6 +53,8 @@ class AccessServer implements Transport {
   beforePull: (cursor: number) => void = () => undefined;
   /** Client ids another user owns. */
   readonly foreign = new Set<string>();
+  /** Why a pushed mutation is rejected; by default every one is applied. */
+  reject: ((m: PushRequest['mutations'][number]) => Rejection) | undefined;
 
   write(entity: 'ticket' | 'part', row: Row): void {
     const id = String(row.id);
@@ -80,7 +84,12 @@ class AccessServer implements Transport {
   push(req: PushRequest): Promise<PushResponse> {
     this.pushes.push(structuredClone(req));
     if (this.foreign.has(req.clientId)) return Promise.reject(new TransportError(403, 'CLIENT_FORBIDDEN', 'not yours'));
-    const results = req.mutations.map((m) => ({ id: m.id, status: 'applied' as const }));
+    const results = req.mutations.map((m) => {
+      const rejection = this.reject?.(m);
+      return rejection
+        ? { id: m.id, status: 'rejected' as const, ...rejection }
+        : { id: m.id, status: 'applied' as const };
+    });
     return Promise.resolve({ results, lastMutationId: asLastMutationId(req.mutations.at(-1)?.id ?? 0) });
   }
 
@@ -250,6 +259,50 @@ describe('partial replication in the client', () => {
     server.sites = [NORTH, ...many];
     await c.sync();
     expect(server.snapshots.at(-1)).toEqual({ limit: 500 });
+  });
+
+  it("withholds the server's reason for a kept rejection once its site is revoked, the stored copy too", async () => {
+    const server = new AccessServer();
+    server.sites = [NORTH, SOUTH];
+    server.write('ticket', ticket(T1, NORTH, 'north'));
+    server.write('ticket', ticket(T2, SOUTH, 'south'));
+    server.write('part', part(P1, T2, SOUTH));
+    const { name, storage } = await idb();
+    const c = client(server, storage);
+    await c.sync();
+    // Rejections that name values of the rows as they are on the server.
+    server.reject = (m) =>
+      m.name === 'part.adjust'
+        ? { code: 'NEGATIVE_QUANTITY', message: 'only 1 left', details: { quantity: 1, delta: -2 } }
+        : {
+            code: 'FIELD_CONFLICT',
+            message: `title is now "${m.args.id === T1 ? 'north secret' : 'south secret'}"`,
+            details: { fields: [{ field: 'title', current: 'secret', yours: 'mine' }] },
+          };
+    await c.mutate('ticket.update', { id: T1, siteId: NORTH, title: 'mine' });
+    await c.mutate('ticket.update', { id: T2, siteId: SOUTH, title: 'mine' });
+    // Its arguments name a site the user keeps: the part's own row says where it is.
+    await c.mutate('part.adjust', { id: P1, siteId: NORTH, delta: -2 });
+    await c.sync();
+    expect(c.rejections.map((r) => r.details !== undefined)).toEqual([true, true, true]);
+
+    server.sites = [NORTH];
+    await c.sync();
+    const withheld = { message: WITHHELD_REJECTION_MESSAGE, details: undefined };
+    const expected = [
+      { code: 'FIELD_CONFLICT', message: 'title is now "north secret"', details: expect.anything() },
+      { code: 'FIELD_CONFLICT', ...withheld },
+      { code: 'NEGATIVE_QUANTITY', ...withheld },
+    ];
+    const reasons = (rs: readonly Rejection[]) => rs.map(({ code, message, details }) => ({ code, message, details }));
+    expect(reasons(c.rejections)).toEqual(expected);
+    expect(c.rejections.map((r) => r.mutation.name)).toEqual(['ticket.update', 'ticket.update', 'part.adjust']);
+    c.dispose();
+    storage.close();
+    const reopened = await IdbSyncStorage.open(name);
+    storages.push(reopened);
+    const { rejections } = await reopened.loadQueue();
+    expect(reasons(rejections)).toEqual(expected);
   });
 
   it('keeps queued mutations of a revoked site and sends them: the server decides', async () => {

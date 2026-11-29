@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { asVersion, IdbSyncStorage, MemoryStorage, type SyncStorage } from '../src';
+import { asMutationId, asVersion, IdbSyncStorage, MemoryStorage, type SyncStorage } from '../src';
 
 let dbCount = 0;
 const storages: Array<[string, () => Promise<SyncStorage>]> = [
@@ -39,5 +39,28 @@ describe.each(storages)('%s', (_label, make) => {
     const s = await storage();
     await s.commit({ meta: { cursor: asVersion(4) } });
     expect((await s.load()).meta).toMatchObject({ cursor: null, sites: null });
+  });
+
+  it('replaces kept rejections by their seq, and does not bring back one removed meanwhile', async () => {
+    const s = await storage();
+    const mutation = (id: number) => ({ id: asMutationId(id), name: 'ticket.update' as const, args: { id: 'a' } });
+    const rejection = (id: number) => ({ mutation: mutation(id), code: 'FIELD_CONFLICT' as const, message: `r${id}` });
+    await s.commit({ rejections: { add: [rejection(1), rejection(2)] } });
+    const [first, second] = (await s.loadQueue()).rejections;
+    if (!first || !second) throw new Error('both rejections are stored');
+    await s.commit({ rejections: { clear: true } });
+    await s.commit({ rejections: { add: [rejection(3)] } });
+    const [third] = (await s.loadQueue()).rejections;
+    if (!third) throw new Error('the third rejection is stored');
+
+    await s.commit({
+      rejections: {
+        update: [
+          { ...second, message: 'gone' },
+          { ...third, message: 'withheld' },
+        ],
+      },
+    });
+    expect((await s.loadQueue()).rejections).toEqual([{ ...third, message: 'withheld' }]);
   });
 });

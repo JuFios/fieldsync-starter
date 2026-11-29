@@ -23,6 +23,7 @@ import {
   IdbSyncStorage,
   LocalSchemaTooNew,
   localStorageLegacy,
+  queueLockName,
   sessionAfter,
   SyncClient,
   type Session,
@@ -33,6 +34,23 @@ const API = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
 
 /** Who is signed in, as stored in this browser (`localStorage` exists only there). */
 const sessions = () => new BrowserSession(localStorage);
+
+/** The Web Locks of the browser, where it has them (every browser Next.js supports but old Safari). */
+const browserLocks = () => (typeof navigator !== 'undefined' ? navigator.locks : undefined);
+
+/**
+ * Runs `work` while no tab of the browser can queue a change in the database `name` (see
+ * `queueLockName`); without Web Locks, at once.
+ */
+function withQueueClosed<T>(name: string, work: () => Promise<T>): Promise<T> {
+  const locks = browserLocks();
+  return locks ? locks.request(queueLockName(name), work).then((done) => done) : work();
+}
+
+/** Whether `count` unsynced changes (null: unknown) are what the user agreed to lose (`agreed`). */
+function agreedTo(count: number | null, agreed: number): boolean {
+  return count === null ? agreed === Infinity : count <= agreed;
+}
 
 const ClientContext = createContext<SyncClient | null>(null);
 
@@ -53,10 +71,27 @@ export function Providers({ children }: { children: ReactNode }) {
   const [problem, setProblem] = useState<Problem | null>(null);
   // While signing out reads what is not synced yet.
   const [signingOut, setSigningOut] = useState(false);
+  // The open database of the session (its name, its storage and its client), for signing out.
+  const opened = useRef<{ name: string; client: SyncClient; storage: IdbSyncStorage } | null>(null);
 
   useEffect(() => {
     setSession(sessions().current());
   }, []);
+
+  // One session per browser: signing out deletes the data of everyone signed in, so a tab must not
+  // let a second user sign in while another tab holds a session. A tab that shows the sign-in form
+  // takes up a session signed in in another tab, as a reload would (MDN: the `storage` event reaches
+  // the other documents of the origin).
+  useEffect(() => {
+    if (session !== null) return;
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea !== localStorage) return;
+      const now = sessionAfter(left.current, sessions().current());
+      if (now) setSession(now);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [session]);
 
   useEffect(() => {
     if (session === undefined) return;
@@ -84,9 +119,9 @@ export function Providers({ children }: { children: ReactNode }) {
     // for another session. Opening is asynchronous, so a cleanup that comes first is remembered and the
     // late result closed at once.
     let stopped = false;
-    let opened: { client: SyncClient; storage: IdbSyncStorage } | undefined;
+    let mine: { name: string; client: SyncClient; storage: IdbSyncStorage } | undefined;
     const unblocked = () => setProblem((current) => (current === 'blocked' ? null : current));
-    const onOnline = () => void opened?.client.sync();
+    const onOnline = () => void mine?.client.sync();
     const onClosed = (reason: StorageClosedReason) => {
       if (stopped) return;
       if (reason === 'deleted') {
@@ -99,7 +134,7 @@ export function Providers({ children }: { children: ReactNode }) {
       } else {
         // Without its storage the client can do nothing, but it would keep leading the user's tabs
         // (its lock and its stream): disposed, it lets a tab that can sync take over.
-        opened?.client.dispose();
+        mine?.client.dispose();
         setProblem(reason === 'superseded' ? 'superseded' : 'storage');
       }
     };
@@ -110,6 +145,8 @@ export function Providers({ children }: { children: ReactNode }) {
         const name = await databaseNameFor(token);
         const storage = await IdbSyncStorage.open(name, {
           legacy: localStorageLegacy(localStorage),
+          // Changes are queued holding the queue's lock shared, so signing out can count them for sure.
+          locks: browserLocks(),
           onClosed,
           onBlocked: () => {
             if (!stopped) setProblem('blocked');
@@ -127,7 +164,8 @@ export function Providers({ children }: { children: ReactNode }) {
         // The user's tabs share the database; the one that leads talks to the server and keeps the
         // notification stream open (with the token in a header), the others follow it.
         const c = new SyncClient({ transport: new HttpTransport(API, token), storage, tabs: new BrowserTabs(name) });
-        opened = { client: c, storage };
+        mine = { name, client: c, storage };
+        opened.current = mine;
         // The pages (and sign-out, which must know what is not synced) get the client once it has
         // loaded the stored state; until then they would show an empty queue.
         void c.ready.then(() => {
@@ -147,37 +185,59 @@ export function Providers({ children }: { children: ReactNode }) {
       unblocked();
       window.removeEventListener('online', onOnline);
       setClient(null);
-      if (opened) {
-        opened.client.dispose();
-        opened.storage.close();
+      if (mine) {
+        if (opened.current === mine) opened.current = null;
+        mine.client.dispose();
+        mine.storage.close();
       }
     };
   }, [session]);
 
   const signOut = useCallback(() => {
-    if (!client || signingOut) return;
+    const current = opened.current;
+    if (!current || !session || signingOut) return;
     setSigningOut(true);
     void (async () => {
-      // Counted as stored, not as this tab last heard: another tab may have queued a change it has
-      // not been told of yet. A queue that cannot be read may hold anything.
-      const unsynced = await client.unsyncedCount().catch(() => null);
-      const question =
-        unsynced === null
-          ? 'FieldSync cannot tell whether changes are not synced yet; any would be lost. Sign out?'
-          : `${unsynced} changes are not synced yet and will be lost. Sign out?`;
-      const confirmed = unsynced === 0 || window.confirm(question);
-      setSigningOut(false);
-      // Another sign-in may have replaced this session while the queue was read.
-      const stored = sessions().current();
-      if (!confirmed || stored?.token !== session?.token || stored?.id !== session?.id) return;
-      // The token goes first: a page closed before the deletion finishes deletes the data on its next
-      // start, since nobody is signed in then. The effect's cleanup closes this tab's database; other
-      // tabs close theirs when the deletion asks them to.
-      sessions().signOut();
-      left.current = session ?? null;
-      setSession(null);
-    })();
-  }, [client, signingOut, session]);
+      // How many unsynced changes the user agreed to lose: Infinity once they agreed without a count.
+      let agreed = 0;
+      for (;;) {
+        // Counted as stored, not as this tab last heard: another tab may have queued a change it has
+        // not been told of yet. A queue that cannot be read may hold anything. Asked without the
+        // lock: the question may stay open for long, and the other tabs go on meanwhile.
+        const unsynced = await current.client.unsyncedCount().catch(() => null);
+        if (!agreedTo(unsynced, agreed)) {
+          const question =
+            unsynced === null
+              ? 'FieldSync cannot tell whether changes are not synced yet; any would be lost. Sign out?'
+              : `${unsynced} changes are not synced yet and will be lost. Sign out?`;
+          if (!window.confirm(question)) return;
+          agreed = unsynced ?? Infinity;
+        }
+        // From the count to the deletion no tab queues a change: one queued since the question asks
+        // it again, with the new count.
+        const finished = await withQueueClosed(current.name, async () => {
+          if (!agreedTo(await current.client.unsyncedCount().catch(() => null), agreed)) return false;
+          // Another sign-in may have replaced this session while the user was asked.
+          const stored = sessions().current();
+          if (stored?.token !== session.token || stored?.id !== session.id) return true;
+          // The token goes first: a page closed before the deletion finishes deletes the data on its
+          // next start, since nobody is signed in then. Other tabs close the database when the
+          // deletion asks them to; the lock is held until it is through, so none of them queues a
+          // change into the database being deleted.
+          sessions().signOut();
+          left.current = session;
+          current.client.dispose();
+          current.storage.close();
+          setSession(null);
+          await deleteSyncDatabases({ signedOut: () => sessionAfter(left.current, sessions().current()) === null });
+          return true;
+        });
+        if (finished) return;
+      }
+    })()
+      .catch(() => setProblem('storage'))
+      .finally(() => setSigningOut(false));
+  }, [session, signingOut]);
 
   if (problem === 'storage') {
     return <p role="alert">This browser does not let FieldSync keep data on this device, so it cannot work offline.</p>;
@@ -199,8 +259,11 @@ export function Providers({ children }: { children: ReactNode }) {
           e.preventDefault();
           const value = new FormData(e.currentTarget).get('token');
           if (typeof value === 'string' && value) {
+            // Someone signed in in another tab meanwhile: that session is taken up, not replaced (one
+            // session per browser, see above).
+            const stored = sessionAfter(left.current, sessions().current());
             left.current = null;
-            setSession(sessions().signIn(value));
+            setSession(stored ?? sessions().signIn(value));
           }
         }}
       >

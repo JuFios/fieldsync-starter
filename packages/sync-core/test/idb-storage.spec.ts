@@ -16,8 +16,10 @@ import {
   type Transport,
   asClientId,
   asMutationId,
+  queueLockName,
 } from '../src';
 import { CLIENT_ID } from './support/ids';
+import { FakeLocks } from './support/locks';
 
 const SITE = '33333333-3333-4333-8333-333333333333';
 const LEGACY_ID = asClientId('6f1b1e5c-8a4e-4c1e-9d6f-0a2b3c4d5e6f');
@@ -112,6 +114,45 @@ describe('IdbSyncStorage', () => {
     const ids = queued.map((q) => q.mutation.id).sort((x, y) => x - y);
     expect(ids).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
     expect((await a.load()).meta.nextMutationId).toBe(21);
+  });
+
+  it('queues nothing, in any tab, while another holds the queue lock exclusive (signing out)', async () => {
+    const name = fresh();
+    const locks = new FakeLocks();
+    const [a, b] = [await open(name, { locks }), await open(name, { locks })];
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let counted: number | undefined;
+    const signingOut = locks.request(queueLockName(name), async () => {
+      await held;
+      counted = (await a.loadQueue()).pending.length;
+    });
+    let queued = false;
+    const change = b.enqueue({ name: 'ticket.create', args: { id: ticket(1) }, queuedAt: 't' }).then((q) => {
+      queued = true;
+      return q;
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(queued).toBe(false);
+    expect((await a.loadQueue()).pending).toEqual([]);
+
+    release();
+    await signingOut;
+    expect(counted).toBe(0);
+    await expect(change).resolves.toMatchObject({ mutation: { id: 1 } });
+    expect((await a.loadQueue()).pending).toHaveLength(1);
+  });
+
+  it('queues changes of several tabs at once while nobody holds the lock exclusive', async () => {
+    const name = fresh();
+    const locks = new FakeLocks();
+    const [a, b] = [await open(name, { locks }), await open(name, { locks })];
+    const queued = await Promise.all(
+      [1, 2, 3, 4].map((i) =>
+        (i % 2 ? a : b).enqueue({ name: 'ticket.create', args: { id: ticket(i) }, queuedAt: 't' }),
+      ),
+    );
+    expect(queued.map((q) => q.mutation.id).sort()).toEqual([1, 2, 3, 4]);
   });
 
   it('writes a change all or nothing', async () => {

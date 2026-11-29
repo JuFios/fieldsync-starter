@@ -30,6 +30,7 @@ import {
   type Rejection,
   type Row,
   type Version,
+  WITHHELD_REJECTION_MESSAGE,
 } from './types';
 
 /**
@@ -219,6 +220,37 @@ function keepSites(state: Map<string, Row>, sites: ReadonlySet<string>): void {
   }
 }
 
+const ENTITIES: readonly EntityName[] = ['ticket', 'part'];
+
+/**
+ * Whether a rejection concerns one of the `lost` sites: an argument names one, or names a row of
+ * `base` in one (a part's adjustment names the part only, a moved ticket's arguments an old site).
+ */
+function concernsSites(
+  r: Pick<RejectedMutation, 'mutation'>,
+  base: ReadonlyMap<string, Row>,
+  lost: ReadonlySet<string>,
+) {
+  return Object.values(r.mutation.args).some((value) => {
+    if (typeof value !== 'string') return false;
+    if (lost.has(value)) return true;
+    return ENTITIES.some((entity) => {
+      const row = base.get(`${entity}/${value}`);
+      const site = row === undefined ? undefined : siteOfRow(row);
+      return site !== undefined && lost.has(site);
+    });
+  });
+}
+
+/** A rejection with the server's reason withheld: see {@link WITHHELD_REJECTION_MESSAGE}. */
+function withheld<R extends RejectedMutation>({ details: _details, ...r }: R): Omit<R, 'details'> {
+  return { ...r, message: WITHHELD_REJECTION_MESSAGE };
+}
+
+function isWithheld(r: RejectedMutation): boolean {
+  return r.message === WITHHELD_REJECTION_MESSAGE && r.details === undefined;
+}
+
 function intersect(a: ReadonlySet<string>, b: readonly string[]): Set<string> {
   const keep = new Set(b);
   return new Set([...a].filter((s) => keep.has(s)));
@@ -391,8 +423,12 @@ export class SyncClient {
   private cursor: Version = asVersion(0);
   private lastMutationId: LastMutationId = 0;
   private pending: StoredMutation[] = [];
-  /** UTF-8 bytes of each queued mutation's JSON, by queue position, for splitting the queue into pushes. */
-  private readonly bytes = new Map<number, number>();
+  /**
+   * UTF-8 bytes of each queued mutation's JSON, for splitting the queue into pushes. Keyed by the
+   * mutation itself, so an entry goes with its mutation once that leaves the queue (or the queue is
+   * read again, or renumbered), however long the page stays open.
+   */
+  private readonly bytes = new WeakMap<Mutation, number>();
   /**
    * Whether `base` and `cursor` hold a state read from the server. A client without one, and one
    * whose cursor the server no longer serves (410 RESET_REQUIRED), loads a snapshot instead of
@@ -411,6 +447,12 @@ export class SyncClient {
   private lastError: SyncError | undefined;
   private changeCount = 0;
   private retryTimer: TimerHandle | undefined;
+  /**
+   * Until when (on the client's clock) the server asked for no request (429 or 503 with
+   * `Retry-After`): no sync starts before it, whatever asks for one (a change, a poke, `online`); the
+   * retry timer then sends everything that waited. 0 when the server asked for nothing.
+   */
+  private notBefore = 0;
   private inFlight: Promise<void> | undefined;
   /**
    * A sync was asked for while one was running: run another once it ends. The running one may have
@@ -690,7 +732,8 @@ export class SyncClient {
   /**
    * Pushes the queue and pulls the server's changes. Asked for while a sync is running (a
    * notification, a retry), it runs once more after the running one, unless that one failed (then
-   * the retry timer runs the next), and resolves when that one ends.
+   * the retry timer runs the next), and resolves when that one ends. While the server asked to wait
+   * (`Retry-After`), it sends nothing and resolves at once: the retry timer syncs once the time is up.
    */
   sync(): Promise<void> {
     if (this.disposed) return Promise.resolve();
@@ -710,9 +753,17 @@ export class SyncClient {
     return running.then(() => this.inFlight);
   }
 
-  /** Starts a sync unless one is running; the running one sends whatever is queued by then. */
+  /**
+   * Starts a sync unless one is running (the running one sends whatever is queued by then) or the
+   * server asked to wait (see `notBefore`).
+   */
   private start(): Promise<void> {
     if (this.disposed) return Promise.resolve();
+    if (!this.inFlight && this.clock.now() < this.notBefore) {
+      // Held: the retry timer sends what waits once the time is up (one is always set while held).
+      this.retryTimer ??= this.clock.setTimeout(() => this.retry(), this.notBefore - this.clock.now());
+      return Promise.resolve();
+    }
     if (!this.inFlight) {
       this.inFlight = this.runSync().finally(() => {
         this.inFlight = undefined;
@@ -847,6 +898,9 @@ export class SyncClient {
         failures = 0;
         continue;
       }
+      // The server answers but holds no stream for this client (the user has as many open as it
+      // allows): no poke will say when to pull, so every attempt to reopen pulls, until one opens.
+      if (failure instanceof TransportError && failure.status === 429) void this.sync();
       const retryAfterMs = failure instanceof TransportError ? (failure.retryAfterSeconds ?? 0) * 1000 : 0;
       const delay = backoffDelay(failures, this.backoff, this.random, retryAfterMs);
       failures += 1;
@@ -1047,7 +1101,6 @@ export class SyncClient {
     this.id = fresh;
     this.retiring = null;
     this.pending = state.pending;
-    this.bytes.clear();
     this.lastMutationId = 0;
     this.emit();
   }
@@ -1090,7 +1143,6 @@ export class SyncClient {
     if (this.disposed) throw new ClientDisposed();
     this.id = fresh;
     this.pending = state.pending;
-    this.bytes.clear();
     this.lastMutationId = 0;
     this.emit();
   }
@@ -1107,10 +1159,10 @@ export class SyncClient {
   }
 
   private bytesOf(q: StoredMutation): number {
-    let bytes = this.bytes.get(q.seq);
+    let bytes = this.bytes.get(q.mutation);
     if (bytes === undefined) {
       bytes = jsonBytes(q.mutation);
-      this.bytes.set(q.seq, bytes);
+      this.bytes.set(q.mutation, bytes);
     }
     return bytes;
   }
@@ -1237,13 +1289,16 @@ export class SyncClient {
       const settled = this.settled(resp, resp.nextCursor, first.head, first);
       const { loaded, added } = this.coverage(resp.sites);
       const effect = pageEffect(this.base, resp, loaded);
+      const reasons = await this.withholdRejections(resp.sites);
       await this.commitSynced({
         base: stored(effect),
         pending: { delete: settled.dropped },
+        ...(reasons.update.length > 0 ? { rejections: { update: reasons.update } } : {}),
         meta: { cursor: resp.nextCursor, sites: sorted(loaded), ...settled.meta },
         // Lost on a crash, the page is pulled again: the cursor is written with it.
         durability: 'relaxed',
       });
+      this.withholdKept(reasons.lost);
       applyEffect(this.base, effect);
       this.cursor = resp.nextCursor;
       this.sites = loaded;
@@ -1256,6 +1311,33 @@ export class SyncClient {
   }
 
   /** Of the sites a page lists, those whose rows this client holds and those it still has to load. */
+  /**
+   * What losing access to sites does to the kept rejections (task 3.3.4): the server's message and
+   * details of one that concerns a site the user can no longer access may show that site's rows, so
+   * they give way to {@link WITHHELD_REJECTION_MESSAGE}; the code, the outcome of the user's own
+   * mutation, stays. Read from the storage, so that a rejection another tab dismissed meanwhile is
+   * not written back. Asked before the page that drops the sites' rows is applied.
+   */
+  private async withholdRejections(live: readonly string[]): Promise<{ update: StoredRejection[]; lost: Set<string> }> {
+    const known = new Set(this.sites);
+    for (const row of this.base.values()) {
+      const site = siteOfRow(row);
+      if (site !== undefined) known.add(site);
+    }
+    const stays = new Set(live);
+    const lost = new Set([...known].filter((site) => !stays.has(site)));
+    if (lost.size === 0) return { update: [], lost };
+    const { rejections } = await this.readQueue();
+    const update = rejections.filter((r) => !isWithheld(r) && concernsSites(r, this.base, lost)).map(withheld);
+    return { update, lost };
+  }
+
+  /** The same for the rejections in memory, once the stored ones are written (before the rows change). */
+  private withholdKept(lost: ReadonlySet<string>): void {
+    if (lost.size === 0) return;
+    this.rejected = this.rejected.map((r) => (!isWithheld(r) && concernsSites(r, this.base, lost) ? withheld(r) : r));
+  }
+
   private coverage(live: readonly string[]): { loaded: Set<string>; added: string[] } {
     return { loaded: intersect(this.sites, live), added: live.filter((s) => !this.sites.has(s)) };
   }
@@ -1313,12 +1395,15 @@ export class SyncClient {
         for (const [key, row] of staged) effect.set(key, row);
       }
       const covered = done ? new Set([...loaded, ...wanted]) : loaded;
+      const reasons = await this.withholdRejections(resp.sites);
       await this.commitSynced({
         base: stored(effect),
         pending: { delete: settled.dropped },
+        ...(reasons.update.length > 0 ? { rejections: { update: reasons.update } } : {}),
         meta: { cursor: resp.nextCursor, sites: sorted(covered), ...settled.meta },
         durability: 'relaxed',
       });
+      this.withholdKept(reasons.lost);
       applyEffect(this.base, effect);
       this.cursor = resp.nextCursor;
       this.sites = covered;
@@ -1421,12 +1506,15 @@ export class SyncClient {
     // What waited for a pull was handled before the first page of the snapshot was read.
     const settled = this.settled(last, cursor, consistentAt, first);
     keepSites(staged, covered);
+    const reasons = await this.withholdRejections(last.sites);
     await this.commitSynced({
       base: { replace: true, put: [...staged] },
       pending: { delete: settled.dropped },
+      ...(reasons.update.length > 0 ? { rejections: { update: reasons.update } } : {}),
       meta: { cursor, sites: sorted(covered), ...settled.meta },
       durability: 'relaxed',
     });
+    this.withholdKept(reasons.lost);
     this.base = staged;
     this.cursor = cursor;
     this.sites = covered;
@@ -1456,10 +1544,19 @@ export class SyncClient {
     const retryAfterMs = err instanceof TransportError ? (err.retryAfterSeconds ?? 0) * 1000 : 0;
     const delay = backoffDelay(this.failures, this.backoff, this.random, retryAfterMs);
     this.failures += 1;
-    this.retryTimer = this.clock.setTimeout(() => {
-      this.retryTimer = undefined;
-      void this.sync();
-    }, delay);
+    // The timer is due no earlier than this (the delay is at least the one asked for).
+    this.notBefore = retryAfterMs > 0 ? this.clock.now() + retryAfterMs : 0;
+    this.retryTimer = this.clock.setTimeout(() => this.retry(), delay);
+  }
+
+  /**
+   * The retry timer: set for no sooner than the wait the server asked for, it ends the wait itself,
+   * also when it fires a moment early by the clock (timers may be rounded).
+   */
+  private retry(): void {
+    this.retryTimer = undefined;
+    this.notBefore = 0;
+    void this.sync();
   }
 
   private emit(): void {

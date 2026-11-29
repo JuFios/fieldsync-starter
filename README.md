@@ -176,7 +176,7 @@ errors.
 | `MUTATION_RESULT_RETENTION_SECONDS` | twice `CHANGELOG_RETENTION_SECONDS`, at least `1209600` | 3600–2147483647, ≥ `CHANGELOG_RETENTION_SECONDS` | Results of rejected mutations (and of applied ones that changed nothing) are kept this long, so a retried copy is answered with the same rejection; results of applied mutations go with the log entries of their changes |
 | `GC_BATCH_SIZE` | `5000` | 100–100000 | Most change-log entries one GC transaction removes |
 | `STREAM_HEARTBEAT_MS` | `15000` | 1000–60000 | Heartbeat interval of an idle notification stream. Clients treat a stream silent for three intervals as dead and reconnect; the HTML standard suggests a keep-alive "every 15 seconds or so" against proxies that drop idle connections |
-| `STREAMS_PER_USER` | `5` | 1–100 | Most notification streams one user may have open at once on one server instance; one more is answered 429 with `Retry-After` before it opens. A browser keeps one stream for all its tabs, so this counts devices |
+| `STREAMS_PER_USER` | `5` | 1–100 | Most notification streams one user may have open at once on one server instance; one more is answered 429 with `Retry-After` before it opens, and that device pulls at every attempt to open one instead. A browser keeps one stream for all its tabs, so this counts devices |
 | `THROTTLE_IP_PER_MINUTE` | `1200` | 1–1000000 | Requests per client address and minute, counted before the token is checked: every request authenticates, so this bounds the token lookups of guessed credentials |
 | `THROTTLE_WRITE_PER_SECOND`, `THROTTLE_WRITE_PER_MINUTE` | `20`, `600` | 1–100000, 1–1000000 | Writes (push, retiring a client id) per user |
 | `THROTTLE_READ_PER_SECOND`, `THROTTLE_READ_PER_MINUTE` | `50`, `3000` | 1–100000, 1–1000000 | Reads (pull, snapshot, `/me`) per user |
@@ -720,7 +720,12 @@ other tabs close on the deletion and show the sign-in form (e2e `user-switch.spe
 signed-out user's database would leave their data in the browser. What is not synced is counted in
 the stored queue (`unsyncedCount`, without what the server already applied), so a change another
 tab stored but has not announced yet is asked about too; rejections the user has not dismissed are
-discarded with the rest. A tab that learns of a sign-out late (suspended, or busy) may do so after
+discarded with the rest. Every change is queued holding a Web Lock of its database shared
+(`queueLockName`), and signing out holds it exclusive from its last count until the deletion is
+through, so no tab queues a change that is deleted uncounted: one queued while the question was open
+asks it again with the new count. There is one session per browser, since signing out deletes every
+user's database: a tab that shows the sign-in form takes up a session another tab signed in (the
+`storage` event), and a sign-in sent meanwhile takes up that session instead of replacing it. A tab that learns of a sign-out late (suspended, or busy) may do so after
 the user signed in again: it takes up the session stored by then instead of signing out, and a
 deletion first checks, right before it starts, that nobody is signed in. Tabs see each other's
 `localStorage` writes asynchronously, so every sign-in stores an id of its own next to the token
@@ -760,11 +765,14 @@ running sync is not started twice (`client.spec.ts`, the simulation's `hang` fau
 exponential backoff with full jitter (a random delay below a ceiling that starts at 1 s and doubles
 up to 60 s; AWS Architecture Blog, "Exponential Backoff And Jitter"), never sooner than a
 `Retry-After` (which the server exposes to the web app's origin), reset after a success; the web app
-syncs at once on the browser's `online` event. The notification stream is read over `fetch` with
+syncs at once on the browser's `online` event. Until the time a `Retry-After` named, no sync starts,
+whatever asks for one (a change, a poke, `online`); the retry then sends everything that waited
+(`retry-after.spec.ts`). The notification stream is read over `fetch` with
 `eventsource-parser`, so it carries the bearer token and the protocol version in headers like every
 other request (the browser's `EventSource` can send neither): on `ready` and on every `poke` the
 client syncs, a stream silent for three heartbeat intervals is reopened, every reopening waits a
-backoff delay. A stream the server cannot open ends without an error event, which would carry the
+backoff delay. A stream the server refuses with 429 (the user has `STREAMS_PER_USER` open) brings no
+poke, so every attempt to reopen it pulls, until one opens (`stream.spec.ts`). A stream the server cannot open ends without an error event, which would carry the
 error's text to the client, and the server logs why. A sync asked for while one runs makes one more
 run after it, unless that one failed (the retry timer runs the next), and resolves when it ends;
 in the original, the poke of a change committed after the running sync's pull was dropped (`pokes.spec.ts`).
@@ -980,7 +988,11 @@ new site (the storage order lesson of [3.3.3](#offline-first-client-333)). A gra
 with `GET /sync/snapshot?sites=…` into a separate map; changes of that site in pulls meanwhile go
 there too, and it joins the state, with `meta.sites`, in one transaction once the cursor reaches the
 highest head of its pages (the same argument as in [3.3.6](#change-log-lifecycle-336)). More granted
-sites than one request may name (`MAX_SNAPSHOT_SITES`, 100) reload the whole state.
+sites than one request may name (`MAX_SNAPSHOT_SITES`, 100) reload the whole state. A kept
+rejection that concerns a revoked site (an argument names the site, or a row of it) loses the
+server's message and details, which may show that site's rows (a field conflict names the current
+title), in the same transaction as the page: it keeps its code, with the message the server gives
+copies of it (`WITHHELD_REJECTION_MESSAGE`), and one another tab dismissed meanwhile stays removed.
 
 | Point a page can close at | After the reload |
 |---|---|
@@ -1012,8 +1024,9 @@ told to update, and its queue waits ([3.3.7](#schema-evolution-337)).
 
 **Consequences and limitations.** An open stream learns of a revocation within a heartbeat; until
 then it may poke for a revoked site, but pokes carry no data and the pull that follows is filtered.
-Changing a user's role or token takes effect on the next request and, for an open stream, at the
-next heartbeat. The list of sites is sent with every page. Rate limits and the stream limit count
+Changing a user's role or token takes effect on the next request, on the next mutation of a push
+being applied (each reads the role and the token in its own transaction; a replaced token stops the
+batch with 401, `access-mid-push.spec.ts`) and, for an open stream, at the next heartbeat. The list of sites is sent with every page. Rate limits and the stream limit count
 per instance ([Rate limiting](#rate-limiting)).
 
 **Evidence.** `access-matrix.spec.ts` (every path for an admin, a technician of one and of two
@@ -1022,7 +1035,7 @@ accessible, a foreign and a missing site), `foreign-writes.property.spec.ts` (ev
 and sites of another site in every argument: no write outside the user's site, and the same answer
 as for missing rows), `write-access.spec.ts` (also copies of a rejection after access changed),
 `pull-access.spec.ts`, `stream-access.spec.ts`,
-`move-ticket.spec.ts`, `client-ownership.spec.ts`, `secrets-in-logs.spec.ts`; in `sync-core`
+`move-ticket.spec.ts`, `client-ownership.spec.ts`, `secrets-in-logs.spec.ts`, `access-mid-push.spec.ts`; in `sync-core`
 `sites.spec.ts`, `storage-contract.spec.ts` and `idb-storage.spec.ts` (upgrade 1 → 2); the
 simulation profile `access`; e2e `site-access.spec.ts`.
 

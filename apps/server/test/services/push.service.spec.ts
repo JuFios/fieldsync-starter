@@ -1,3 +1,4 @@
+import { UnauthorizedException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { MutationRejected, rejectWith, type ReceivedMutation, asMutationId, asClientId } from '@fieldsync/sync-core';
 import { AccessService } from '../../src/access';
@@ -16,6 +17,7 @@ const finish = jest.mocked(finishMutation);
 
 const NOW = new Date('2026-11-26T12:00:00.000Z');
 const USER = { id: 'user-1', role: 'technician' as const };
+const SIGNED_IN = { user: USER, tokenHash: Buffer.from('token hash') };
 const CLIENT = asClientId('0b7f3c1e-2a4d-4e5f-8a6b-7c8d9e0f1a2b');
 const NORTH = 'site-north';
 const ENTRY: LogEntry = { siteId: NORTH, entity: 'ticket', id: 't1', op: 'put', data: { title: 'T' } };
@@ -103,7 +105,7 @@ describe('PushService', () => {
   let tables: FakeTables;
   let notify: jest.Mock;
   /** The sites the user can access, as AccessService answers them. */
-  let access: string[];
+  let access: string[] | null;
 
   beforeEach(async () => {
     db = mockDb();
@@ -123,7 +125,11 @@ describe('PushService', () => {
         { provide: Db, useValue: db },
         { provide: StreamService, useValue: { notify } },
         { provide: Clock, useValue: { now: () => NOW } },
-        { provide: AccessService, useValue: { sites: () => Promise.resolve(access) } },
+        {
+          provide: AccessService,
+          // The user's token signs them in unless a test revokes it (null).
+          useValue: { sitesIfStillSignedIn: () => Promise.resolve(access) },
+        },
       ],
     }).compile();
     push = moduleRef.get(PushService);
@@ -177,7 +183,7 @@ describe('PushService', () => {
       tables.last = 3;
       tables.owner = USER.id;
       tables.retired = true;
-      await expect(push.push(USER, { clientId: CLIENT, mutations: [mutation(4)] })).rejects.toMatchObject({
+      await expect(push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(4)] })).rejects.toMatchObject({
         code: 'CLIENT_RETIRED',
         status: 410,
         details: { lastMutationId: 3 },
@@ -186,14 +192,14 @@ describe('PushService', () => {
     });
 
     it('still answers a copy of a handled mutation under a retired client', async () => {
-      await push.push(USER, { clientId: CLIENT, mutations: [mutation(1)] });
+      await push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(1)] });
       tables.retired = true;
-      const res = await push.push(USER, { clientId: CLIENT, mutations: [mutation(1)] });
+      const res = await push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(1)] });
       expect(res.results).toEqual([{ id: 1, status: 'duplicate', version: 1 }]);
     });
 
     it('applies new mutations in order, each in its own transaction, and notifies their sites', async () => {
-      const res = await push.push(USER, { clientId: CLIENT, mutations: [mutation(1), mutation(2)] });
+      const res = await push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(1), mutation(2)] });
 
       expect(res).toEqual({
         results: [
@@ -216,7 +222,7 @@ describe('PushService', () => {
         tables.statements.push('mutator');
         return Promise.resolve([ENTRY]);
       });
-      await push.push(USER, { clientId: CLIENT, mutations: [mutation(1)] });
+      await push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(1)] });
       expect(tables.statements).toEqual([
         'INSERT INTO clients',
         'SELECT last_mutation_id, user_id,',
@@ -239,9 +245,9 @@ describe('PushService', () => {
     });
 
     it('answers copies of applied mutations as duplicates without applying them again', async () => {
-      await push.push(USER, { clientId: CLIENT, mutations: [mutation(1), mutation(2)] });
+      await push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(1), mutation(2)] });
       apply.mockClear();
-      const res = await push.push(USER, { clientId: CLIENT, mutations: [mutation(1), mutation(2), mutation(3)] });
+      const res = await push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(1), mutation(2), mutation(3)] });
       expect(res.results).toEqual([
         { id: 1, status: 'duplicate', version: 1 },
         { id: 2, status: 'duplicate', version: 2 },
@@ -258,7 +264,7 @@ describe('PushService', () => {
           rejectWith('STATUS_CONFLICT', 'Status is now "done"', { current: 'done', allowed: ['open'] }),
         )
         .mockResolvedValueOnce([ENTRY]);
-      const res = await push.push(USER, { clientId: CLIENT, mutations: [mutation(1), mutation(2), mutation(3)] });
+      const res = await push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(1), mutation(2), mutation(3)] });
       const rejection = {
         id: 2,
         status: 'rejected',
@@ -274,15 +280,15 @@ describe('PushService', () => {
 
       // A copy of the rejected mutation gets the same rejection back, without running the mutator.
       apply.mockClear();
-      const again = await push.push(USER, { clientId: CLIENT, mutations: [mutation(2)] });
+      const again = await push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(2)] });
       expect(again.results).toEqual([rejection]);
       expect(apply).not.toHaveBeenCalled();
     });
 
     it('leaves out details a rejection does not have, also in the answer to a copy', async () => {
       apply.mockRejectedValueOnce(new MutationRejected('NOT_FOUND', 'Ticket no longer exists'));
-      const first = await push.push(USER, { clientId: CLIENT, mutations: [mutation(1)] });
-      const copy = await push.push(USER, { clientId: CLIENT, mutations: [mutation(1)] });
+      const first = await push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(1)] });
+      const copy = await push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(1)] });
       const rejection = { id: 1, status: 'rejected', code: 'NOT_FOUND', message: 'Ticket no longer exists' };
       expect([first.results, copy.results]).toEqual([[rejection], [rejection]]);
     });
@@ -294,14 +300,14 @@ describe('PushService', () => {
           rejectWith('STATUS_CONFLICT', 'Status is now "done"', { current: 'done', allowed: ['open'] }),
         );
       });
-      const first = await push.push(USER, { clientId: CLIENT, mutations: [mutation(1)] });
+      const first = await push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(1)] });
       expect(first.results).toEqual([
         expect.objectContaining({ code: 'STATUS_CONFLICT', details: expect.anything() as unknown }),
       ]);
       expect(tables.results.get(1)?.sites).toEqual([NORTH]);
 
       access = [];
-      const copy = await push.push(USER, { clientId: CLIENT, mutations: [mutation(1)] });
+      const copy = await push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(1)] });
       expect(copy.results).toEqual([
         {
           id: 1,
@@ -314,7 +320,7 @@ describe('PushService', () => {
 
     it('says the mutations were handled when the database fails only after the last of them', async () => {
       db.query.mockRejectedValueOnce(Object.assign(new Error('connection lost'), { code: '08006' }));
-      await expect(push.push(USER, { clientId: CLIENT, mutations: [mutation(1)] })).rejects.toMatchObject({
+      await expect(push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(1)] })).rejects.toMatchObject({
         code: 'TRANSIENT',
         status: 503,
         message: expect.stringContaining('the mutations were handled') as unknown,
@@ -324,7 +330,7 @@ describe('PushService', () => {
 
     it('answers a mutation that changed nothing without a version', async () => {
       apply.mockResolvedValueOnce([]);
-      const res = await push.push(USER, { clientId: CLIENT, mutations: [mutation(1)] });
+      const res = await push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(1)] });
       expect(res.results).toEqual([{ id: 1, status: 'applied' }]);
       expect(notify).not.toHaveBeenCalled();
     });
@@ -332,7 +338,7 @@ describe('PushService', () => {
     it("refuses a push under another user's client id before it applies anything", async () => {
       tables.owner = 'someone-else';
       tables.last = 1;
-      await expect(push.push(USER, { clientId: CLIENT, mutations: [mutation(2)] })).rejects.toMatchObject({
+      await expect(push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(2)] })).rejects.toMatchObject({
         code: 'CLIENT_FORBIDDEN',
         status: 403,
       });
@@ -340,15 +346,27 @@ describe('PushService', () => {
       expect(tables.last).toBe(1);
     });
 
+    it('applies nothing once the token no longer signs the user in, also a copy, and answers 401', async () => {
+      tables.owner = USER.id;
+      tables.last = 1;
+      access = null;
+      await expect(
+        push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(1), mutation(2)] }),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(apply).not.toHaveBeenCalled();
+      expect(tables.last).toBe(1);
+      expect(notify).not.toHaveBeenCalled();
+    });
+
     it('answers a copy whose result has expired as a duplicate', async () => {
       tables.last = 5;
-      const res = await push.push(USER, { clientId: CLIENT, mutations: [mutation(3)] });
+      const res = await push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(3)] });
       expect(res.results).toEqual([{ id: 3, status: 'duplicate' }]);
     });
 
     it('answers a gap in the mutation ids with 409 and the expected id', async () => {
       tables.last = 1;
-      const run = push.push(USER, { clientId: CLIENT, mutations: [mutation(3)] });
+      const run = push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(3)] });
       await expect(run).rejects.toMatchObject({ code: 'MUTATION_OUT_OF_ORDER', details: { expected: 2 } });
       await expect(run).rejects.toBeInstanceOf(ProblemException);
       await expect(run.catch((e: ProblemException) => e.getStatus())).resolves.toBe(409);
@@ -358,7 +376,7 @@ describe('PushService', () => {
     it('answers an empty batch with the stored last mutation id', async () => {
       tables.last = 5;
       tables.owner = USER.id;
-      await expect(push.push(USER, { clientId: CLIENT, mutations: [] })).resolves.toEqual({
+      await expect(push.push(SIGNED_IN, { clientId: CLIENT, mutations: [] })).resolves.toEqual({
         results: [],
         lastMutationId: 5,
       });
@@ -368,7 +386,7 @@ describe('PushService', () => {
       apply
         .mockResolvedValueOnce([ENTRY])
         .mockRejectedValueOnce(Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' }));
-      const run = push.push(USER, { clientId: CLIENT, mutations: [mutation(1), mutation(2)] });
+      const run = push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(1), mutation(2)] });
       await expect(run).rejects.toBeInstanceOf(ProblemException);
       await expect(run).rejects.toMatchObject({ code: 'TRANSIENT', retryAfterSeconds: 1 });
       expect(tables.last).toBe(1);
@@ -378,7 +396,7 @@ describe('PushService', () => {
       const error = jest.spyOn(Reflect.get(push, 'logger') as { error: (...a: unknown[]) => void }, 'error');
       error.mockImplementation(() => undefined);
       apply.mockRejectedValueOnce(new TypeError('x is not a function')).mockResolvedValueOnce([ENTRY]);
-      const res = await push.push(USER, { clientId: CLIENT, mutations: [mutation(1), mutation(2)] });
+      const res = await push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(1), mutation(2)] });
       expect(res.results).toEqual([
         { id: 1, status: 'rejected', code: 'INTERNAL', message: 'The server could not apply this mutation' },
         { id: 2, status: 'applied', version: 1 },
@@ -393,7 +411,7 @@ describe('PushService', () => {
         .mockImplementationOnce((_c, r: MutationRecord) => Promise.resolve(tables.finish(r)))
         .mockRejectedValueOnce(new Error('server bug'));
       await expect(
-        push.push(USER, { clientId: CLIENT, mutations: [mutation(1), mutation(2), mutation(3)] }),
+        push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(1), mutation(2), mutation(3)] }),
       ).rejects.toThrow('server bug');
       expect(notify).toHaveBeenCalledTimes(1);
       expect(apply).toHaveBeenCalledTimes(2);

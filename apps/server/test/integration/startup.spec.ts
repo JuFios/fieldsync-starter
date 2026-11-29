@@ -97,6 +97,10 @@ describeWithDb('server startup', () => {
           '/sync/stream',
         ]);
         expect(res.body.components.securitySchemes.bearer?.scheme).toBe('bearer');
+        // A push stops with 401 when the token is replaced while its batch is applied.
+        expect(JSON.stringify(res.body.paths['/sync/push'])).toContain(
+          'replaced or revoked while the batch was applied',
+        );
         // A token in the URL ends up in logs and history; the docs must not recommend it.
         expect(JSON.stringify(res.body.paths['/sync/stream'])).not.toMatch(/token=/);
         expect((await new Api(server.app).get('/docs')).status).toBe(200);

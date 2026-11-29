@@ -114,6 +114,12 @@ export class SyncController {
     type: ProblemDto,
   })
   @ApiPayloadTooLargeResponse({ description: 'The body exceeds JSON_BODY_LIMIT_BYTES.', type: ProblemDto })
+  @ApiUnauthorizedResponse({
+    description:
+      'Missing or unknown bearer token, or one replaced or revoked while the batch was applied: the role and the ' +
+      'token are read again for every mutation, and the mutations before it stay applied.',
+    type: ProblemDto,
+  })
   @ApiServiceUnavailableResponse({
     description:
       'A transient database failure (TRANSIENT, Retry-After): the mutations before it were applied (all of them when ' +
@@ -121,7 +127,7 @@ export class SyncController {
     type: ProblemDto,
   })
   push(@Req() req: AuthedRequest, @Body() body: PushRequestDto) {
-    return this.pushService.push(req.user, pushRequestOf(body));
+    return this.pushService.push(req, pushRequestOf(body));
   }
 
   @Delete('sync/clients/:clientId')

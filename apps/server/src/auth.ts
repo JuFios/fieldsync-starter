@@ -13,6 +13,9 @@ export interface AuthUser {
 /** A request the guard authenticated: its user, and the hash of its token (to check it again later). */
 export type AuthedRequest = Request & { user: AuthUser; tokenHash: Buffer };
 
+/** Who sent a request: its user as authenticated, and the hash of its token, to check both again later. */
+export type SignedIn = Pick<AuthedRequest, 'user' | 'tokenHash'>;
+
 /**
  * Authenticates every request by its bearer token and attaches the user. Registered globally
  * (`APP_GUARD`); routes marked {@link Public} skip it.

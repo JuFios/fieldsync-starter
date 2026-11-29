@@ -135,6 +135,39 @@ describe('the notification stream of a client', () => {
     expect(t.streams).toHaveLength(4);
   });
 
+  it('pulls at every attempt to open a stream the server refuses (429: the user has too many open)', async () => {
+    // Without a stream no poke comes: the client would show "synced" and never hear of a change.
+    const clock = new ManualClock();
+    const t = new StreamingTransport();
+    const c = client(t, clock);
+    await c.ready;
+    const refuse = () =>
+      t.open.fail(new TransportError(429, 'TOO_MANY_REQUESTS', 'stream failed: 5 are open', { limit: 5 }, 15));
+    refuse();
+    await settle();
+    expect(t.pulls).toBe(1);
+    await clock.advance(15_000);
+    expect(t.streams).toHaveLength(2);
+    refuse();
+    await settle();
+    expect(t.pulls).toBe(2);
+    // Once a stream opens, pokes say when to pull again.
+    await clock.advance(15_000);
+    t.open.emit({ type: 'ready', heartbeatMs: 15_000 });
+    await settle();
+    expect(t.pulls).toBe(3);
+  });
+
+  it('does not pull when the stream fails without an answer: the sync would fail the same way', async () => {
+    const clock = new ManualClock();
+    const t = new StreamingTransport();
+    const c = client(t, clock);
+    await c.ready;
+    t.open.fail(new Error('connection reset'));
+    await settle();
+    expect(t.pulls).toBe(0);
+  });
+
   it('stops for good when the server says the client must be updated', async () => {
     const clock = new ManualClock();
     const t = new StreamingTransport();
