@@ -1,4 +1,4 @@
-import { HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { HttpStatus, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import {
   asLastMutationId,
   asVersion,
@@ -13,7 +13,7 @@ import {
   WITHHELD_REJECTION_MESSAGE,
 } from '@fieldsync/sync-core';
 import { AccessService, clientForbidden } from './access';
-import type { AuthUser } from './auth';
+import type { AuthUser, SignedIn } from './auth';
 import { Clock } from './clock';
 import { Db, onlyRow, type TxSql } from './db';
 import { isTransient } from './db-errors';
@@ -66,14 +66,17 @@ export class PushService {
    * Applies the client's mutations in order, each in its own transaction, and answers each one.
    * Effectively once: a mutation is applied at most once however many copies of it arrive, at once
    * or later, and every copy is answered with the original outcome (see {@link applyOne}).
+   * The user's role, sites and token are read again in each mutation's transaction: access that
+   * changes while a long batch is applied counts from the next mutation on.
    */
-  async push(user: AuthUser, req: { clientId: ClientId; mutations: ReceivedMutation[] }): Promise<PushResponse> {
+  async push(signedIn: SignedIn, req: { clientId: ClientId; mutations: ReceivedMutation[] }): Promise<PushResponse> {
+    const { user } = signedIn;
     const results: MutationResult[] = [];
     for (const m of req.mutations) {
       // A transient failure is a 503: this mutation was not applied, the ones before it were, and
       // the client's retry gets those answered as duplicates.
       const { result, touched } = await this.db
-        .tx((c) => this.applyOne(c, user, req.clientId, m))
+        .tx((c) => this.applyOne(c, signedIn, req.clientId, m))
         .catch((err: unknown) => {
           throw isTransient(err) ? retryLater() : err;
         });
@@ -140,10 +143,16 @@ export class PushService {
    * Locks are always taken in this order: client row, entity rows (tickets, then parts, by id),
    * `log_head` last.
    */
-  private async applyOne(c: TxSql, user: AuthUser, clientId: ClientId, m: ReceivedMutation): Promise<Outcome> {
+  private async applyOne(c: TxSql, signedIn: SignedIn, clientId: ClientId, m: ReceivedMutation): Promise<Outcome> {
+    const { user } = signedIn;
     const { last, ownerId, retired } = await this.lockClient(c, clientId, user.id);
     if (ownerId !== user.id) throw this.refuse(user, clientId);
-    if (m.id <= last) return { result: await this.previousResult(c, user, clientId, m.id), touched: [] };
+    // Access as it is now, in this mutation's transaction: the role may have changed since the request
+    // was authenticated, and a token replaced or revoked meanwhile applies nothing more (401; the
+    // mutations before this one stay applied, and the client's retry gets them as copies).
+    const sites = await this.access.sitesIfStillSignedIn(c, user, signedIn.tokenHash);
+    if (sites === null) throw new UnauthorizedException();
+    if (m.id <= last) return { result: await this.previousResult(c, sites, clientId, m.id), touched: [] };
     if (retired) {
       // Its owner continues under another id: nothing new is applied under this one, so a late copy
       // of an old request cannot apply a mutation the client has since sent again under the new id.
@@ -166,8 +175,7 @@ export class PushService {
     let entries: LogEntry[] = [];
     const seen = new Set<string>();
     try {
-      // Access is read in the mutation's transaction, so it is the access at the time it applies.
-      entries = await c.savepoint(async () => applyMutation(c, await this.access.sites(c, user), m, at, seen));
+      entries = await c.savepoint(() => applyMutation(c, sites, m, at, seen));
       result = { id: m.id, status: 'applied' };
     } catch (err) {
       if (err instanceof MutationRejected) {
@@ -248,7 +256,12 @@ export class PushService {
    * those sites (task 3.3.4): once access to one of them is gone, the copy gets the code alone, with
    * a message that says so. The code is the outcome of the user's own mutation, which stays final.
    */
-  private async previousResult(c: TxSql, user: AuthUser, clientId: ClientId, id: MutationId): Promise<MutationResult> {
+  private async previousResult(
+    c: TxSql,
+    accessible: readonly string[],
+    clientId: ClientId,
+    id: MutationId,
+  ): Promise<MutationResult> {
     const { rows } = await c.query<StoredResult>(
       `SELECT status, code, message, details, sites, version
          FROM mutation_results WHERE client_id = $1 AND mutation_id = $2`,
@@ -256,7 +269,7 @@ export class PushService {
     );
     const stored = rows[0];
     if (stored?.status === 'rejected' && stored.code !== null && stored.message !== null) {
-      if (!(await this.stillVisible(c, user, stored.sites))) {
+      if (!stillVisible(accessible, stored.sites)) {
         return rejected(id, { code: stored.code, message: WITHHELD_REJECTION_MESSAGE });
       }
       return rejected(id, {
@@ -270,12 +283,11 @@ export class PushService {
       ? { id, status: 'duplicate' }
       : { id, status: 'duplicate', version: asVersion(Number(version)) };
   }
+}
 
-  /** Whether the user can access every one of the sites, read now; unknown sites (NULL) are not. */
-  private async stillVisible(c: TxSql, user: AuthUser, sites: MutationRecord['sites']): Promise<boolean> {
-    if (sites === null) return false;
-    if (sites.length === 0) return true;
-    const allowed = new Set(await this.access.sites(c, user));
-    return sites.every((site) => allowed.has(site));
-  }
+/** Whether the user can access every one of the sites; unknown sites (NULL) are not. */
+function stillVisible(accessible: readonly string[], sites: MutationRecord['sites']): boolean {
+  if (sites === null) return false;
+  const allowed = new Set(accessible);
+  return sites.every((site) => allowed.has(site));
 }

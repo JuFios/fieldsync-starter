@@ -121,7 +121,7 @@ export class SyncController {
     type: ProblemDto,
   })
   push(@Req() req: AuthedRequest, @Body() body: PushRequestDto) {
-    return this.pushService.push(req.user, pushRequestOf(body));
+    return this.pushService.push(req, pushRequestOf(body));
   }
 
   @Delete('sync/clients/:clientId')
