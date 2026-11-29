@@ -198,7 +198,9 @@ test.describe('the offline-first client', () => {
       await next.page.goto('/');
       // Next.js has an alert of its own (its route announcer), so the notice is found by its text.
       const notice = next.page.getByRole('alert').filter({ hasText: 'FieldSync' });
-      await expect(notice).toHaveText('FieldSync is open in another tab with an older version. Close it to continue.');
+      await expect(notice).toHaveText(
+        'FieldSync is open in another tab with an older version. Close that tab to continue.',
+      );
       await expect(next.page.getByRole('heading', { name: 'Tickets' })).toBeHidden();
       // The open waits: the database is still the old one.
       expect(await versionOf(holder)).toBe(LOCAL_SCHEMA_VERSION);
@@ -233,8 +235,8 @@ test.describe('the offline-first client', () => {
       const next = new TicketsPage(await context.newPage());
       await next.page.addInitScript(raiseLocalSchemaVersion);
       await next.open();
-      await expect(today.page.getByRole('alert').filter({ hasText: 'FieldSync' })).toHaveText(
-        'A newer version of FieldSync is open in another tab. Reload this page to continue.',
+      await expect(today.page.getByRole('alert').filter({ hasText: 'FieldSync' })).toContainText(
+        'A newer version of FieldSync is open in another tab. Reload this page to continue',
       );
 
       // The replaced tab stays open: it must not keep the lead, or nothing is ever sent.
@@ -266,8 +268,8 @@ test.describe('the offline-first client', () => {
       // This app predates it (a page loaded before the update, or a cached copy).
       const older = new TicketsPage(await context.newPage());
       await older.page.goto('/');
-      await expect(older.page.getByRole('alert').filter({ hasText: 'FieldSync' })).toHaveText(
-        'This device has data from a newer version of FieldSync. Reload the page to get it.',
+      await expect(older.page.getByRole('alert').filter({ hasText: 'FieldSync' })).toContainText(
+        'This device has data from a newer version of FieldSync. Reload to get that version',
       );
 
       // The newer app finds its queue as it left it.
@@ -315,7 +317,7 @@ test.describe('the offline-first client', () => {
       const newTitle = app.page.getByPlaceholder('New ticket title');
       await full(true);
       await newTitle.fill(title);
-      await app.page.locator('form input').nth(1).fill(site);
+      await app.page.getByLabel('Site').selectOption(site);
       await app.page.getByRole('button', { name: 'Create' }).click();
       await expect(app.status).toContainText('cannot save on this device');
       await expect(newTitle).toHaveValue(title);

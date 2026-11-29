@@ -35,6 +35,19 @@ describe('HttpTransport', () => {
     });
   });
 
+  it('reads the profile from /me with the token, and refuses an answer that is not one', async () => {
+    const profile = { id: 'u1', role: 'technician', sites: [{ id: 's1', name: 'North' }] };
+    let seen: Headers | undefined;
+    const ok: typeof fetch = (_url, init) => {
+      seen = new Headers(init?.headers);
+      return Promise.resolve(new Response(JSON.stringify(profile), { status: 200 }));
+    };
+    await expect(new HttpTransport('http://api', 'token', ok).me()).resolves.toEqual(profile);
+    expect(seen?.get('authorization')).toBe('Bearer token');
+    const bad = answer(200, JSON.stringify({ ...profile, sites: [{ id: 's1' }] }));
+    await expect(new HttpTransport('http://api', 'token', bad).me()).rejects.toMatchObject({ code: 'BAD_RESPONSE' });
+  });
+
   it('keeps the Retry-After of a transient failure', async () => {
     const body = JSON.stringify({ status: 503, code: 'TRANSIENT', detail: 'busy' });
     await expect(push(answer(503, body, { ...problem, 'retry-after': '1' }))).rejects.toMatchObject({

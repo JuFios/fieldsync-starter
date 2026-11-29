@@ -1,0 +1,216 @@
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryStorage, TransportError } from '@fieldsync/sync-core';
+import { RejectionsPanel } from '../app/rejections-panel';
+import { TicketCard } from '../app/ticket/ticket-card';
+import { NewTicketForm, TicketList } from '../app/tickets';
+import { CLIENT, clientOf, FakeServer, NORTH, ticket } from './support';
+
+const T = 'a0000000-0000-4000-8000-000000000001';
+
+afterEach(() => jest.restoreAllMocks());
+
+describe('the rejections panel', () => {
+  it('lists two rejections of the same mutation id, one per client id, without a duplicate key', async () => {
+    const server = new FakeServer();
+    server.put('ticket', ticket(T, 'Pump'));
+    server.answer = () => ({ code: 'NOT_FOUND', message: 'gone' });
+    const client = clientOf(server);
+    await client.sync();
+    await client.mutate('ticket.update', { id: T, siteId: NORTH, title: 'first' });
+    await client.sync();
+    // The next push is refused for the client id: the client numbers its queue from 1 again.
+    const push = server.push.bind(server);
+    jest
+      .spyOn(server, 'push')
+      .mockImplementationOnce(() => Promise.reject(new TransportError(403, 'CLIENT_FORBIDDEN', 'not yours')))
+      .mockImplementation(push);
+    await client.mutate('ticket.update', { id: T, siteId: NORTH, title: 'second' });
+    await client.sync();
+    expect(client.clientId).not.toBe(CLIENT);
+    expect(client.rejections.map((r) => r.mutation.id)).toEqual([1, 1]);
+
+    const errors = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    render(<RejectionsPanel client={client} />);
+    expect(screen.getAllByRole('group')).toHaveLength(2);
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it('answers a rejection with one change, which removes it, and dismisses another', async () => {
+    const server = new FakeServer();
+    server.put('ticket', ticket(T, 'Pump', { status: 'in_progress' }));
+    server.answer = () => ({
+      code: 'STATUS_CONFLICT',
+      message: 'moved',
+      details: { current: 'in_progress', allowed: [] },
+    });
+    const storage = new MemoryStorage();
+    const client = clientOf(server, storage);
+    await client.sync();
+    await client.mutate('ticket.setStatus', { id: T, siteId: NORTH, from: 'open', to: 'cancelled' });
+    await client.mutate('ticket.setStatus', { id: T, siteId: NORTH, from: 'open', to: 'in_progress' });
+    await client.sync();
+    expect(client.rejections).toHaveLength(2);
+
+    // The answers are not sent: the server is out of reach.
+    server.online = false;
+    const user = userEvent.setup();
+    render(<RejectionsPanel client={client} />);
+    const [first, second] = screen.getAllByRole('group');
+    if (!first || !second) throw new Error('two rejections are shown');
+    await user.click(within(first).getByRole('button', { name: 'Set to done' }));
+    await waitFor(() => expect(screen.getAllByRole('group')).toHaveLength(1));
+    const queued = (await storage.loadQueue()).pending.map((q) => q.mutation);
+    expect(queued).toMatchObject([{ name: 'ticket.setStatus', args: { from: 'in_progress', to: 'done' } }]);
+
+    await user.click(within(second).getByRole('button', { name: 'Keep it' }));
+    await waitFor(() => expect(screen.queryAllByRole('group')).toHaveLength(0));
+    expect(screen.queryByRole('heading', { name: 'Changes the server refused' })).not.toBeInTheDocument();
+    expect((await storage.loadQueue()).rejections).toEqual([]);
+  });
+
+  it('says so and keeps the rejection when the answer cannot be stored', async () => {
+    const server = new FakeServer();
+    server.answer = () => ({ code: 'INTERNAL', message: 'boom' });
+    const storage = new MemoryStorage();
+    const client = clientOf(server, storage);
+    await client.mutate('ticket.create', { id: T, siteId: NORTH, title: 'Pump', description: '' });
+    await client.sync();
+    jest.spyOn(storage, 'enqueue').mockRejectedValueOnce(new Error('QuotaExceededError'));
+    const user = userEvent.setup();
+    render(<RejectionsPanel client={client} />);
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not store your answer');
+    expect(screen.getAllByRole('group')).toHaveLength(1);
+  });
+});
+
+describe('the ticket list', () => {
+  it('says that tickets are loading, or not on this device yet while offline, before the first snapshot', async () => {
+    const server = new FakeServer();
+    const client = clientOf(server);
+    await client.ready;
+    const view = render(<TicketList client={client} />);
+    expect(screen.getByText('Loading tickets…')).toBeInTheDocument();
+    server.online = false;
+    await act(() => client.sync());
+    expect(screen.getByText(/No tickets on this device yet/)).toBeInTheDocument();
+    view.unmount();
+  });
+
+  it('says that there are none yet once loaded, and lists them by title with their site and status', async () => {
+    const server = new FakeServer();
+    const client = clientOf(server);
+    render(<TicketList client={client} />);
+    await act(() => client.sync());
+    expect(screen.getByText(/No tickets yet/)).toBeInTheDocument();
+    server.put('ticket', ticket('a0000000-0000-4000-8000-000000000002', 'Valve', { status: 'in_progress' }));
+    server.put('ticket', ticket(T, 'Boiler'));
+    // The fake server keeps no change log: a new client loads the rows with a snapshot.
+    const fresh = clientOf(server);
+    render(<TicketList client={fresh} />);
+    await act(() => fresh.sync());
+    const items = within(screen.getByRole('list', { name: 'Tickets' })).getAllByRole('listitem');
+    expect(items.map((li) => li.textContent)).toEqual(['Boiler — open · North', 'Valve — in progress · North']);
+    expect(within(items[0] as HTMLElement).getByRole('link')).toHaveAttribute('href', `/ticket?id=${T}`);
+  });
+});
+
+describe('the new ticket form', () => {
+  it('waits for the sites, then creates a ticket in the site picked by name', async () => {
+    const server = new FakeServer();
+    const storage = new MemoryStorage();
+    const client = clientOf(server, storage);
+    await client.ready;
+    render(<NewTicketForm client={client} />);
+    expect(screen.getByText(/Your sites load once FieldSync reaches the server/)).toBeInTheDocument();
+    await act(() => client.sync());
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText('Title'), 'Pump');
+    await user.selectOptions(screen.getByLabelText('Site'), 'South');
+    server.online = false;
+    await user.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(async () => expect((await storage.loadQueue()).pending).toHaveLength(1));
+    const [queued] = (await storage.loadQueue()).pending;
+    expect(queued?.mutation).toMatchObject({
+      name: 'ticket.create',
+      args: { title: 'Pump', siteId: server.sites[1]?.id },
+    });
+    expect(screen.getByLabelText('Title')).toHaveValue('');
+  });
+});
+
+describe('the ticket card', () => {
+  it('says that no ticket was chosen, that it is loading, or that it is not on this device', async () => {
+    const server = new FakeServer();
+    const client = clientOf(server);
+    await client.ready;
+    const view = render(<TicketCard client={client} id={null} />);
+    expect(screen.getByText(/No ticket was chosen/)).toBeInTheDocument();
+    view.rerender(<TicketCard client={client} id={T} />);
+    expect(screen.getByText('Loading the ticket…')).toBeInTheDocument();
+    await act(() => client.sync());
+    expect(screen.getByText(/This ticket is not on this device/)).toBeInTheDocument();
+  });
+
+  it('bases what the user types while an edit is stored on that edit, so it does not conflict with it', async () => {
+    const server = new FakeServer();
+    server.put('ticket', ticket(T, 'Pump', { description: 'Leaks' }));
+    const storage = new MemoryStorage();
+    const client = clientOf(server, storage);
+    await client.sync();
+    server.online = false;
+    // The first edit's write is slow: the user types on meanwhile.
+    let release: () => void = () => undefined;
+    const slow = new Promise<void>((resolve) => (release = resolve));
+    const enqueue = storage.enqueue.bind(storage);
+    jest.spyOn(storage, 'enqueue').mockImplementationOnce(async (entry) => {
+      await slow;
+      return enqueue(entry);
+    });
+    const user = userEvent.setup();
+    render(<TicketCard client={client} id={T} />);
+    await user.clear(screen.getByLabelText('Title'));
+    await user.type(screen.getByLabelText('Title'), 'Valve');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await user.type(screen.getByLabelText('Description'), ' again');
+    await act(async () => {
+      release();
+      await slow;
+    });
+    await waitFor(async () => expect((await storage.loadQueue()).pending).toHaveLength(1));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(async () => expect((await storage.loadQueue()).pending).toHaveLength(2));
+    const [, second] = (await storage.loadQueue()).pending;
+    expect(second?.mutation.args).toEqual({
+      id: T,
+      siteId: NORTH,
+      description: 'Leaks again',
+      base: { description: 'Leaks' },
+    });
+  });
+
+  it('sends only the fields the user changed, based on what they saw', async () => {
+    const server = new FakeServer();
+    server.put('ticket', ticket(T, 'Pump', { description: 'Leaks' }));
+    const storage = new MemoryStorage();
+    const client = clientOf(server, storage);
+    await client.sync();
+    const user = userEvent.setup();
+    render(<TicketCard client={client} id={T} />);
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Pump');
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    await user.clear(screen.getByLabelText('Description'));
+    await user.type(screen.getByLabelText('Description'), 'Fixed');
+    server.online = false;
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(async () => expect((await storage.loadQueue()).pending).toHaveLength(1));
+    const [queued] = (await storage.loadQueue()).pending;
+    expect(queued?.mutation.args).toEqual({
+      id: T,
+      siteId: NORTH,
+      description: 'Fixed',
+      base: { description: 'Leaks' },
+    });
+  });
+});

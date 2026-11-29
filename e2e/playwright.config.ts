@@ -2,7 +2,7 @@ import { defineConfig, devices } from '@playwright/test';
 import { resolve } from 'node:path';
 
 /**
- * End-to-end tests drive the production builds (`npm run build` first) in Chromium against a
+ * End-to-end tests drive the production builds (`npm run build` first; the web app in Docker) in Chromium against a
  * dedicated database. DATABASE_URL names a maintenance database on the Postgres to use; the e2e
  * database (E2E_DATABASE, default fieldsync_e2e; the name must end with _e2e) is recreated and
  * migrated on every run and kept afterwards for inspection.
@@ -21,6 +21,14 @@ process.env.E2E_DATABASE_URL = e2eUrl.toString();
 const apiUrl = new URL(process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001');
 const webPort = Number(process.env.E2E_WEB_PORT ?? 3000);
 const webUrl = `http://localhost:${webPort}`;
+const web = resolve(root, 'apps/web');
+// The runtime image of apps/web/Dockerfile (its NGINX_IMAGE argument).
+const NGINX_IMAGE = 'nginxinc/nginx-unprivileged:1.28-alpine';
+const WEB_CONTAINER = `fieldsync-e2e-web-${webPort}`;
+process.env.E2E_WEB_CONTAINER = WEB_CONTAINER;
+// What the container serves: a copy of the export, which the update test changes like a new build.
+const WEB_ROOT = resolve(__dirname, '.web-root');
+process.env.E2E_WEB_ROOT = WEB_ROOT;
 
 export default defineConfig({
   testDir: '.',
@@ -37,7 +45,18 @@ export default defineConfig({
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  projects: [
+    { name: 'chromium', use: { ...devices['Desktop Chrome'] }, testIgnore: /app-update\.spec\.ts$/ },
+    // Deploys a new build of the web app: after every other test, so none of them sees it.
+    {
+      name: 'app-update',
+      use: { ...devices['Desktop Chrome'] },
+      testMatch: /app-update\.spec\.ts$/,
+      dependencies: ['chromium'],
+    },
+  ],
+  // Removes the web container if stopping `docker run` left it behind (it would hold the port).
+  globalTeardown: './support/stop-web.ts',
   webServer: [
     {
       command:
@@ -59,11 +78,21 @@ export default defineConfig({
       stdout: 'pipe',
     },
     {
-      command: `npx next start -p ${webPort}`,
-      cwd: resolve(root, 'apps/web'),
+      // The web app as it ships: the static export (`npm run build`) in the nginx image of
+      // apps/web/Dockerfile, with its configuration (headers, caching, redirects) mounted.
+      command: [
+        `docker rm --force ${WEB_CONTAINER} >/dev/null 2>&1;`,
+        `rm -rf ${WEB_ROOT} && cp -R ${web}/out ${WEB_ROOT} &&`,
+        // exec: the signal that stops the server reaches `docker run`, which stops the container.
+        `exec docker run --rm --name ${WEB_CONTAINER} -p ${webPort}:8080 -e API_ORIGIN=${apiUrl.origin}`,
+        `-v ${WEB_ROOT}:/usr/share/nginx/html:ro`,
+        `-v ${web}/build/csp-script-hashes.conf:/etc/nginx/fieldsync/csp-script-hashes.conf:ro`,
+        `-v ${web}/nginx/templates:/etc/nginx/templates:ro`,
+        NGINX_IMAGE,
+      ].join(' '),
       url: webUrl,
       reuseExistingServer: false,
-      timeout: 60_000,
+      timeout: 120_000,
     },
   ],
 });

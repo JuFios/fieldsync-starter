@@ -68,6 +68,7 @@ describe('IdbSyncStorage', () => {
         updateRequired: null,
         retiring: null,
         sites: null,
+        profile: null,
       },
       base: new Map(),
       pending: [],

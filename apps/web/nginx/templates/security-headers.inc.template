@@ -1,0 +1,10 @@
+# Response headers of every file (included in each location: nginx drops the server's add_header in a
+# location that has its own). OWASP Secure Headers; the CSP allows scripts of this origin and the
+# inline scripts of the build only (by hash, no 'unsafe-inline'), requests to this origin and the API.
+# Inline styles are allowed: the pages use style attributes, which CSP cannot allow by hash.
+add_header Content-Security-Policy "default-src 'self'; script-src 'self' $csp_script_hashes; style-src 'self' 'unsafe-inline'; connect-src 'self' ${API_ORIGIN}; img-src 'self' data:; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
+add_header X-Content-Type-Options "nosniff" always;
+add_header X-Frame-Options "DENY" always;
+add_header Referrer-Policy "no-referrer" always;
+add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+add_header Cross-Origin-Opener-Policy "same-origin" always;

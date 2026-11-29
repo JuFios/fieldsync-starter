@@ -23,7 +23,7 @@ test('a ticket created by one technician appears for another technician of the s
     const alicePage = await aliceContext.newPage();
     await signIn(alicePage, alice.token);
     await alicePage.getByPlaceholder('New ticket title').fill(title);
-    await alicePage.locator('form input').nth(1).fill(site);
+    await alicePage.getByLabel('Site').selectOption(site);
     await alicePage.getByRole('button', { name: 'Create' }).click();
 
     await expect(alicePage.getByRole('link', { name: title })).toBeVisible();

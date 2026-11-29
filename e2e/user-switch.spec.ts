@@ -21,7 +21,7 @@ test("a user who signs in after another in the same browser sees none of the oth
     const page = await context.newPage();
     await signIn(page, alice.token);
     await page.getByPlaceholder('New ticket title').fill(secret);
-    await page.locator('form input').nth(1).fill(aliceSite);
+    await page.getByLabel('Site').selectOption(aliceSite);
     await page.getByRole('button', { name: 'Create' }).click();
     await expect(page.getByRole('link', { name: secret })).toBeVisible();
     await expect(page.getByText('0 pending')).toBeVisible();
@@ -57,9 +57,11 @@ test('signing out leaves no FieldSync data in the browser, and asks first when c
     await expect.poll(databases).toHaveLength(1);
 
     // A change made offline is not synced: signing out asks, and declining keeps everything.
+    // The sites to create a ticket in come with the first sync: known before going offline.
+    await expect(page.getByLabel('Site')).toBeVisible();
     await context.setOffline(true);
     await page.getByPlaceholder('New ticket title').fill('Unsynced');
-    await page.locator('form input').nth(1).fill(site);
+    await page.getByLabel('Site').selectOption(site);
     await page.getByRole('button', { name: 'Create' }).click();
     await expect(page.getByText('1 pending')).toBeVisible();
     const answers = ['dismiss', 'accept'];
@@ -104,9 +106,11 @@ test('signing out counts the changes another tab stored before this tab was told
       BroadcastChannel.prototype.postMessage = () => undefined;
     });
     await other.goto('/');
+    // The sites to create a ticket in come with the first sync: known before going offline.
+    await expect(other.getByLabel('Site')).toBeVisible();
     await context.setOffline(true);
     await other.getByPlaceholder('New ticket title').fill('Made in the other tab');
-    await other.locator('form input').nth(1).fill(site);
+    await other.getByLabel('Site').selectOption(site);
     await other.getByRole('button', { name: 'Create' }).click();
     await expect(other.getByText('1 pending')).toBeVisible();
     await expect(here.getByText('0 pending')).toBeVisible();
@@ -139,10 +143,12 @@ test('signing out asks again when another tab queued a change while the question
     const other = await context.newPage();
     await other.goto('/');
     await expect(other.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+    // The sites to create a ticket in come with the first sync: known before going offline.
+    await expect(other.getByLabel('Site')).toBeVisible();
     await context.setOffline(true);
     const create = async (title: string) => {
       await other.getByPlaceholder('New ticket title').fill(title);
-      await other.locator('form input').nth(1).fill(site);
+      await other.getByLabel('Site').selectOption(site);
       await other.getByRole('button', { name: 'Create' }).click();
       await expect(other.getByRole('link', { name: title })).toBeVisible();
     };
@@ -202,9 +208,11 @@ test('a tab showing the sign-in form takes up a session signed in in another tab
     await expect(second.getByRole('heading', { name: 'Tickets' })).toBeVisible();
     await expect(second.getByRole('button', { name: 'Sign in' })).toHaveCount(0);
 
+    // The sites to create a ticket in come with the first sync: known before going offline.
+    await expect(first.getByLabel('Site')).toBeVisible();
     await context.setOffline(true);
     await first.getByPlaceholder('New ticket title').fill('Alice offline');
-    await first.locator('form input').nth(1).fill(aliceSite);
+    await first.getByLabel('Site').selectOption(aliceSite);
     await first.getByRole('button', { name: 'Create' }).click();
     await expect(first.getByText('1 pending')).toBeVisible();
     // Signing out in the second tab is signing Alice out: it asks about her change.
@@ -216,6 +224,40 @@ test('a tab showing the sign-in form takes up a session signed in in another tab
     await second.getByRole('button', { name: 'Sign out' }).click();
     await expect.poll(() => asked).toEqual(['1 changes are not synced yet and will be lost. Sign out?']);
     await expect(first.getByRole('link', { name: 'Alice offline' })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+test('a sign-in sent while another tab holds a session takes that session up instead of replacing it', async ({
+  browser,
+  world,
+}) => {
+  const aliceSite = await world.site('Alice, sign-in race');
+  const alice = await world.technician(aliceSite);
+  const bob = await world.technician(await world.site('Bob, sign-in race'));
+  const context = await browser.newContext();
+  try {
+    const first = await context.newPage();
+    const second = await context.newPage();
+    // The second tab does not hear of the first tab's sign-in in time (its storage event is lost).
+    await second.addInitScript(() => {
+      const add = window.addEventListener.bind(window);
+      window.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject, options?: unknown) => {
+        if (type !== 'storage') add(type, listener, options as AddEventListenerOptions | undefined);
+      }) as typeof window.addEventListener;
+    });
+    await second.goto('/');
+    await signIn(first, alice.token);
+    await expect(first.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+    await expect(second.getByRole('button', { name: 'Sign in' })).toBeVisible();
+
+    await second.getByPlaceholder('token').fill(bob.token);
+    await second.getByRole('button', { name: 'Sign in' }).click();
+    // Alice's session, not Bob's: Bob signing out later would delete Alice's work.
+    await expect(second.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+    await expect(second.getByLabel('Site')).toContainText('Alice, sign-in race');
+    expect(await second.evaluate(() => localStorage.getItem('fs_token'))).toBe(alice.token);
   } finally {
     await context.close();
   }
@@ -235,9 +277,12 @@ for (const who of ['another user', 'the same user'] as const) {
       await late.goto('/');
       await expect(late.getByRole('heading', { name: 'Tickets' })).toBeVisible();
 
-      // Offline, so the change below stays only in the queue (set now: the browser applies it to the
-      // other tab too, which waits for it while busy).
-      await context.setOffline(true);
+      // The change below must stay only in the queue. The same user goes offline (set now: the
+      // browser applies it to the other tab too, which waits for it while busy). Another user signs in
+      // online, to learn their sites, and their pushes fail instead (the route is set up now too).
+      let pushesFail = false;
+      await context.route('**/sync/push', (route) => (pushesFail ? route.abort() : route.continue()));
+      if (who === 'the same user') await context.setOffline(true);
       // The other tab cannot run for a while (a suspended background tab, or one busy with a long
       // task): it learns of the sign-out only after the user signed in again here.
       const busyFor = 6_000;
@@ -248,13 +293,15 @@ for (const who of ['another user', 'the same user'] as const) {
         while (Date.now() < until);
       }, busyFor);
       await here.getByRole('button', { name: 'Sign out' }).click();
-      // Signed in again on the form the sign-out shows (offline, the page cannot be reloaded).
+      // Signed in again on the form the sign-out shows.
       await here.getByPlaceholder('token').fill(second.token);
       await here.getByRole('button', { name: 'Sign in' }).click();
       if (who === 'another user') {
         // Another user's database opens at once; the same user's waits for the deletion.
+        await expect(here.getByLabel('Site')).toBeVisible();
+        pushesFail = true;
         await here.getByPlaceholder('New ticket title').fill('Made after signing in again');
-        await here.locator('form input').nth(1).fill(site);
+        await here.getByLabel('Site').selectOption(site);
         await here.getByRole('button', { name: 'Create' }).click();
         await expect(here.getByText('1 pending')).toBeVisible();
       }
@@ -325,16 +372,26 @@ test('a tab that still reads the old token when it learns of a sign-out signs ou
   }
 });
 
-test('says the token is not accepted, instead of offline, and keeps a change made meanwhile', async ({ browser }) => {
+test('says the token is not accepted, instead of offline, and keeps a change made meanwhile', async ({
+  browser,
+  world,
+  db,
+}) => {
+  const site = await world.site('Replaced token');
+  const tech = await world.technician(site);
   const context = await browser.newContext();
   try {
     const page = await context.newPage();
-    // A token nobody has (a typo, or one an administrator replaced).
-    await signIn(page, `no-such-token-${randomUUID()}`);
+    const app = new TicketsPage(page);
+    await app.signIn(tech.token);
+    await app.expectSynced();
+    // An administrator replaces the token while the page is open.
+    await db.query(`UPDATE users SET token_hash = sha256(convert_to(gen_random_uuid()::text, 'UTF8')) WHERE id = $1`, [
+      tech.id,
+    ]);
+    await app.create('Typed anyway', site);
     const status = page.getByRole('status');
     await expect(status).toContainText('not signed in: the server does not accept this token');
-    await new TicketsPage(page).create('Typed anyway', randomUUID());
-    await expect(status).toContainText('not signed in');
     await expect(status).toContainText('1 pending');
   } finally {
     await context.close();

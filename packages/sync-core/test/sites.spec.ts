@@ -18,6 +18,7 @@ import {
   type SnapshotRequest,
   type SyncStorage,
   type Transport,
+  RESET_REQUIRED,
   WITHHELD_REJECTION_MESSAGE,
 } from '../src';
 import { CLIENT_ID } from './support/ids';
@@ -53,6 +54,8 @@ class AccessServer implements Transport {
   beforePull: (cursor: number) => void = () => undefined;
   /** Client ids another user owns. */
   readonly foreign = new Set<string>();
+  /** Answers the next pull with 410 RESET_REQUIRED (the client's cursor fell behind the log). */
+  resetNextPull = false;
   /** Why a pushed mutation is rejected; by default every one is applied. */
   reject: ((m: PushRequest['mutations'][number]) => Rejection) | undefined;
 
@@ -96,6 +99,10 @@ class AccessServer implements Transport {
   pull(cursor: number, clientId: ClientId): Promise<PullResponse> {
     if (this.foreign.has(clientId)) return Promise.reject(new TransportError(403, 'CLIENT_FORBIDDEN', 'not yours'));
     this.beforePull(cursor);
+    if (this.resetNextPull) {
+      this.resetNextPull = false;
+      return Promise.reject(new TransportError(410, RESET_REQUIRED, 'reset'));
+    }
     const live = new Set(this.sites);
     const changes = this.log.filter((c) => c.version > cursor && live.has(c.siteId));
     return Promise.resolve({
@@ -303,6 +310,35 @@ describe('partial replication in the client', () => {
     storages.push(reopened);
     const { rejections } = await reopened.loadQueue();
     expect(reasons(rejections)).toEqual(expected);
+  });
+
+  it('withholds the reason too when the revocation arrives with a snapshot (a reset)', async () => {
+    const server = new AccessServer();
+    server.sites = [NORTH, SOUTH];
+    server.write('ticket', ticket(T2, SOUTH, 'south'));
+    const { storage } = await idb();
+    const c = client(server, storage);
+    await c.sync();
+    server.reject = () => ({
+      code: 'FIELD_CONFLICT',
+      message: 'title is now "south secret"',
+      details: { fields: [{ field: 'title', current: 'south secret', yours: 'mine' }] },
+    });
+    await c.mutate('ticket.update', { id: T2, siteId: SOUTH, title: 'mine' });
+    await c.sync();
+    expect(c.rejections[0]?.details).toBeDefined();
+
+    server.sites = [NORTH];
+    server.resetNextPull = true;
+    await c.sync();
+    expect(c.rows('ticket')).toEqual([]);
+    expect(c.rejections.map(({ message, details }) => ({ message, details }))).toEqual([
+      { message: WITHHELD_REJECTION_MESSAGE, details: undefined },
+    ]);
+    const { rejections } = await storage.loadQueue();
+    expect(rejections.map(({ message, details }) => ({ message, details }))).toEqual([
+      { message: WITHHELD_REJECTION_MESSAGE, details: undefined },
+    ]);
   });
 
   it('keeps queued mutations of a revoked site and sends them: the server decides', async () => {

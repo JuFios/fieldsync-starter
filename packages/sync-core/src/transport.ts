@@ -6,6 +6,7 @@ import {
   type ClientId,
   type EntityName,
   type LastMutationId,
+  type Profile,
   type PullResponse,
   type PushRequest,
   type PushResponse,
@@ -99,6 +100,18 @@ export interface Transport {
    * a client cannot recover from a 409 and reports it.
    */
   retire?(clientId: ClientId, init?: RequestOptions): Promise<{ lastMutationId: LastMutationId }>;
+  /** Who the token signs in and the sites they can access, with names (`GET /me`). Optional. */
+  me?(init?: RequestOptions): Promise<Profile>;
+}
+
+/** Whether a value is a {@link Profile}: an answer of `/me`, or one stored from it. */
+export function isProfile(value: unknown): value is Profile {
+  if (!isRecord(value) || typeof value.id !== 'string') return false;
+  if (value.role !== 'admin' && value.role !== 'technician') return false;
+  return (
+    Array.isArray(value.sites) &&
+    value.sites.every((s: unknown) => isRecord(s) && typeof s.id === 'string' && typeof s.name === 'string')
+  );
 }
 
 const ENTITIES: readonly EntityName[] = ['ticket', 'part'];
@@ -180,6 +193,14 @@ export class HttpTransport implements Transport {
     });
     if (!res.ok) throw await errorOf('push', res);
     return (await res.json()) as PushResponse;
+  }
+
+  async me(init: RequestOptions = {}): Promise<Profile> {
+    const res = await this.fetchImpl(`${this.baseUrl}/me`, { ...signalOf(init), headers: this.headers() });
+    if (!res.ok) throw await errorOf('me', res);
+    const body: unknown = await res.json();
+    if (!isProfile(body)) throw new TransportError(res.status, 'BAD_RESPONSE', 'me failed: not a profile');
+    return body;
   }
 
   async pull(cursor: number, clientId: ClientId, limit = 500, init: RequestOptions = {}): Promise<PullResponse> {
