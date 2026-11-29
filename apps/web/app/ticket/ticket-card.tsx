@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import {
   ALLOWED_TRANSITIONS,
@@ -13,7 +14,7 @@ import {
 import { RejectionsPanel } from '../rejections-panel';
 import { isStatus, statusWord } from '../rejections';
 import { StatusBar } from '../status-bar';
-import { useSyncState } from '../sync-context';
+import { useSyncClient, useSyncState } from '../sync-context';
 
 const text = (value: unknown) => (typeof value === 'string' ? value : '');
 
@@ -213,4 +214,16 @@ export function TicketCard({ client, id }: { client: SyncClient; id: string | nu
       <Parts client={client} ticket={ticket} />
     </>
   );
+}
+
+/**
+ * The ticket screen: the ticket named by the query (`/ticket?id=…`). Reading the query renders it in
+ * the browser only; the page puts it in a Suspense boundary, as Next.js asks for `useSearchParams` in
+ * a static export.
+ */
+export function TicketScreen() {
+  const id = useSearchParams().get('id');
+  const client = useSyncClient();
+  if (!client) return <p aria-live="polite">Opening the data on this device…</p>;
+  return <TicketCard client={client} id={id} />;
 }

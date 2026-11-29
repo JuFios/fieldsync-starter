@@ -3,8 +3,10 @@
 import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
 import type { Row, SyncClient } from '@fieldsync/sync-core';
+import { RejectionsPanel } from './rejections-panel';
 import { statusWord } from './rejections';
-import { useSyncState } from './sync-context';
+import { StatusBar } from './status-bar';
+import { useSyncClient, useSyncState } from './sync-context';
 
 /** A new ticket: its title and the site, picked from the user's sites (names kept offline). */
 export function NewTicketForm({ client }: { client: SyncClient }) {
@@ -96,5 +98,20 @@ export function TicketList({ client }: { client: SyncClient }) {
         </li>
       ))}
     </ul>
+  );
+}
+
+/** The ticket list screen: what the home page shows once the user's data is open. */
+export function TicketsScreen() {
+  const client = useSyncClient();
+  if (!client) return <p aria-live="polite">Opening the data on this device…</p>;
+  return (
+    <>
+      <h1>Tickets</h1>
+      <StatusBar client={client} />
+      <RejectionsPanel client={client} />
+      <NewTicketForm client={client} />
+      <TicketList client={client} />
+    </>
   );
 }
