@@ -329,6 +329,28 @@ export class ClientParamsDto {
   clientId!: string;
 }
 
+export class SiteDto {
+  @ApiProperty({ format: 'uuid' })
+  id!: string;
+
+  @ApiProperty({ example: 'North plant' })
+  name!: string;
+}
+
+export class MeResponseDto {
+  @ApiProperty({ format: 'uuid' })
+  id!: string;
+
+  @ApiProperty({ enum: ['admin', 'technician'] })
+  role!: 'admin' | 'technician';
+
+  @ApiProperty({
+    type: [SiteDto],
+    description: 'The sites the user can access now (an admin: every site), ordered by name.',
+  })
+  sites!: SiteDto[];
+}
+
 export class RetiredClientDto {
   @ApiProperty({
     description:

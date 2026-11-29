@@ -31,6 +31,7 @@ import { StreamService } from './stream.service';
 import {
   clientIdOf,
   ClientParamsDto,
+  MeResponseDto,
   ProblemDto,
   PullQueryDto,
   PullResponseDto,
@@ -78,10 +79,13 @@ export class SyncController {
   @Get('me')
   @RateLimit('read')
   @ApiOperation({ summary: 'The authenticated user and the sites they can access' })
-  @ApiOkResponse({ description: '`{ id, role, sites: [{ id, name }] }`, sites ordered by name.' })
-  async me(@Req() req: AuthedRequest) {
+  @ApiOkResponse({ type: MeResponseDto })
+  async me(@Req() req: AuthedRequest): Promise<MeResponseDto> {
     const siteIds = await this.access.sites(this.db, req.user);
-    const { rows } = await this.db.query(`SELECT id, name FROM sites WHERE id = ANY($1) ORDER BY name`, [siteIds]);
+    const { rows } = await this.db.query<{ id: string; name: string }>(
+      `SELECT id, name FROM sites WHERE id = ANY($1) ORDER BY name`,
+      [siteIds],
+    );
     return { id: req.user.id, role: req.user.role, sites: rows };
   }
 

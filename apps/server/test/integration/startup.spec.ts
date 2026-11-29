@@ -105,6 +105,26 @@ describeWithDb('server startup', () => {
       }
     });
 
+    it('describes the answer of /me from its DTO', async () => {
+      const server = await startApp((await database()).url, { API_DOCS_ENABLED: 'true' });
+      try {
+        const res = await new Api(server.app).get<{
+          paths: Record<string, Record<string, { responses: Record<string, { content?: unknown }> }>>;
+          components: { schemas: Record<string, { required?: string[]; properties: Record<string, unknown> }> };
+        }>('/docs-json');
+        expect(res.body.paths['/me'].get.responses['200'].content).toEqual({
+          'application/json': { schema: { $ref: '#/components/schemas/MeResponseDto' } },
+        });
+        const { MeResponseDto: me, SiteDto: site } = res.body.components.schemas;
+        expect([me.required?.sort(), site.required?.sort()]).toEqual([
+          ['id', 'role', 'sites'],
+          ['id', 'name'],
+        ]);
+      } finally {
+        await server.close();
+      }
+    });
+
     it('says what a client id that is not a UUID is answered when it is retired', async () => {
       const server = await startApp((await database()).url, { API_DOCS_ENABLED: 'true' });
       try {
