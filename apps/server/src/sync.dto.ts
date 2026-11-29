@@ -199,7 +199,11 @@ export class MutationResultDto {
   @ApiPropertyOptional({ enum: REJECTION_CODES, description: 'Rejected only: why.' })
   code?: string;
 
-  @ApiPropertyOptional({ description: 'Rejected only: the reason, for people.' })
+  @ApiPropertyOptional({
+    description:
+      'Rejected only: the reason, for people. A copy of a rejection whose reason showed a site the user can no ' +
+      'longer access gets a message that says so, without the reason and without details.',
+  })
   message?: string;
 
   @ApiPropertyOptional({

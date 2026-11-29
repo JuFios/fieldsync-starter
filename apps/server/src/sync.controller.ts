@@ -115,7 +115,9 @@ export class SyncController {
   })
   @ApiPayloadTooLargeResponse({ description: 'The body exceeds JSON_BODY_LIMIT_BYTES.', type: ProblemDto })
   @ApiServiceUnavailableResponse({
-    description: 'A transient database failure (TRANSIENT, Retry-After); the mutations before it were applied.',
+    description:
+      'A transient database failure (TRANSIENT, Retry-After): the mutations before it were applied (all of them when ' +
+      'it came after the last one); a retry gets their outcomes as copies.',
     type: ProblemDto,
   })
   push(@Req() req: AuthedRequest, @Body() body: PushRequestDto) {
