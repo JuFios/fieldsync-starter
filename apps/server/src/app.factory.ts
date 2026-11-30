@@ -28,12 +28,13 @@ export function configureApp(app: NestExpressApplication): NestExpressApplicatio
   // Nest's own messages and every `Logger` of the application go to pino as JSON (nestjs-pino,
   // "Usage as NestJS app logger"); messages buffered while the application was built are flushed.
   app.useLogger(app.get(Logger));
-  // First, so every request is timed, refusals by later middleware included.
-  app.use(app.get(Metrics).httpMiddleware());
   // Query strings are flat (`a[b]=c` is the key "a[b]"): the API takes no nested parameters, and a
   // nested object with a `constructor` key made class-transformer throw, a 500 instead of a 400.
   // Set before the first middleware: Express fixes its query parser when its router is created.
   app.set('query parser', 'simple');
+  // The first middleware (after the setting above, which the first one fixes), so every request is
+  // timed, refusals by later middleware included.
+  app.use(app.get(Metrics).httpMiddleware());
   // Security headers on every answer, registered before any other middleware so that none of them
   // answers without (NestJS "Helmet"). The API serves JSON only, so its policy allows nothing to load
   // or frame it (OWASP REST Security Cheat Sheet, "Security Headers"); Swagger UI keeps Helmet's
