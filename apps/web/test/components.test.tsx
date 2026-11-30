@@ -1,6 +1,12 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryStorage, TransportError } from '@fieldsync/sync-core';
+import {
+  MAX_DESCRIPTION_LENGTH,
+  MAX_PART_NAME_LENGTH,
+  MAX_TITLE_LENGTH,
+  MemoryStorage,
+  TransportError,
+} from '@fieldsync/sync-core';
 import { RejectionsPanel } from '../app/rejections-panel';
 import { TicketCard } from '../app/ticket/ticket-card';
 import { NewTicketForm, TicketList } from '../app/tickets';
@@ -98,6 +104,25 @@ describe('the ticket list', () => {
     view.unmount();
   });
 
+  it('says why tickets are not loading when the server refuses the sign-in or needs a newer app', async () => {
+    for (const [status, code, why] of [
+      [401, 'UNAUTHORIZED', /once the server accepts your sign-in/],
+      [426, 'CLIENT_UPDATE_REQUIRED', /once FieldSync is updated/],
+    ] as const) {
+      const server = new FakeServer();
+      jest.spyOn(server, 'snapshot').mockRejectedValue(new TransportError(status, code, 'refused'));
+      jest.spyOn(server, 'pull').mockRejectedValue(new TransportError(status, code, 'refused'));
+      const client = clientOf(server);
+      await client.ready;
+      const view = render(<TicketList client={client} />);
+      await act(() => client.sync());
+      expect(client.loaded).toBe(false);
+      expect(screen.queryByText('Loading tickets…')).not.toBeInTheDocument();
+      expect(screen.getByText(/No tickets on this device yet/)).toHaveTextContent(why);
+      view.unmount();
+    }
+  });
+
   it('says that there are none yet once loaded, and lists them by title with their site and status', async () => {
     const server = new FakeServer();
     const client = clientOf(server);
@@ -138,6 +163,14 @@ describe('the new ticket form', () => {
     });
     expect(screen.getByLabelText('Title')).toHaveValue('');
   });
+
+  it('lets the title take no more than the server stores', async () => {
+    const server = new FakeServer();
+    const client = clientOf(server);
+    await client.sync();
+    render(<NewTicketForm client={client} />);
+    expect(await screen.findByLabelText('Title')).toHaveAttribute('maxLength', String(MAX_TITLE_LENGTH));
+  });
 });
 
 describe('the ticket card', () => {
@@ -151,6 +184,26 @@ describe('the ticket card', () => {
     expect(screen.getByText('Loading the ticket…')).toBeInTheDocument();
     await act(() => client.sync());
     expect(screen.getByText(/This ticket is not on this device/)).toBeInTheDocument();
+  });
+
+  it('says why the ticket is not loading while offline or when the server refuses the sign-in', async () => {
+    const server = new FakeServer();
+    const client = clientOf(server);
+    await client.ready;
+    render(<TicketCard client={client} id={T} />);
+    server.online = false;
+    await act(() => client.sync());
+    expect(screen.queryByText('Loading the ticket…')).not.toBeInTheDocument();
+    expect(screen.getByText(/This ticket is not on this device yet/)).toHaveTextContent(
+      /once FieldSync reaches the server/,
+    );
+    server.online = true;
+    jest.spyOn(server, 'snapshot').mockRejectedValue(new TransportError(401, 'UNAUTHORIZED', 'refused'));
+    jest.spyOn(server, 'pull').mockRejectedValue(new TransportError(401, 'UNAUTHORIZED', 'refused'));
+    await act(() => client.sync());
+    expect(screen.getByText(/This ticket is not on this device yet/)).toHaveTextContent(
+      /once the server accepts your sign-in/,
+    );
   });
 
   it('bases what the user types while an edit is stored on that edit, so it does not conflict with it', async () => {
@@ -188,6 +241,117 @@ describe('the ticket card', () => {
       description: 'Leaks again',
       base: { description: 'Leaks' },
     });
+  });
+
+  it('keeps what the user typed when the title is left empty, and says why nothing was stored', async () => {
+    const server = new FakeServer();
+    server.put('ticket', ticket(T, 'Pump', { description: 'Leaks' }));
+    const storage = new MemoryStorage();
+    const client = clientOf(server, storage);
+    await client.sync();
+    const user = userEvent.setup();
+    render(<TicketCard client={client} id={T} />);
+    await user.clear(screen.getByLabelText('Description'));
+    await user.type(screen.getByLabelText('Description'), 'Valve replaced');
+    await user.clear(screen.getByLabelText('Title'));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    // Nothing is queued (the server would refuse it, and the form would show the stored ticket again).
+    expect(screen.getByRole('alert')).toHaveTextContent('A ticket needs a title');
+    expect(screen.getByLabelText('Title')).toHaveAttribute('aria-invalid', 'true');
+    expect((await storage.loadQueue()).pending).toHaveLength(0);
+    expect(screen.getByLabelText('Description')).toHaveValue('Valve replaced');
+
+    await user.type(screen.getByLabelText('Title'), 'Pump room');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    // Offline: the queued edit stays in the queue to be read.
+    server.online = false;
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(async () => expect((await storage.loadQueue()).pending).toHaveLength(1));
+    const [queued] = (await storage.loadQueue()).pending;
+    expect(queued?.mutation.args).toEqual({
+      id: T,
+      siteId: NORTH,
+      title: 'Pump room',
+      description: 'Valve replaced',
+      base: { title: 'Pump', description: 'Leaks' },
+    });
+  });
+
+  it('treats a title of only spaces as missing, and points it out only after a save is tried', async () => {
+    const server = new FakeServer();
+    server.put('ticket', ticket(T, 'Pump'));
+    const storage = new MemoryStorage();
+    const client = clientOf(server, storage);
+    await client.sync();
+    server.online = false;
+    const user = userEvent.setup();
+    render(<TicketCard client={client} id={T} />);
+    await user.clear(screen.getByLabelText('Title'));
+    await user.type(screen.getByLabelText('Title'), '   ');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('A ticket needs a title');
+    expect((await storage.loadQueue()).pending).toHaveLength(0);
+
+    // Saved, then edited again: clearing the title is not an error until the next save.
+    await user.type(screen.getByLabelText('Title'), 'Valve');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(async () => expect((await storage.loadQueue()).pending).toHaveLength(1));
+    await user.clear(screen.getByLabelText('Title'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('keeps an edit with characters the server cannot store as a draft, and says so', async () => {
+    const server = new FakeServer();
+    server.put('ticket', ticket(T, 'Pump'));
+    const storage = new MemoryStorage();
+    const client = clientOf(server, storage);
+    await client.sync();
+    const user = userEvent.setup();
+    render(<TicketCard client={client} id={T} />);
+    // A NUL character: Postgres stores none in text.
+    await user.type(screen.getByLabelText('Description'), 'Valve');
+    fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Valve\u0000 replaced' } });
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('The description has characters that cannot be stored');
+    expect(screen.getByLabelText('Description')).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByLabelText('Title')).toHaveAttribute('aria-invalid', 'false');
+    expect((await storage.loadQueue()).pending).toHaveLength(0);
+    expect(screen.getByLabelText('Description')).toHaveValue('Valve\u0000 replaced');
+  });
+
+  it('checks only the fields the user changed, and stores a title without surrounding spaces', async () => {
+    const server = new FakeServer();
+    // A title of only spaces, as the server accepts it (from another client).
+    server.put('ticket', ticket(T, '   ', { description: 'Leaks' }));
+    const storage = new MemoryStorage();
+    const client = clientOf(server, storage);
+    await client.sync();
+    server.online = false;
+    const user = userEvent.setup();
+    render(<TicketCard client={client} id={T} />);
+    await user.clear(screen.getByLabelText('Description'));
+    await user.type(screen.getByLabelText('Description'), 'Fixed');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(async () => expect((await storage.loadQueue()).pending).toHaveLength(1));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('Title'), ' Valve ');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(async () => expect((await storage.loadQueue()).pending).toHaveLength(2));
+    const [, second] = (await storage.loadQueue()).pending;
+    expect(second?.mutation.args).toEqual({ id: T, siteId: NORTH, title: 'Valve', base: { title: '   ' } });
+  });
+
+  it('lets no text field take more than the server stores', async () => {
+    const server = new FakeServer();
+    server.put('ticket', ticket(T, 'Pump'));
+    const client = clientOf(server);
+    await client.sync();
+    render(<TicketCard client={client} id={T} />);
+    expect(screen.getByLabelText('Title')).toHaveAttribute('maxLength', String(MAX_TITLE_LENGTH));
+    expect(screen.getByLabelText('Description')).toHaveAttribute('maxLength', String(MAX_DESCRIPTION_LENGTH));
+    expect(screen.getByLabelText('Part name')).toHaveAttribute('maxLength', String(MAX_PART_NAME_LENGTH));
   });
 
   it('sends only the fields the user changed, based on what they saw', async () => {

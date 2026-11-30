@@ -1117,12 +1117,13 @@ every ticket, `/ticket?id=…` (a static export has no dynamic route without `ge
 Next.js "Static Exports"), which also opens a ticket created offline; old `/tickets/<id>` links are
 redirected by nginx. The image serves the export with OWASP's security headers and a
 Content-Security-Policy that allows the build's inline scripts by hash only
-(`apps/web/scripts/csp-script-hashes.mjs`), `no-cache` for pages and the service worker, and
+(`apps/web/scripts/csp-script-hashes.mjs`) and styles from the app's own stylesheets only
+(`style-src 'self'`), `no-cache` for pages and the service worker, and
 `immutable` for the hashed scripts.
 
 **Offline shell.** A service worker built with Serwist (`@serwist/next` 9) precaches the pages
-(`/`, `/ticket`, `/404`), the payloads Next.js fetches between them and the hashed scripts of the
-build, nothing else: no route caches responses at run time, so no answer of the API, and no data of
+(`/`, `/ticket`, `/404`), the payloads Next.js fetches between them and the hashed scripts,
+stylesheets and font files of the build, nothing else: no route caches responses at run time, so no answer of the API, and no data of
 any site, is kept outside the user's IndexedDB database. Serwist's default runtime caching is not used
 for that reason. After the first visit the list and every card open without a network, from a cold
 start too (e2e `offline-shell.spec.ts`).
@@ -1135,14 +1136,33 @@ the new version says so. The previous build's cache is removed once the new one 
 and the rest of the data are in IndexedDB and are not touched (e2e `app-update.spec.ts`: a change
 made with the old version is still queued after the update).
 
+**Look.** One light theme: zinc neutrals, an indigo accent, cards on a quiet background, a layout
+that fits a phone. Styles are Tailwind CSS v4, compiled at build time into one stylesheet (Tailwind
+"Install with Next.js"; it needs Safari 16.4, Chrome 111 or Firefox 128, Tailwind "Compatibility").
+The text font is Inter through `next/font`, downloaded at build time and served with the app's files,
+so the browser asks no third party for it and the service worker keeps it for offline use; icons are
+`lucide-react` SVGs, hidden from screen readers next to the words they illustrate. The pages have no
+style attributes and no `<style>` elements, which lets the CSP refuse inline styles. The status
+line, ticket statuses and rejections carry colour and an icon, never colour alone: the words stay.
+
 **States.** Before anyone is signed in: "Starting", then the sign-in form. The app: the storage
 cannot be used (private mode), another tab keeps an older local schema open, the data is newer than
 the app, a newer app is open in another tab, each with what to do. The list: loading, not on this
-device yet (offline before the first snapshot), empty, the tickets. The card: no ticket chosen,
-loading, not on this device (deleted, moved to another site, or access revoked), the ticket. A page
+device yet (before the first snapshot, with what loading waits for: the network, a sign-in the
+server accepts, an update, or storage), empty, the tickets. The card: no ticket chosen, loading, not
+on this device yet (the same reasons), not on this device (deleted, moved to another site, or access revoked), the ticket. A page
 that fails to render shows an error boundary (`error.tsx`, `global-error.tsx`) that says the changes
 are kept. The status line shows the indicator (3.3.3) and the number of queued changes, with what
 the state means; `update-required` comes with a button that takes the new version.
+
+**Edits.** The form does not queue an edit the server would refuse for its values: a changed title
+that is empty once trimmed (a new ticket's title is trimmed too, and so is a changed one when sent)
+and changed text with characters Postgres cannot store (`isStorableText` in `sync-core`, the check
+its mutators use) are pointed out next to their field, and the draft is kept; a field left as it was
+is not checked, since it is not sent (queued, the edit would be refused and the form would show the
+stored ticket again, losing what was typed). Text fields take no more than the server stores
+(`MAX_TITLE_LENGTH`, `MAX_DESCRIPTION_LENGTH`, `MAX_PART_NAME_LENGTH` in `sync-core`, which its
+mutators use too).
 
 **Sites.** A ticket is created in a site picked by name. The names come from `/me`, read when the
 replicated sites change and kept with the client's state, so they are there offline; a user who
@@ -1177,14 +1197,20 @@ none on a client replaced by another.
 
 **Evidence.** Web unit tests (`apps/web/test`): every rejection code and its actions, the panel with
 two rejections of one mutation id, an action stored atomically and a failed one kept, list and card
-states, an edit that sends only the changed fields, the listener counts. E2e: `offline-shell.spec.ts`
+states, an edit that sends only the changed fields, an edit with an empty title or unstorable text kept
+as a draft, the field limits, the listener counts. E2e: `offline-shell.spec.ts`
 (cold start offline: list, card, a ticket created offline, a reload of its card; a status conflict
 between two devices with its explanation and an action), `app-update.spec.ts` (a reload while the
 new version waits keeps the old one; a page of the first visit reloads into the new one), and the existing
-suites, which now run against the served export.
+suites, which now run against the served export; `styles.spec.ts` (the stylesheet and Inter are
+applied without a CSP violation, online and from a cold start offline; at 375 px a part with a long
+name keeps its quantity on screen).
 
-**Limitations.** Inline styles are allowed by the CSP (`style-src 'unsafe-inline'`): the pages use
-style attributes, which a policy cannot allow by hash. Whether the browser keeps the data under
+**Limitations.** Building the web app needs access to Google Fonts: `next/font` downloads Inter
+at build time (the browser never asks Google), so a build without that network access fails. Keeping
+the font file in the repository (`next/font/local`) would remove that need; the documented
+`next/font/google` was kept, since the build machines (CI, `docker build`) have network access anyway.
+Whether the browser keeps the data under
 storage pressure (`navigator.storage.persist()`) is asked for and not shown: without it the browser
 may clear the site's data, the unsynced queue with it, when the device runs out of space. Links of
 the original app (`/tickets/<id>`) are redirected by the server only: offline they do not open.

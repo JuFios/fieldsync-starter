@@ -3,7 +3,7 @@
 #   - the containers do not run as root;
 #   - no .env files from the build context end up in the images;
 #   - the web bundle calls the API on the port the server is published on, and its Content-Security-Policy
-#     allows that API and no inline script but the build's own;
+#     allows that API, no inline script but the build's own, and no inline style;
 #   - ports are published on 127.0.0.1 only (the defaults carry well-known credentials);
 #   - every service has memory and CPU limits, and each Node service's heap limit is below its memory limit;
 #   - old links to a ticket's page are redirected to the one page for every ticket;
@@ -121,6 +121,10 @@ case "$csp" in
 esac
 case "$csp" in
   *"script-src"*"'unsafe-inline'"*"style-src"*) fail "web's Content-Security-Policy allows any inline script" ;;
+esac
+case "$csp" in
+  *"style-src 'self';"*) ;;
+  *) fail "web's Content-Security-Policy allows styles other than this origin's stylesheets: '$csp'" ;;
 esac
 location=$(curl --silent --head "http://localhost:$WEB_PORT/tickets/00000000-0000-4000-8000-000000000001" |
   tr -d '\r' | sed -n 's/^location: //Ip')

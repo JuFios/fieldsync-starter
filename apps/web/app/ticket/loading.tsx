@@ -1,3 +1,5 @@
+import { Waiting } from '../ui';
+
 export default function Loading() {
-  return <p aria-live="polite">Loading the ticket…</p>;
+  return <Waiting>Loading the ticket…</Waiting>;
 }

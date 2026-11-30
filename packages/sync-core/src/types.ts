@@ -182,6 +182,13 @@ export const MAX_PUSH_MUTATIONS = 100;
  */
 export const MAX_PART_QUANTITY = 1000;
 
+/** The longest ticket title the server stores (UTF-16 units, as `String.length` counts). */
+export const MAX_TITLE_LENGTH = 200;
+/** The longest ticket description the server stores; a longer one is cut to this length. */
+export const MAX_DESCRIPTION_LENGTH = 5000;
+/** The longest part name the server stores. */
+export const MAX_PART_NAME_LENGTH = 100;
+
 export interface PushRequest {
   clientId: ClientId;
   mutations: Mutation[];
