@@ -5,6 +5,8 @@ import {
   asVersion,
   isClientId,
   isLastMutationId,
+  isLowerCaseUuid,
+  isRowId,
   isMutationId,
   type ClientId,
   type LastMutationId,
@@ -17,6 +19,21 @@ import {
 } from '../src';
 
 const UUID = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
+
+describe('UUID forms', () => {
+  it('a row id is an RFC 9562 UUID in lower case; a client or sign-in id is any UUID in lower case', () => {
+    const nil = '00000000-0000-0000-0000-000000000000';
+    expect([UUID, nil, UUID.toUpperCase(), `${UUID}x`, 1].map(isRowId)).toEqual([true, false, false, false, false]);
+    expect([UUID, nil, UUID.toUpperCase(), `${UUID}x`, 1].map(isLowerCaseUuid)).toEqual([
+      true,
+      true,
+      false,
+      false,
+      false,
+    ]);
+    expect(isClientId(nil)).toBe(true);
+  });
+});
 
 describe('MutationId', () => {
   it.each([1, 2, Number.MAX_SAFE_INTEGER])('takes %p', (n) => {

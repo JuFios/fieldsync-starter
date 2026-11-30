@@ -1,4 +1,5 @@
 import {
+  isRowId,
   MutationRejected,
   mutatorNamed,
   type EntityName,
@@ -9,12 +10,6 @@ import {
   type Row,
 } from '@fieldsync/sync-core';
 import type { Sql } from './db';
-
-/**
- * A UUID in lower case, the form Postgres prints and crypto.randomUUID() makes. Only one spelling
- * is accepted because ids are also compared as text (a part's ticketId, the client's row keys).
- */
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 interface Loaded {
   row: Row | undefined;
@@ -121,7 +116,7 @@ function siteOfRow(row: Row): string {
 function assertUuids(args: Record<string, unknown>): void {
   for (const field of ['id', 'ticketId', 'siteId', 'toSiteId']) {
     const value = args[field];
-    if (value !== undefined && (typeof value !== 'string' || !UUID.test(value))) {
+    if (value !== undefined && !isRowId(value)) {
       throw new MutationRejected('BAD_ARGS', `${field} must be a UUID in lower case`);
     }
   }

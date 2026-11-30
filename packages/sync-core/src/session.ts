@@ -1,3 +1,5 @@
+import { isLowerCaseUuid } from './types';
+
 /** Where the web app keeps who is signed in (`localStorage`): the token, and the id of its sign-in. */
 const TOKEN_KEY = 'fs_token';
 const SESSION_KEY = 'fs_session';
@@ -5,11 +7,9 @@ const SESSION_KEY = 'fs_session';
 /** The id of one sign-in: a UUID in lower case. Branded so that no other string can take its place. */
 export type SessionId = string & { readonly __brand: 'SessionId' };
 
-const LOWER_CASE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
 /** Whether a value is a sign-in id, see {@link SessionId}. */
 export function isSessionId(value: unknown): value is SessionId {
-  return typeof value === 'string' && LOWER_CASE_UUID.test(value);
+  return isLowerCaseUuid(value);
 }
 
 /**

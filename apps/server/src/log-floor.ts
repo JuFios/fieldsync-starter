@@ -1,5 +1,45 @@
 import { HttpStatus } from '@nestjs/common';
+import { onlyRow, type Sql } from './db';
 import { ProblemException } from './problem';
+
+/** The two ends of the change log: the highest version given out, and the highest one collected. */
+export interface LogEnds {
+  head: number;
+  floor: number;
+}
+
+/** Why a position cannot be served from the log, as the resets metric labels it. */
+export type ResetReason = 'below_floor' | 'ahead_of_head';
+
+/** Reads both ends of the log in one statement, so a REPEATABLE READ caller sees them in its snapshot. */
+export async function readLogEnds(q: Sql): Promise<LogEnds> {
+  const ends = onlyRow(
+    await q.query<{ head: string; floor: string }>(
+      `SELECT h.version AS head, f.version AS floor FROM log_head h, log_floor f WHERE h.id = 1 AND f.id = 1`,
+    ),
+    'the head and floor of the log',
+  );
+  return { head: Number(ends.head), floor: Number(ends.floor) };
+}
+
+/**
+ * Throws the 410 for a cursor or snapshot watermark the log cannot serve (see {@link resetRequired}
+ * and {@link aheadOfLog}), after telling `onReset` why.
+ */
+export function assertServable(
+  position: number,
+  { head, floor }: LogEnds,
+  onReset: (reason: ResetReason) => void,
+): void {
+  if (position < floor) {
+    onReset('below_floor');
+    throw resetRequired(floor);
+  }
+  if (position > head) {
+    onReset('ahead_of_head');
+    throw aheadOfLog(floor, head);
+  }
+}
 
 /**
  * The 410 answer for a cursor or snapshot watermark below the floor of the change log: the changes

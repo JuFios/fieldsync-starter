@@ -2,10 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { asVersion, type EntityName, type Row, type SnapshotKey, type SnapshotPage } from '@fieldsync/sync-core';
 import { AccessService } from './access';
 import type { AuthUser } from './auth';
-import { Db, onlyRow, type TxSql } from './db';
+import { Db, type TxSql } from './db';
 import { isTransient } from './db-errors';
 import { retryLater } from './problem';
-import { aheadOfLog, resetRequired } from './log-floor';
+import { assertServable, readLogEnds } from './log-floor';
 import { Metrics } from './metrics';
 
 /** The first page of a snapshot of the sites $1, at most $2 rows (index `entities_snapshot_idx`). */
@@ -83,21 +83,10 @@ export class SnapshotService {
   }
 
   private async read(c: TxSql, user: AuthUser, query: SnapshotQuery): Promise<SnapshotPage> {
-    const ends = await c.query<{ head: string; floor: string }>(
-      `SELECT h.version AS head, f.version AS floor FROM log_head h, log_floor f WHERE h.id = 1 AND f.id = 1`,
-    );
-    const logEnds = onlyRow(ends, 'the head and floor of the log');
-    const head = Number(logEnds.head);
-    const floor = Number(logEnds.floor);
+    const ends = await readLogEnds(c);
+    const { head } = ends;
     const watermark = query.watermark ?? head;
-    if (watermark < floor) {
-      this.metrics.resets.inc({ route: 'snapshot', reason: 'below_floor' });
-      throw resetRequired(floor);
-    }
-    if (watermark > head) {
-      this.metrics.resets.inc({ route: 'snapshot', reason: 'ahead_of_head' });
-      throw aheadOfLog(floor, head);
-    }
+    assertServable(watermark, ends, (reason) => this.metrics.resets.inc({ route: 'snapshot', reason }));
 
     const sites = await this.access.sites(c, user);
     // Asking for a site the user cannot access returns none of its rows: the filter is the access.

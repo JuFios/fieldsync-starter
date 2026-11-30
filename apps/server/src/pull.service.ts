@@ -9,10 +9,10 @@ import {
 } from '@fieldsync/sync-core';
 import { AccessService, clientForbidden } from './access';
 import type { AuthUser } from './auth';
-import { Db, onlyRow, type TxSql } from './db';
+import { Db, type TxSql } from './db';
 import { isTransient } from './db-errors';
 import { retryLater } from './problem';
-import { aheadOfLog, resetRequired } from './log-floor';
+import { assertServable, readLogEnds } from './log-floor';
 import { Metrics } from './metrics';
 import { Clock } from './clock';
 
@@ -84,20 +84,9 @@ export class PullService {
     limit: number,
     clientId?: ClientId,
   ): Promise<{ response: PullResponse; writtenAt: number[] }> {
-    const ends = await c.query<{ head: string; floor: string }>(
-      `SELECT h.version AS head, f.version AS floor FROM log_head h, log_floor f WHERE h.id = 1 AND f.id = 1`,
-    );
-    const logEnds = onlyRow(ends, 'the head and floor of the log');
-    const headVersion = Number(logEnds.head);
-    const floor = Number(logEnds.floor);
-    if (cursor < floor) {
-      this.metrics.resets.inc({ route: 'pull', reason: 'below_floor' });
-      throw resetRequired(floor);
-    }
-    if (cursor > headVersion) {
-      this.metrics.resets.inc({ route: 'pull', reason: 'ahead_of_head' });
-      throw aheadOfLog(floor, headVersion);
-    }
+    const ends = await readLogEnds(c);
+    assertServable(cursor, ends, (reason) => this.metrics.resets.inc({ route: 'pull', reason }));
+    const headVersion = ends.head;
     // Every page is filtered, whatever the cursor: the original filtered only the first one (F-07).
     const sites = await this.access.sites(c, user);
 

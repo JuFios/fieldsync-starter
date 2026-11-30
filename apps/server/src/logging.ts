@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Params } from 'nestjs-pino';
 import { stdTimeFunctions, type DestinationStream, type LevelWithSilent } from 'pino';
+import { isLowerCaseUuid } from '@fieldsync/sync-core';
 import type { ServerConfig } from './config';
 
 /**
@@ -11,8 +12,6 @@ import type { ServerConfig } from './config';
  * included, and would then be written to the log and echoed back.
  */
 export const REQUEST_ID_HEADER = 'X-Request-Id';
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Fields every log record written inside a unit of work carries, whatever logged it: the client and
@@ -97,7 +96,7 @@ function clientIdOf(req: LoggedRequest): string | undefined {
   const fromBody =
     typeof req.body === 'object' && req.body !== null ? (req.body as { clientId?: unknown }).clientId : undefined;
   const id = typeof fromQuery === 'string' ? fromQuery : fromBody;
-  return typeof id === 'string' && UUID.test(id) ? id : undefined;
+  return typeof id === 'string' && isLowerCaseUuid(id.toLowerCase()) ? id : undefined;
 }
 
 /** The level of the record written when a request ends. */
