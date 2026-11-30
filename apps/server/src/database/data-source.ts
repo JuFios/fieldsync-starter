@@ -33,7 +33,8 @@ export function dataSourceOptions(settings: DataSourceSettings): DataSourceOptio
     applicationName: settings.applicationName,
     poolSize: settings.poolSize,
     // Idle pooled connections can be closed by Postgres at any time; log it instead of crashing.
-    poolErrorHandler: (err: Error) => logger.warn(`Idle database connection failed: ${err.message}`),
+    poolErrorHandler: (err: Error) =>
+      logger.warn({ event: 'db.idle_connection_failed', error: err.message }, 'An idle database connection failed'),
     entities: [],
     synchronize: false,
     migrationsRun: false,

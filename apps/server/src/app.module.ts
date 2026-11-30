@@ -4,16 +4,20 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
+import { LoggerModule } from 'nestjs-pino';
+import type { DestinationStream } from 'pino';
 import { Reflector } from '@nestjs/core';
 import { AccessService } from './access';
 import { AuthGuard } from './auth';
 import { Clock, SystemClock } from './clock';
+import type { ServerConfig } from './config';
 import { configModule, type EnvOverride } from './config.module';
 import { typeOrmOptions } from './database/typeorm';
 import { Db } from './db';
 import { GcService } from './gc.service';
 import { HealthController } from './health.controller';
 import { HttpShutdownService } from './http-shutdown.service';
+import { loggerParams } from './logging';
 import { ProblemFilter } from './problem';
 import { ProtocolGuard } from './protocol.guard';
 import { RateLimitGuard, rateLimitOptions } from './rate-limit';
@@ -60,13 +64,17 @@ export class AppModule {
   /**
    * The application module with its configuration and infrastructure modules. Resolves only after
    * the configuration has been validated (see {@link configModule}); `env` replaces the process
-   * environment, for tests.
+   * environment, for tests. The log goes to stdout unless `logDestination` names another stream.
    */
-  static async forRoot(env?: EnvOverride): Promise<DynamicModule> {
+  static async forRoot(env?: EnvOverride, logDestination?: DestinationStream): Promise<DynamicModule> {
     return {
       module: AppModule,
       imports: [
         await configModule(env),
+        LoggerModule.forRootAsync({
+          inject: [ConfigService],
+          useFactory: (config: ServerConfig) => loggerParams(config, logDestination),
+        }),
         TypeOrmModule.forRootAsync(typeOrmOptions('fieldsync-server')),
         ScheduleModule.forRoot(),
         ThrottlerModule.forRootAsync({ inject: [ConfigService, Reflector], useFactory: rateLimitOptions }),

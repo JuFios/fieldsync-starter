@@ -123,7 +123,10 @@ export class Db implements Sql, OnModuleInit {
     if (this.config.get('SEED_DEMO', { infer: true })) {
       // Loud on purpose: the demo users' tokens are published in the README, so anyone who reaches
       // this server can sign in as them.
-      this.logger.warn('SEED_DEMO is on: demo users with well-known tokens exist. Never use it in production.');
+      this.logger.warn(
+        { event: 'seed.demo' },
+        'SEED_DEMO is on: demo users with well-known tokens exist. Never use it in production.',
+      );
       await seedDemo(this);
     }
   }
@@ -170,7 +173,10 @@ export class Db implements Sql, OnModuleInit {
     try {
       await runner.rollbackTransaction();
     } catch (err) {
-      this.logger.warn(`Rollback failed after "${messageOf(cause)}": ${messageOf(err)}`);
+      this.logger.warn(
+        { event: 'db.rollback_failed', cause: messageOf(cause), error: messageOf(err) },
+        'A rollback failed after an error',
+      );
     }
   }
 }

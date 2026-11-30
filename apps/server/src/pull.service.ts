@@ -104,7 +104,10 @@ export class PullService {
       const client = res.rows[0];
       // Another user's client id is refused (F-33); one nobody has used yet has handled nothing.
       if (client && client.user_id !== user.id) {
-        this.logger.warn(`User ${user.id} was refused client ${clientId}, which belongs to another user`);
+        this.logger.warn(
+          { event: 'client.refused', userId: user.id, clientId },
+          'A user was refused a client id that belongs to another user',
+        );
         throw clientForbidden(clientId);
       }
       lastMutationId = client ? asLastMutationId(Number(client.last_mutation_id)) : 0;

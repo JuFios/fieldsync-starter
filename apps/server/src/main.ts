@@ -11,7 +11,7 @@ async function bootstrap() {
   const app = await createApp({ abortOnError: false });
   const port = app.get<ServerConfig>(ConfigService).get('PORT', { infer: true });
   await app.listen(port);
-  new Logger('Bootstrap').log(`fieldsync server listening on ${port}`);
+  new Logger('Bootstrap').log({ event: 'server.listening', port }, 'fieldsync server listening');
 }
 
 bootstrap().catch((err: unknown) => {

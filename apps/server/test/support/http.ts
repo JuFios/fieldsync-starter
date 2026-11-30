@@ -16,11 +16,17 @@ export class Api {
   async request<T = unknown>(
     method: 'GET' | 'POST' | 'DELETE',
     path: string,
-    opts: { token?: string | undefined; body?: unknown; protocol?: string | null } = {},
+    opts: {
+      token?: string | undefined;
+      body?: unknown;
+      protocol?: string | null;
+      headers?: Record<string, string>;
+    } = {},
   ): Promise<ApiResponse<T>> {
     const server = request(this.app.getHttpServer() as Server);
     let req = method === 'GET' ? server.get(path) : method === 'POST' ? server.post(path) : server.delete(path);
     if (opts.token !== undefined) req = req.set('authorization', `Bearer ${opts.token}`);
+    for (const [name, value] of Object.entries(opts.headers ?? {})) req = req.set(name, value);
     // Every request speaks the current protocol unless a test says otherwise (null: no header).
     const protocol = opts.protocol === undefined ? String(PROTOCOL_VERSION) : opts.protocol;
     if (protocol !== null) req = req.set(PROTOCOL_HEADER, protocol);
@@ -34,8 +40,8 @@ export class Api {
     return { status: res.status, headers: res.headers, body: (json ? JSON.parse(res.text) : res.text) as T };
   }
 
-  get<T = unknown>(path: string, token?: string): Promise<ApiResponse<T>> {
-    return this.request<T>('GET', path, { token });
+  get<T = unknown>(path: string, token?: string, headers?: Record<string, string>): Promise<ApiResponse<T>> {
+    return this.request<T>('GET', path, { token, ...(headers === undefined ? {} : { headers }) });
   }
 
   post<T = unknown>(path: string, body: unknown, token?: string): Promise<ApiResponse<T>> {

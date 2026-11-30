@@ -79,8 +79,8 @@ describeWithDb('GET /sync/stream', () => {
         }
         expect({ status: stream.status, text: stream.text().trim() }).toEqual({ status: 200, text: '' });
         expect(logged).toHaveBeenCalledWith(
-          expect.stringContaining('user_sites'),
-          expect.stringContaining('QueryFailedError'),
+          { event: 'stream.failed', err: expect.objectContaining({ message: expect.stringContaining('user_sites') }) },
+          'A notification stream failed',
         );
       } finally {
         logged.mockRestore();

@@ -164,7 +164,7 @@ export class ProblemFilter implements ExceptionFilter {
     const response: unknown = host.switchToHttp().getResponse();
     const { problem, retryAfterSeconds } = problemOf(exception);
     if (problem.code === 'INTERNAL') {
-      this.logger.error('Unhandled error', exception instanceof Error ? exception.stack : String(exception));
+      this.logger.error({ event: 'http.unhandled', err: exception }, 'Unhandled error');
     }
     // An event stream that already started cannot carry an error answer any more.
     if ((response as { headersSent?: boolean }).headersSent) {

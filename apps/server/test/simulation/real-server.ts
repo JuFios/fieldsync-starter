@@ -101,6 +101,8 @@ export class RealServer implements SimServer {
       CHANGELOG_RETENTION_SECONDS: String(SIM_RETENTION_MS / 1000),
       MUTATION_RESULT_RETENTION_SECONDS: String(SIM_RETENTION_MS / 1000),
       DB_POOL_MAX: '4',
+      LOG_LEVEL: 'silent',
+      METRICS_PORT: '0',
       // Requests of the simulation come in real milliseconds, however much virtual time passes.
       ...RATE_LIMITS_OFF,
     };

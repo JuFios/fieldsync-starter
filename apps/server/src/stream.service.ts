@@ -124,9 +124,9 @@ export class StreamService implements OnModuleDestroy {
       // `error` event and logs nothing, and the response has started, so no problem answer can be
       // sent. The stream ends instead, and the client reconnects with its backoff.
       catchError((err: unknown) => {
-        const error = err instanceof Error ? err : new Error(String(err));
-        // The message and the stack only: a query error object also carries the query's parameters.
-        this.logger.error(`A notification stream failed: ${error.message}`, error.stack);
+        // The log's error serializer keeps the message and the stack only: a query error object also
+        // carries the query's parameters.
+        this.logger.error({ event: 'stream.failed', err }, 'A notification stream failed');
         return EMPTY;
       }),
       takeUntil(this.shutdown),
@@ -138,7 +138,10 @@ export class StreamService implements OnModuleDestroy {
   private reserve(user: string): void {
     const open = this.countOf(user);
     if (open >= this.perUserLimit) {
-      this.logger.warn(`User ${user} was refused a notification stream: ${open} are open`);
+      this.logger.warn(
+        { event: 'stream.refused', userId: user, open },
+        'A user was refused a notification stream: as many as allowed are open',
+      );
       throw new ProblemException(
         HttpStatus.TOO_MANY_REQUESTS,
         'TOO_MANY_REQUESTS',
@@ -185,7 +188,10 @@ export class StreamService implements OnModuleDestroy {
             checking = false;
             if (out.closed) return;
             if (next === null) {
-              this.logger.log(`A notification stream of user ${client.user} ended: its token is no longer valid`);
+              this.logger.log(
+                { event: 'stream.token_invalid', userId: client.user },
+                'A notification stream ended: its token is no longer valid',
+              );
               out.complete();
               return;
             }
@@ -196,9 +202,11 @@ export class StreamService implements OnModuleDestroy {
           })
           .catch((err: unknown) => {
             checking = false;
-            const error = err instanceof Error ? err : new Error(String(err));
             // Access cannot be checked: the stream ends, the client reconnects and is checked anew.
-            this.logger.error(`A notification stream could not check its access: ${error.message}`, error.stack);
+            this.logger.error(
+              { event: 'stream.access_check_failed', err },
+              'A notification stream could not check its access',
+            );
             out.complete();
           });
       };

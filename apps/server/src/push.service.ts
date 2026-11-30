@@ -17,6 +17,7 @@ import type { AuthUser, SignedIn } from './auth';
 import { Clock } from './clock';
 import { Db, onlyRow, type TxSql } from './db';
 import { isTransient } from './db-errors';
+import { withLogContext } from './logging';
 import { ProblemException, retryLater } from './problem';
 import { applyMutation, finishMutation, type LogEntry, type MutationRecord } from './server-tx';
 import { StreamService } from './stream.service';
@@ -73,13 +74,22 @@ export class PushService {
     const { user } = signedIn;
     const results: MutationResult[] = [];
     for (const m of req.mutations) {
-      // A transient failure is a 503: this mutation was not applied, the ones before it were, and
-      // the client's retry gets those answered as duplicates.
-      const { result, touched } = await this.db
-        .tx((c) => this.applyOne(c, signedIn, req.clientId, m))
-        .catch((err: unknown) => {
-          throw isTransient(err) ? retryLater() : err;
-        });
+      // Every record logged while the mutation is handled names it and its client (task 3.3.8).
+      const { result, touched } = await withLogContext(
+        { clientId: req.clientId, mutationId: m.id, mutation: m.name },
+        () =>
+          this.db
+            .tx((c) => this.applyOne(c, signedIn, req.clientId, m))
+            // A transient failure is a 503: this mutation was not applied, the ones before it were, and
+            // the client's retry gets those answered as duplicates.
+            .catch((err: unknown) => {
+              throw isTransient(err) ? retryLater() : err;
+            })
+            .then((outcome) => {
+              this.logOutcome(outcome.result);
+              return outcome;
+            }),
+      );
       if (touched.length > 0) this.streams.notify(touched);
       results.push(result);
     }
@@ -187,10 +197,7 @@ export class PushService {
       } else {
         // The same mutation would fail the same way on every retry (a defect of the mutator or of the
         // data, not of the moment): it is rejected, so the queue behind it moves on.
-        this.logger.error(
-          `Mutation ${m.id} (${m.name}) of client ${clientId} failed`,
-          err instanceof Error ? err.stack : String(err),
-        );
+        this.logger.error({ event: 'mutation.failed', err }, 'A mutation failed and is rejected as INTERNAL');
         result = rejected(m.id, { code: 'INTERNAL', message: 'The server could not apply this mutation' });
       }
     }
@@ -213,8 +220,23 @@ export class PushService {
 
   /** A request under another user's client id: logged as a security event (without any secret), refused. */
   private refuse(user: AuthUser, clientId: ClientId): ProblemException {
-    this.logger.warn(`User ${user.id} was refused client ${clientId}, which belongs to another user`);
+    this.logger.warn(
+      { event: 'client.refused', userId: user.id, clientId },
+      'A user was refused a client id that belongs to another user',
+    );
     return clientForbidden(clientId);
+  }
+
+  /** One record per handled mutation: rejections at info, the rest at debug (the client and id come from the context). */
+  private logOutcome(result: MutationResult): void {
+    if (result.status === 'rejected') {
+      this.logger.log({ event: 'mutation.rejected', code: result.code }, 'A mutation was rejected');
+    } else {
+      this.logger.debug(
+        { event: `mutation.${result.status}` },
+        `A mutation was ${result.status === 'applied' ? 'applied' : 'answered as a copy'}`,
+      );
+    }
   }
 
   /**

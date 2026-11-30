@@ -32,7 +32,7 @@ describeWithDb('HTTP headers', () => {
     expect(res.headers['content-security-policy']).not.toContain('upgrade-insecure-requests');
   });
 
-  it('lets the configured origin read answers, with Retry-After exposed', async () => {
+  it('lets the configured origin read answers, with Retry-After and X-Request-Id exposed', async () => {
     const preflight = await http()
       .options('/sync/pull')
       .set('Origin', WEB)
@@ -42,7 +42,9 @@ describeWithDb('HTTP headers', () => {
     expect(preflight.headers['access-control-allow-origin']).toBe(WEB);
     const res = await http().get('/health').set('Origin', WEB);
     expect(res.headers['access-control-allow-origin']).toBe(WEB);
-    expect(res.headers['access-control-expose-headers']).toBe('Retry-After');
+    expect(res.headers['access-control-expose-headers']).toBe('Retry-After,X-Request-Id');
+    // Every answer names the request, so a user or a support desk can point at its log records.
+    expect(res.headers['x-request-id']).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
     expect(res.headers['access-control-allow-credentials']).toBeUndefined();
   });
 

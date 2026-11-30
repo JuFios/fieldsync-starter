@@ -72,7 +72,7 @@ export class GcService implements OnModuleInit, OnModuleDestroy {
       () => {
         // A run that takes longer than the interval is not started twice, and none starts on shutdown.
         if (this.running || this.stopping) return;
-        void this.collect().catch((e: Error) => this.logger.error(e.message));
+        void this.collect().catch((err: unknown) => this.logger.error({ event: 'gc.failed', err }, 'A GC run failed'));
       },
       this.config.get('GC_INTERVAL_MS', { infer: true }),
     );
@@ -135,7 +135,8 @@ export class GcService implements OnModuleInit, OnModuleDestroy {
     }
     if (total.log + total.results > 0) {
       this.logger.log(
-        `Removed ${total.log} change-log entries and ${total.results} mutation results; the log now starts after version ${total.floor}`,
+        { event: 'gc.collected', entries: total.log, results: total.results, floor: total.floor },
+        'The GC removed change-log entries and mutation results',
       );
     }
     return total;

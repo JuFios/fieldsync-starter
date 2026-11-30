@@ -82,8 +82,8 @@ describe('StreamService', () => {
       await jest.advanceTimersByTimeAsync(0);
       expect({ completed, failed, count: streams.count }).toEqual({ completed: true, failed: [], count: 0 });
       expect(logged).toHaveBeenCalledWith(
-        'A notification stream failed: relation does not exist',
-        expect.stringContaining('relation does not exist'),
+        { event: 'stream.failed', err: expect.objectContaining({ message: 'relation does not exist' }) },
+        'A notification stream failed',
       );
       logged.mockRestore();
     });
@@ -202,8 +202,8 @@ describe('StreamService', () => {
       await jest.advanceTimersByTimeAsync(HEARTBEAT_MS);
       expect(l.completed).toBe(true);
       expect(logged).toHaveBeenCalledWith(
-        'A notification stream could not check its access: connection lost',
-        expect.any(String),
+        { event: 'stream.access_check_failed', err: expect.objectContaining({ message: 'connection lost' }) },
+        'A notification stream could not check its access',
       );
       logged.mockRestore();
     });
