@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
   MAX_DESCRIPTION_LENGTH,
@@ -236,6 +236,46 @@ describe('the ticket card', () => {
       description: 'Valve replaced',
       base: { title: 'Pump', description: 'Leaks' },
     });
+  });
+
+  it('treats a title of only spaces as missing, and points it out only after a save is tried', async () => {
+    const server = new FakeServer();
+    server.put('ticket', ticket(T, 'Pump'));
+    const storage = new MemoryStorage();
+    const client = clientOf(server, storage);
+    await client.sync();
+    server.online = false;
+    const user = userEvent.setup();
+    render(<TicketCard client={client} id={T} />);
+    await user.clear(screen.getByLabelText('Title'));
+    await user.type(screen.getByLabelText('Title'), '   ');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('A ticket needs a title');
+    expect((await storage.loadQueue()).pending).toHaveLength(0);
+
+    // Saved, then edited again: clearing the title is not an error until the next save.
+    await user.type(screen.getByLabelText('Title'), 'Valve');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(async () => expect((await storage.loadQueue()).pending).toHaveLength(1));
+    await user.clear(screen.getByLabelText('Title'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('keeps an edit with characters the server cannot store as a draft, and says so', async () => {
+    const server = new FakeServer();
+    server.put('ticket', ticket(T, 'Pump'));
+    const storage = new MemoryStorage();
+    const client = clientOf(server, storage);
+    await client.sync();
+    const user = userEvent.setup();
+    render(<TicketCard client={client} id={T} />);
+    // A NUL character: Postgres stores none in text.
+    await user.type(screen.getByLabelText('Description'), 'Valve');
+    fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Valve\u0000 replaced' } });
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('cannot be stored');
+    expect((await storage.loadQueue()).pending).toHaveLength(0);
+    expect(screen.getByLabelText('Description')).toHaveValue('Valve\u0000 replaced');
   });
 
   it('lets no text field take more than the server stores', async () => {

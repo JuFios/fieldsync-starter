@@ -1154,8 +1154,9 @@ that fails to render shows an error boundary (`error.tsx`, `global-error.tsx`) t
 are kept. The status line shows the indicator (3.3.3) and the number of queued changes, with what
 the state means; `update-required` comes with a button that takes the new version.
 
-**Edits.** The form does not queue an edit the server would refuse for its values: a cleared title
-is pointed out and the draft is kept (queued, the edit would be refused and the form would show the
+**Edits.** The form does not queue an edit the server would refuse for its values: a title that is
+empty or only spaces (as for a new ticket) and text with characters Postgres cannot store
+(`isStorableText` in `sync-core`, the check its mutators use) are pointed out and the draft is kept (queued, the edit would be refused and the form would show the
 stored ticket again, losing what was typed). Text fields take no more than the server stores
 (`MAX_TITLE_LENGTH`, `MAX_DESCRIPTION_LENGTH`, `MAX_PART_NAME_LENGTH` in `sync-core`, which its
 mutators use too).
@@ -1193,8 +1194,8 @@ none on a client replaced by another.
 
 **Evidence.** Web unit tests (`apps/web/test`): every rejection code and its actions, the panel with
 two rejections of one mutation id, an action stored atomically and a failed one kept, list and card
-states, an edit that sends only the changed fields, an edit with an empty title kept as a draft, the
-field limits, the listener counts. E2e: `offline-shell.spec.ts`
+states, an edit that sends only the changed fields, an edit with an empty title or unstorable text kept
+as a draft, the field limits, the listener counts. E2e: `offline-shell.spec.ts`
 (cold start offline: list, card, a ticket created offline, a reload of its card; a status conflict
 between two devices with its explanation and an action), `app-update.spec.ts` (a reload while the
 new version waits keeps the old one; a page of the first visit reloads into the new one), and the existing

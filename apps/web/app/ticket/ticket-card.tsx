@@ -6,6 +6,7 @@ import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import {
   ALLOWED_TRANSITIONS,
+  isStorableText,
   MAX_DESCRIPTION_LENGTH,
   MAX_PART_NAME_LENGTH,
   MAX_PART_QUANTITY,
@@ -24,25 +25,37 @@ import { Waiting } from '../ui';
 
 const text = (value: unknown) => (typeof value === 'string' ? value : '');
 
+/** Why an edit would be refused for its values. */
+type EditProblem = 'title' | 'unstorable';
+
+function problemOf(typed: { title: string; description: string }): EditProblem | null {
+  if (typed.title.trim() === '') return 'title';
+  if (!isStorableText(typed.title) || !isStorableText(typed.description)) return 'unstorable';
+  return null;
+}
+
 /**
  * The editable fields. Until the user changes one, the form shows the stored ticket as it is now;
  * from the first change on, what they saw then is the base of their edit, so a field someone else
  * changed meanwhile is refused with both values (FIELD_CONFLICT) instead of being overwritten, and
  * only the fields the user changed are sent. The draft is kept until the edit is stored.
  *
- * An edit the server would refuse for its values is not queued: an empty title is pointed out and the
- * draft stays (queued, it would be refused, and the form would show the stored ticket again, losing
- * what was typed). The fields take no more than the server stores.
+ * An edit the server would refuse for its values is not queued: a title that is empty (or only spaces,
+ * as a new ticket's) and text with characters the server cannot store are pointed out, and the draft
+ * stays. Queued, the edit would be refused and the form would show the stored ticket again, losing
+ * what was typed. The fields take no more than the server stores.
  */
 function EditForm({ client, ticket }: { client: SyncClient; ticket: Row }) {
   const stored = { title: text(ticket.title), description: text(ticket.description) };
   const [draft, setDraft] = useState<{ base: typeof stored; typed: typeof stored } | null>(null);
   const [saving, setSaving] = useState(false);
   const [refused, setRefused] = useState(false);
-  // Whether the user tried to save: from then on an empty title is pointed out, until it is filled.
-  const [tried, setTried] = useState(false);
+  // Why the last save was not queued; pointed out while it still holds, until a save is queued or
+  // the draft discarded.
+  const [problem, setProblem] = useState<EditProblem | null>(null);
   const shown = draft?.typed ?? stored;
-  const titleMissing = tried && shown.title === '';
+  const titleMissing = problem === 'title' && problemOf(shown) === 'title';
+  const unstorable = problem === 'unstorable' && problemOf(shown) === 'unstorable';
 
   const change = (field: keyof typeof stored, value: string) =>
     setDraft((current) => {
@@ -52,10 +65,9 @@ function EditForm({ client, ticket }: { client: SyncClient; ticket: Row }) {
 
   const save = () => {
     if (!draft) return;
-    if (draft.typed.title === '') {
-      setTried(true);
-      return;
-    }
+    const found = problemOf(draft.typed);
+    setProblem(found);
+    if (found) return;
     const args = ticketEdit({ id: text(ticket.id), siteId: text(ticket.siteId) }, draft.base, draft.typed);
     if (!args) {
       setDraft(null);
@@ -113,8 +125,21 @@ function EditForm({ client, ticket }: { client: SyncClient; ticket: Row }) {
             The edit could not be stored on this device.
           </p>
         )}
+        {unstorable && (
+          <p role="alert" className="mr-auto text-sm text-rose-600">
+            The text has characters that cannot be stored: nothing was saved, and what you typed is kept.
+          </p>
+        )}
         {draft && (
-          <button type="button" className="btn btn-ghost" onClick={() => setDraft(null)} disabled={saving}>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => {
+              setDraft(null);
+              setProblem(null);
+            }}
+            disabled={saving}
+          >
             Discard changes
           </button>
         )}

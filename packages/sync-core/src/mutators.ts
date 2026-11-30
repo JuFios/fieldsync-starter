@@ -99,12 +99,16 @@ function stepsFrom(status: unknown): readonly TicketStatus[] {
 }
 
 /**
- * Rejects strings Postgres cannot store, so the client rejects them exactly like the server would:
- * NUL is not allowed in text or jsonb, and neither is an unpaired UTF-16 surrogate (a string that is
- * not well-formed, see `String.prototype.isWellFormed`).
+ * Whether Postgres can store a string: NUL is not allowed in text or jsonb, and neither is an unpaired
+ * UTF-16 surrogate (a string that is not well-formed, see `String.prototype.isWellFormed`). Forms
+ * check it before queueing; the mutators refuse such strings exactly like the server would.
  */
+export function isStorableText(value: string): boolean {
+  return !value.includes('\u0000') && value.isWellFormed();
+}
+
 function storable(value: string, field: string): string {
-  if (value.includes('\u0000') || !value.isWellFormed()) {
+  if (!isStorableText(value)) {
     throw new MutationRejected('BAD_ARGS', `${field} contains characters that cannot be stored`);
   }
   return value;
