@@ -1,0 +1,71 @@
+import { randomUUID } from 'node:crypto';
+import type { Page } from '@playwright/test';
+import { TicketsPage } from './support/tickets-page';
+import { expect, test } from './support/world';
+
+/**
+ * Collects the page's Content-Security-Policy violations: the policy allows this origin's
+ * stylesheets only (`style-src 'self'`), so a style the app sets inline would show up here.
+ */
+async function recordViolations(page: Page): Promise<() => Promise<string[]>> {
+  await page.addInitScript(() => {
+    const seen: string[] = [];
+    (window as unknown as { cspViolations: string[] }).cspViolations = seen;
+    document.addEventListener('securitypolicyviolation', (e) => seen.push(`${e.violatedDirective}: ${e.blockedURI}`));
+  });
+  return () => page.evaluate(() => (window as unknown as { cspViolations: string[] }).cspViolations);
+}
+
+/** Whether the app's stylesheet and its own copy of the Inter font are applied to the page. */
+async function expectStyled(page: Page): Promise<void> {
+  const createButton = page.getByRole('button', { name: 'Create' });
+  // The accent of the primary button comes from the stylesheet (Tailwind's indigo-600).
+  await expect(createButton).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(page.locator('body')).toHaveCSS('font-family', /Inter/);
+  // next/font serves the font with the app's files (its fallback is a local font): Inter itself is loaded.
+  const interLoaded = await page.evaluate(async () => {
+    await document.fonts.ready;
+    return [...document.fonts].some(
+      (f) => /Inter/.test(f.family) && !/Fallback/.test(f.family) && f.status === 'loaded',
+    );
+  });
+  expect(interLoaded).toBe(true);
+}
+
+test.describe('the look of the app', () => {
+  test('is styled under the Content-Security-Policy, online and from a cold start offline', async ({
+    browser,
+    world,
+  }) => {
+    const site = await world.site('Styles');
+    const tech = await world.technician(site);
+    const context = await browser.newContext();
+    try {
+      const app = new TicketsPage(await context.newPage());
+      const violations = await recordViolations(app.page);
+      await app.signIn(tech.token);
+      await app.expectSynced();
+      const title = `Styled ${randomUUID().slice(0, 8)}`;
+      await app.create(title, site);
+      await app.expectSynced();
+      await expectStyled(app.page);
+      await app.ticket(title).click();
+      await expect(app.page.getByRole('heading', { level: 1, name: title })).toBeVisible();
+      expect(await violations()).toEqual([]);
+      await app.page.evaluate(async () => {
+        await navigator.serviceWorker.ready;
+      });
+      await app.page.close();
+
+      // The stylesheet and the font come from the service worker's cache when nothing comes from the network.
+      await context.setOffline(true);
+      const cold = new TicketsPage(await context.newPage());
+      const coldViolations = await recordViolations(cold.page);
+      await cold.open();
+      await expectStyled(cold.page);
+      expect(await coldViolations()).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+});
