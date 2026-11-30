@@ -4,6 +4,7 @@
 // Next.js 14 supports by default (Safari 12+, Chrome 64+) may lack. Next.js does not polyfill it, so
 // the specific polyfill is imported here, before the sync client is created.
 import 'core-js/stable/string/is-well-formed';
+import { ArrowRight, LogOut, RotateCw, Sparkles, TriangleAlert } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   BrowserSession,
@@ -22,6 +23,7 @@ import {
 } from '@fieldsync/sync-core';
 import { useAppUpdate } from './use-app-update';
 import { ClientContext, ReloadContext } from './sync-context';
+import { Brand, CenteredCard, Page, Waiting } from './ui';
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
 
@@ -243,62 +245,106 @@ export function Providers({ children }: { children: ReactNode }) {
 
   const { update, reload } = useAppUpdate();
   const reloadButton = (
-    <button type="button" onClick={() => void reload()}>
+    <button type="button" className="btn btn-primary" onClick={() => void reload()}>
+      <RotateCw aria-hidden="true" />
       Reload
     </button>
   );
 
   if (problem !== null) {
     return (
-      <div role="alert">
-        <p>{PROBLEMS[problem]}</p>
-        {problem !== 'storage' && problem !== 'blocked' && reloadButton}
-      </div>
+      <CenteredCard>
+        <div role="alert" className="space-y-5">
+          <span aria-hidden="true" className="grid size-10 place-items-center rounded-full bg-amber-50 text-amber-600">
+            <TriangleAlert className="size-5" />
+          </span>
+          <p className="text-sm leading-relaxed text-zinc-700">{PROBLEMS[problem]}</p>
+          {problem !== 'storage' && problem !== 'blocked' && reloadButton}
+        </div>
+      </CenteredCard>
     );
   }
-  if (session === undefined) return <p aria-live="polite">Starting FieldSync…</p>;
+  if (session === undefined) {
+    return (
+      <CenteredCard>
+        <Waiting>Starting FieldSync…</Waiting>
+      </CenteredCard>
+    );
+  }
   if (session === null) {
     return (
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          const value = new FormData(e.currentTarget).get('token');
-          if (typeof value === 'string' && value) {
-            // Someone signed in in another tab meanwhile: that session is taken up, not replaced (one
-            // session per browser, see above).
-            const stored = sessionAfter(left.current, sessions().current());
-            left.current = null;
-            setSession(stored ?? sessions().signIn(value));
-          }
-        }}
-      >
-        <h1>FieldSync</h1>
-        <p>Enter an access token (demo: admin-token, tech-a-token, tech-b-token).</p>
-        <label>
-          Access token <input name="token" placeholder="token" autoComplete="off" />
-        </label>{' '}
-        <button type="submit">Sign in</button>
-      </form>
+      <CenteredCard>
+        <form
+          className="space-y-6"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const value = new FormData(e.currentTarget).get('token');
+            if (typeof value === 'string' && value) {
+              // Someone signed in in another tab meanwhile: that session is taken up, not replaced (one
+              // session per browser, see above).
+              const stored = sessionAfter(left.current, sessions().current());
+              left.current = null;
+              setSession(stored ?? sessions().signIn(value));
+            }
+          }}
+        >
+          <div className="space-y-3">
+            <Brand large />
+            <h1 className="text-2xl font-semibold tracking-tight">FieldSync</h1>
+            <p className="text-sm leading-relaxed text-zinc-500">
+              Enter an access token (demo: admin-token, tech-a-token, tech-b-token).
+            </p>
+          </div>
+          <label className="block">
+            <span className="field-label">Access token</span>
+            <input name="token" placeholder="token" autoComplete="off" className="field" />
+          </label>
+          <button type="submit" className="btn btn-primary w-full">
+            Sign in
+            <ArrowRight aria-hidden="true" />
+          </button>
+        </form>
+      </CenteredCard>
     );
   }
 
   return (
     <ReloadContext.Provider value={() => void reload()}>
       <ClientContext.Provider value={client}>
-        {update !== 'current' && (
-          <div aria-live="polite" style={{ background: '#eef4ff', padding: 8 }}>
-            {update === 'ready'
-              ? 'A new version of FieldSync is ready. '
-              : 'FieldSync was updated in another tab; this page still runs the previous version. '}
-            {reloadButton}
+        <header className="sticky top-0 z-10 border-b border-zinc-200/70 bg-white/80 backdrop-blur-md">
+          <div className="mx-auto flex h-14 w-full max-w-3xl items-center justify-between px-4 sm:px-6">
+            <span className="flex items-center gap-2.5 text-[15px] font-semibold tracking-tight">
+              <Brand />
+              FieldSync
+            </span>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={signOut}
+              disabled={client === null || signingOut}
+            >
+              <LogOut aria-hidden="true" />
+              {signingOut ? 'Signing out…' : 'Sign out'}
+            </button>
           </div>
-        )}
-        <div style={{ textAlign: 'right' }}>
-          <button type="button" onClick={signOut} disabled={client === null || signingOut}>
-            {signingOut ? 'Signing out…' : 'Sign out'}
-          </button>
-        </div>
-        {children}
+        </header>
+        <Page>
+          {update !== 'current' && (
+            <div
+              aria-live="polite"
+              className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 text-sm text-indigo-900"
+            >
+              <Sparkles aria-hidden="true" className="size-4 shrink-0 text-indigo-500" />
+              <span className="min-w-0 flex-1">
+                {update === 'ready'
+                  ? 'A new version of FieldSync is ready.'
+                  : 'FieldSync was updated in another tab; this page still runs the previous version.'}
+              </span>
+              {reloadButton}
+            </div>
+          )}
+          {children}
+        </Page>
       </ClientContext.Provider>
     </ReloadContext.Provider>
   );

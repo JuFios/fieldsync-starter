@@ -1,0 +1,68 @@
+@import 'tailwindcss';
+
+/*
+ * The app's look: one light theme, zinc neutrals with an indigo accent, Inter as the text font.
+ * `@theme inline` points the sans family at the variable next/font sets on <html> (Tailwind "Theme
+ * variables": a theme variable that refers to another variable is declared inline).
+ */
+@theme inline {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    @apply min-h-dvh bg-zinc-50 font-sans text-zinc-900 antialiased;
+  }
+
+  /* Tailwind v4 gives buttons the default cursor (as browsers do); the app's buttons point. */
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-indigo-500;
+  }
+}
+
+@layer components {
+  .card {
+    @apply rounded-2xl border border-zinc-200/80 bg-white shadow-sm shadow-zinc-900/[0.03];
+  }
+
+  .field-label {
+    @apply mb-1.5 block text-xs font-medium tracking-wide text-zinc-500;
+  }
+
+  .field {
+    @apply block w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-900 shadow-xs transition placeholder:text-zinc-400 focus:border-indigo-400 focus:ring-4 focus:ring-indigo-500/10 focus:outline-none disabled:bg-zinc-50 disabled:text-zinc-500;
+  }
+
+  .btn {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-medium whitespace-nowrap transition select-none disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0;
+  }
+
+  .btn-primary {
+    @apply bg-indigo-600 text-white shadow-sm shadow-indigo-600/20 hover:bg-indigo-500 active:bg-indigo-700;
+  }
+
+  .btn-secondary {
+    @apply border border-zinc-200 bg-white text-zinc-700 shadow-xs hover:border-zinc-300 hover:bg-zinc-50 active:bg-zinc-100;
+  }
+
+  .btn-ghost {
+    @apply text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 active:bg-zinc-200/70;
+  }
+
+  .btn-sm {
+    @apply rounded-md px-2.5 py-1.5 text-xs [&_svg]:size-3.5;
+  }
+
+  .btn-icon {
+    @apply size-8 rounded-md p-0;
+  }
+}

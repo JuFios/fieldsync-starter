@@ -1,5 +1,6 @@
 'use client';
 
+import { TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
 import type { RejectedMutation, Row, SyncClient } from '@fieldsync/sync-core';
 import { describeRejection, type RejectionAction } from './rejections';
@@ -45,22 +46,36 @@ export function RejectionsPanel({ client, ticketId }: { client: SyncClient; tick
   return (
     <section
       aria-labelledby="rejections-heading"
-      style={{ border: '1px solid #e0b4b4', padding: 12, margin: '12px 0' }}
+      className="card mb-6 overflow-hidden border-rose-200/80 ring-4 ring-rose-500/5"
     >
-      <h2 id="rejections-heading" style={{ fontSize: 16, marginTop: 0 }}>
+      <h2
+        id="rejections-heading"
+        className="flex items-center gap-2 border-b border-rose-100 bg-rose-50/70 px-4 py-3 text-sm font-semibold text-rose-800 sm:px-5"
+      >
+        <TriangleAlert aria-hidden="true" className="size-4 shrink-0 text-rose-500" />
         Changes the server refused
       </h2>
-      {failed && <p role="alert">{failed}</p>}
-      <ul style={{ paddingLeft: 16 }}>
+      {failed && (
+        <p role="alert" className="border-b border-rose-100 px-4 py-2.5 text-sm text-rose-700 sm:px-5">
+          {failed}
+        </p>
+      )}
+      <ul className="divide-y divide-zinc-100">
         {rejections.map((r) => {
           const shown = describeRejection(r, { view, sites, newId: () => crypto.randomUUID() });
           return (
-            <li key={r.seq} style={{ marginBottom: 8 }}>
-              <strong>{shown.title}</strong>
-              <p style={{ margin: '4px 0' }}>{shown.explanation}</p>
-              <div role="group" aria-label={`What to do about: ${shown.title}`} style={{ display: 'flex', gap: 8 }}>
+            <li key={r.seq} className="space-y-1.5 px-4 py-4 sm:px-5">
+              <strong className="block text-sm font-semibold text-zinc-900">{shown.title}</strong>
+              <p className="text-sm leading-relaxed text-zinc-600">{shown.explanation}</p>
+              <div role="group" aria-label={`What to do about: ${shown.title}`} className="flex flex-wrap gap-2 pt-1.5">
                 {shown.actions.map((action) => (
-                  <button key={action.label} type="button" disabled={busy !== null} onClick={() => act(r, action)}>
+                  <button
+                    key={action.label}
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={busy !== null}
+                    onClick={() => act(r, action)}
+                  >
                     {action.label}
                   </button>
                 ))}

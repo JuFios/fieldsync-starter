@@ -1,6 +1,18 @@
 'use client';
 
 import type { SyncClient, SyncIndicator } from '@fieldsync/sync-core';
+import {
+  CircleArrowUp,
+  CloudCheck,
+  CloudOff,
+  CloudUpload,
+  HardDrive,
+  KeyRound,
+  LoaderCircle,
+  RotateCw,
+  TriangleAlert,
+  type LucideIcon,
+} from 'lucide-react';
 import { useAppReload, useSyncState } from './sync-context';
 
 /** The indicator (task 3.3.3) in words, and what it means for the user's changes. */
@@ -27,23 +39,42 @@ export const INDICATOR_TEXT: Readonly<Record<SyncIndicator, { label: string; hin
   },
 };
 
+/** How each indicator looks: an icon and a colour that tell the state before the words do. */
+const INDICATOR_LOOK: Readonly<Record<SyncIndicator, { icon: LucideIcon; tone: string; spin?: boolean }>> = {
+  synced: { icon: CloudCheck, tone: 'bg-emerald-50 text-emerald-700 ring-emerald-600/15' },
+  pending: { icon: CloudUpload, tone: 'bg-amber-50 text-amber-800 ring-amber-600/20' },
+  offline: { icon: CloudOff, tone: 'bg-zinc-100 text-zinc-700 ring-zinc-500/15' },
+  rejected: { icon: TriangleAlert, tone: 'bg-rose-50 text-rose-700 ring-rose-600/15' },
+  loading: { icon: LoaderCircle, tone: 'bg-sky-50 text-sky-700 ring-sky-600/15', spin: true },
+  error: { icon: HardDrive, tone: 'bg-rose-50 text-rose-700 ring-rose-600/15' },
+  'update-required': { icon: CircleArrowUp, tone: 'bg-indigo-50 text-indigo-700 ring-indigo-600/15' },
+  unauthorized: { icon: KeyRound, tone: 'bg-rose-50 text-rose-700 ring-rose-600/15' },
+};
+
 /**
  * The status line: the indicator and how many changes wait, announced politely as it changes
- * (`role="status"`), with what it means below it.
+ * (`role="status"`), with what it means next to it.
  */
 export function StatusBar({ client }: { client: SyncClient }) {
   useSyncState(client);
   const reload = useAppReload();
   const indicator = client.indicator;
   const { label, hint } = INDICATOR_TEXT[indicator];
+  const { icon: Icon, tone, spin } = INDICATOR_LOOK[indicator];
   return (
-    <div style={{ fontSize: 13, color: '#444', margin: '8px 0 12px' }}>
-      <div role="status" data-indicator={indicator}>
+    <div className="mb-6 flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
+      <div
+        role="status"
+        data-indicator={indicator}
+        className={`inline-flex w-fit max-w-full items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ring-1 ring-inset ${tone}`}
+      >
+        <Icon aria-hidden="true" className={`size-3.5 shrink-0${spin ? ' animate-spin' : ''}`} />
         {label} · {client.pendingCount} pending
       </div>
-      <div>{hint}</div>
+      <p className="text-xs leading-relaxed text-zinc-500">{hint}</p>
       {indicator === 'update-required' && (
-        <button type="button" onClick={reload}>
+        <button type="button" className="btn btn-primary btn-sm w-fit" onClick={reload}>
+          <RotateCw aria-hidden="true" />
           Update and reload
         </button>
       )}

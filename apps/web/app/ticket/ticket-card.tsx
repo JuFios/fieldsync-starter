@@ -1,5 +1,6 @@
 'use client';
 
+import { Minus, Package, Plus } from 'lucide-react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
@@ -13,8 +14,10 @@ import {
 } from '@fieldsync/sync-core';
 import { RejectionsPanel } from '../rejections-panel';
 import { isStatus, statusWord } from '../rejections';
+import { StatusBadge } from '../status-badge';
 import { StatusBar } from '../status-bar';
 import { useSyncClient, useSyncState } from '../sync-context';
+import { Waiting } from '../ui';
 
 const text = (value: unknown) => (typeof value === 'string' ? value : '');
 
@@ -57,33 +60,38 @@ function EditForm({ client, ticket }: { client: SyncClient; ticket: Row }) {
   };
 
   return (
-    <section aria-label="Edit ticket">
-      <label>
-        Title
-        <br />
-        <input value={shown.title} onChange={(e) => change('title', e.target.value)} />
-      </label>
-      <br />
-      <label>
-        Description
-        <br />
-        <textarea
-          value={shown.description}
-          onChange={(e) => change('description', e.target.value)}
-          rows={4}
-          cols={50}
-        />
-      </label>
-      <br />
-      <button type="button" onClick={save} disabled={!draft || saving}>
-        Save
-      </button>
-      {draft && (
-        <button type="button" onClick={() => setDraft(null)} disabled={saving}>
-          Discard changes
+    <section aria-label="Edit ticket" className="card p-5">
+      <h2 className="mb-4 text-sm font-semibold text-zinc-900">Details</h2>
+      <div className="space-y-4">
+        <label className="block">
+          <span className="field-label">Title</span>
+          <input value={shown.title} onChange={(e) => change('title', e.target.value)} className="field" />
+        </label>
+        <label className="block">
+          <span className="field-label">Description</span>
+          <textarea
+            value={shown.description}
+            onChange={(e) => change('description', e.target.value)}
+            rows={4}
+            className="field resize-y"
+          />
+        </label>
+      </div>
+      <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+        {refused && (
+          <p role="alert" className="mr-auto text-sm text-rose-600">
+            The edit could not be stored on this device.
+          </p>
+        )}
+        {draft && (
+          <button type="button" className="btn btn-ghost" onClick={() => setDraft(null)} disabled={saving}>
+            Discard changes
+          </button>
+        )}
+        <button type="button" className="btn btn-primary" onClick={save} disabled={!draft || saving}>
+          Save
         </button>
-      )}
-      {refused && <p role="alert">The edit could not be stored on this device.</p>}
+      </div>
     </section>
   );
 }
@@ -98,40 +106,51 @@ function Parts({ client, ticket }: { client: SyncClient; ticket: Row }) {
     void client.mutate(mutator, args).catch(() => undefined);
 
   return (
-    <section aria-labelledby="parts-heading">
-      <h2 id="parts-heading">Parts</h2>
+    <section aria-labelledby="parts-heading" className="card overflow-hidden">
+      <h2 id="parts-heading" className="px-5 pt-5 pb-3 text-sm font-semibold text-zinc-900">
+        Parts
+      </h2>
       {parts.length === 0 ? (
-        <p>No parts yet.</p>
+        <p className="px-5 pb-4 text-sm text-zinc-500">No parts yet.</p>
       ) : (
-        <ul>
+        <ul className="divide-y divide-zinc-100 border-y border-zinc-100">
           {parts.map((p) => {
             const quantity = typeof p.quantity === 'number' ? p.quantity : 0;
             const label = text(p.name);
             return (
-              <li key={text(p.id)}>
-                {label} × {quantity}{' '}
-                <button
-                  type="button"
-                  aria-label={`One more ${label}`}
-                  disabled={quantity >= MAX_PART_QUANTITY}
-                  onClick={() => send('part.adjust', { id: p.id, siteId, delta: 1 })}
-                >
-                  +
-                </button>
-                <button
-                  type="button"
-                  aria-label={`One less ${label}`}
-                  disabled={quantity <= 0}
-                  onClick={() => send('part.adjust', { id: p.id, siteId, delta: -1 })}
-                >
-                  −
-                </button>
+              <li key={text(p.id)} className="flex items-center gap-3 px-5 py-2.5">
+                <Package aria-hidden="true" className="size-4 shrink-0 text-zinc-400" />
+                <span className="min-w-0 flex-1 truncate text-sm text-zinc-800">
+                  {label} <span className="text-zinc-400">×</span>{' '}
+                  <span className="font-medium tabular-nums">{quantity}</span>
+                </span>{' '}
+                <span className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm btn-icon"
+                    aria-label={`One more ${label}`}
+                    disabled={quantity >= MAX_PART_QUANTITY}
+                    onClick={() => send('part.adjust', { id: p.id, siteId, delta: 1 })}
+                  >
+                    <Plus aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm btn-icon"
+                    aria-label={`One less ${label}`}
+                    disabled={quantity <= 0}
+                    onClick={() => send('part.adjust', { id: p.id, siteId, delta: -1 })}
+                  >
+                    <Minus aria-hidden="true" />
+                  </button>
+                </span>
               </li>
             );
           })}
         </ul>
       )}
       <form
+        className="flex gap-2 bg-zinc-50/60 px-5 py-4"
         onSubmit={(e) => {
           e.preventDefault();
           const typed = name.trim();
@@ -142,10 +161,14 @@ function Parts({ client, ticket }: { client: SyncClient; ticket: Row }) {
             .catch(() => setName((current) => (current === '' ? typed : current)));
         }}
       >
-        <label>
-          Part name <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Part name" />
-        </label>{' '}
-        <button type="submit">Add part</button>
+        <label className="min-w-0 flex-1">
+          <span className="sr-only">Part name</span>
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Part name" className="field" />
+        </label>
+        <button type="submit" className="btn btn-secondary">
+          <Plus aria-hidden="true" />
+          Add part
+        </button>
       </form>
     </section>
   );
@@ -154,25 +177,31 @@ function Parts({ client, ticket }: { client: SyncClient; ticket: Row }) {
 function Status({ client, ticket }: { client: SyncClient; ticket: Row }) {
   const status = ticket.status;
   const steps = isStatus(status) ? ALLOWED_TRANSITIONS[status] : [];
+  // The heading reads "Status: in progress": the word, then the status as a pill.
   return (
-    <section aria-labelledby="status-heading">
-      <h2 id="status-heading">Status: {statusWord(status)}</h2>
+    <section aria-labelledby="status-heading" className="card p-5">
+      <h2 id="status-heading" className="text-sm font-semibold text-zinc-900">
+        Status: <StatusBadge status={status} />
+      </h2>
       {steps.length === 0 ? (
-        <p>No further step from here.</p>
+        <p className="mt-3 text-sm text-zinc-500">No further step from here.</p>
       ) : (
-        steps.map((to) => (
-          <button
-            key={to}
-            type="button"
-            onClick={() =>
-              void client
-                .mutate('ticket.setStatus', { id: ticket.id, siteId: ticket.siteId, from: status, to })
-                .catch(() => undefined)
-            }
-          >
-            {`Set to ${statusWord(to)}`}
-          </button>
-        ))
+        <div className="mt-4 flex flex-wrap gap-2">
+          {steps.map((to) => (
+            <button
+              key={to}
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() =>
+                void client
+                  .mutate('ticket.setStatus', { id: ticket.id, siteId: ticket.siteId, from: status, to })
+                  .catch(() => undefined)
+              }
+            >
+              {`Set to ${statusWord(to)}`}
+            </button>
+          ))}
+        </div>
       )}
     </section>
   );
@@ -181,23 +210,30 @@ function Status({ client, ticket }: { client: SyncClient; ticket: Row }) {
 /** One ticket, read from this device: it opens offline, also a ticket created offline. */
 export function TicketCard({ client, id }: { client: SyncClient; id: string | null }) {
   useSyncState(client);
-  const back = <Link href="/">← All tickets</Link>;
+  const back = (
+    <Link
+      href="/"
+      className="inline-flex items-center gap-1 rounded-md text-sm font-medium text-zinc-500 transition hover:text-zinc-900"
+    >
+      ← All tickets
+    </Link>
+  );
   if (!id) {
-    return <p>No ticket was chosen. {back}</p>;
+    return <p className="card px-5 py-4 text-sm text-zinc-600">No ticket was chosen. {back}</p>;
   }
   const ticket = client.view().get(`ticket/${id}`);
   if (!ticket) {
     return (
       <>
-        {back}
+        <div className="mb-5">{back}</div>
         <StatusBar client={client} />
         {client.loaded ? (
-          <p>
+          <p className="card mb-6 px-5 py-4 text-sm leading-relaxed text-zinc-600">
             This ticket is not on this device: it was deleted, moved to a site you cannot access, or your access to its
             site was revoked.
           </p>
         ) : (
-          <p aria-live="polite">Loading the ticket…</p>
+          <Waiting>Loading the ticket…</Waiting>
         )}
         <RejectionsPanel client={client} ticketId={id} />
       </>
@@ -205,13 +241,15 @@ export function TicketCard({ client, id }: { client: SyncClient; id: string | nu
   }
   return (
     <>
-      {back}
-      <h1>{text(ticket.title)}</h1>
+      <div className="mb-5">{back}</div>
+      <h1 className="mb-3 text-2xl font-semibold tracking-tight break-words sm:text-3xl">{text(ticket.title)}</h1>
       <StatusBar client={client} />
       <RejectionsPanel client={client} ticketId={id} />
-      <EditForm key={id} client={client} ticket={ticket} />
-      <Status client={client} ticket={ticket} />
-      <Parts client={client} ticket={ticket} />
+      <div className="space-y-6">
+        <EditForm key={id} client={client} ticket={ticket} />
+        <Status client={client} ticket={ticket} />
+        <Parts client={client} ticket={ticket} />
+      </div>
     </>
   );
 }
@@ -224,6 +262,6 @@ export function TicketCard({ client, id }: { client: SyncClient; id: string | nu
 export function TicketScreen() {
   const id = useSearchParams().get('id');
   const client = useSyncClient();
-  if (!client) return <p aria-live="polite">Opening the data on this device…</p>;
+  if (!client) return <Waiting>Opening the data on this device…</Waiting>;
   return <TicketCard client={client} id={id} />;
 }
