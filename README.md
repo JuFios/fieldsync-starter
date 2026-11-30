@@ -2124,17 +2124,18 @@ Postgres 16.16 in Docker; clients, both servers and the database on the same mac
 | Convergence after the actions stopped | 3.0 s | 2.9 s | 3.4 s |
 | Run's own process: CPU; event-loop delay p99, max | 87 % of a core; 110, 206 ms | 90 %; 121, 328 ms | 89 %; 87, 1036 ms |
 
-A snapshot on every client's first start, no 410: a run is shorter than the retention (resets are
-exercised by the simulation and `log-compaction.spec.ts`).
+Full reloads are the snapshots of the clients' first starts, no 410: a run is shorter than the
+retention (resets are exercised by the simulation and `log-compaction.spec.ts`). The server counts
+each first page of a snapshot it serves, so a client that loses the answer (offline, or its instance
+killed) and asks again counts twice, and the count can exceed the clients (251 in run 1).
 
 **Reading the latency.** The server's part is steady from run to run: 95 % of the pokes go out
 within 374 to 444 ms of the commit. The end-to-end figures add the writer's push (a mutation waits
 for a running sync of its client), the reader's pull and its storing, all done by 250 clients on one
 thread of one process that uses close to a whole core. That thread's queueing is part of every
 end-to-end figure, and it varies with the machine: the steady p95 was 893 and 916 ms in two runs and
-1953 ms in the third, where the run's own event loop once stalled for a second. In five earlier runs
-on the same machine, with other work on it, the steady p95 was 1.3 to 1.9 s while the server's p95
-stayed under 480 ms. This is why the run asserts no latency: a threshold on these figures would
+1953 ms in the third, where the run's own event loop once stalled for a second, while the server's
+p95 stayed under 450 ms in all three. This is why the run asserts no latency: a threshold on these figures would
 judge the machine and the harness as much as the system. Spreading the clients over worker threads
 or machines would measure the system alone; the task asks for the numbers, not for an objective, so
 this was not done (see [Limitations](#limitations--what-wed-do-differently)). Failures and
