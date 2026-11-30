@@ -1117,12 +1117,13 @@ every ticket, `/ticket?id=…` (a static export has no dynamic route without `ge
 Next.js "Static Exports"), which also opens a ticket created offline; old `/tickets/<id>` links are
 redirected by nginx. The image serves the export with OWASP's security headers and a
 Content-Security-Policy that allows the build's inline scripts by hash only
-(`apps/web/scripts/csp-script-hashes.mjs`), `no-cache` for pages and the service worker, and
+(`apps/web/scripts/csp-script-hashes.mjs`) and styles from the app's own stylesheets only
+(`style-src 'self'`), `no-cache` for pages and the service worker, and
 `immutable` for the hashed scripts.
 
 **Offline shell.** A service worker built with Serwist (`@serwist/next` 9) precaches the pages
-(`/`, `/ticket`, `/404`), the payloads Next.js fetches between them and the hashed scripts of the
-build, nothing else: no route caches responses at run time, so no answer of the API, and no data of
+(`/`, `/ticket`, `/404`), the payloads Next.js fetches between them and the hashed scripts,
+stylesheets and font files of the build, nothing else: no route caches responses at run time, so no answer of the API, and no data of
 any site, is kept outside the user's IndexedDB database. Serwist's default runtime caching is not used
 for that reason. After the first visit the list and every card open without a network, from a cold
 start too (e2e `offline-shell.spec.ts`).
@@ -1134,6 +1135,15 @@ controls), so no page runs scripts of two builds; a tab that sees another tab ta
 the new version says so. The previous build's cache is removed once the new one is active. The queue
 and the rest of the data are in IndexedDB and are not touched (e2e `app-update.spec.ts`: a change
 made with the old version is still queued after the update).
+
+**Look.** One light theme: zinc neutrals, an indigo accent, cards on a quiet background, a layout
+that fits a phone. Styles are Tailwind CSS v4, compiled at build time into one stylesheet (Tailwind
+"Install with Next.js"; it needs Safari 16.4, Chrome 111 or Firefox 128, Tailwind "Compatibility").
+The text font is Inter through `next/font`, downloaded at build time and served with the app's files,
+so the browser asks no third party for it and the service worker keeps it for offline use; icons are
+`lucide-react` SVGs, hidden from screen readers next to the words they illustrate. The pages have no
+style attributes and no `<style>` elements, which lets the CSP refuse inline styles. The status
+line, ticket statuses and rejections carry colour and an icon, never colour alone: the words stay.
 
 **States.** Before anyone is signed in: "Starting", then the sign-in form. The app: the storage
 cannot be used (private mode), another tab keeps an older local schema open, the data is newer than
@@ -1181,10 +1191,10 @@ states, an edit that sends only the changed fields, the listener counts. E2e: `o
 (cold start offline: list, card, a ticket created offline, a reload of its card; a status conflict
 between two devices with its explanation and an action), `app-update.spec.ts` (a reload while the
 new version waits keeps the old one; a page of the first visit reloads into the new one), and the existing
-suites, which now run against the served export.
+suites, which now run against the served export; `styles.spec.ts` (the stylesheet and Inter are
+applied without a CSP violation, online and from a cold start offline).
 
-**Limitations.** Inline styles are allowed by the CSP (`style-src 'unsafe-inline'`): the pages use
-style attributes, which a policy cannot allow by hash. Whether the browser keeps the data under
+**Limitations.** Whether the browser keeps the data under
 storage pressure (`navigator.storage.persist()`) is asked for and not shown: without it the browser
 may clear the site's data, the unsynced queue with it, when the device runs out of space. Links of
 the original app (`/tickets/<id>`) are redirected by the server only: offline they do not open.
