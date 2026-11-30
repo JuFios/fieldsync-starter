@@ -69,6 +69,14 @@ export class SnapshotService {
   page(user: AuthUser, query: SnapshotQuery): Promise<SnapshotPage> {
     return this.db
       .tx((c) => this.read(c, user, query), { isolation: 'REPEATABLE READ', readOnly: true })
+      .then((page) => {
+        // A first page of all the user's sites, once read, starts a full reload: a new client, or
+        // one after a reset (task 3.3.8). A client loading only sites it was granted asks for those.
+        if (query.watermark === undefined && query.after === undefined && query.sites === undefined) {
+          this.metrics.snapshots.inc();
+        }
+        return page;
+      })
       .catch((err: unknown) => {
         throw isTransient(err) ? retryLater() : err;
       });
@@ -89,11 +97,6 @@ export class SnapshotService {
     if (watermark > head) {
       this.metrics.resets.inc({ route: 'snapshot', reason: 'ahead_of_head' });
       throw aheadOfLog(floor, head);
-    }
-    // A first page of all the user's sites starts a full reload: a new client, or one after a reset
-    // (task 3.3.8). A client loading only sites it was granted asks for those (`sites`).
-    if (query.watermark === undefined && query.after === undefined && query.sites === undefined) {
-      this.metrics.snapshots.inc();
     }
 
     const sites = await this.access.sites(c, user);

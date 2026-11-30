@@ -1,9 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import { asMutationId, type Mutation, type PushResponse } from '@fieldsync/sync-core';
+import {
+  asMutationId,
+  PROTOCOL_HEADER,
+  PROTOCOL_VERSION,
+  type Mutation,
+  type PushResponse,
+} from '@fieldsync/sync-core';
 import { precondition } from '@fieldsync/test-kit';
 import { GcService } from '../../src/gc.service';
 import { MetricsServer } from '../../src/metrics';
 import type { TestUser } from '../support/fixtures';
+import { startApp } from '../support/app';
 import { describeWithDb, useIntegration } from '../support/integration';
 import { eventually, listenOnLoopback, openStream } from '../support/stream';
 
@@ -241,4 +248,68 @@ describeWithDb('metrics', () => {
     expect([...seriesOf(text)].filter((series) => !baseline.has(series))).toEqual([]);
     expect(seen.filter((value) => text.includes(value))).toEqual([]);
   });
+});
+
+/** A server with one pooled connection, which a request blocked on a lock holds. */
+describeWithDb('metrics while the database pool is exhausted', () => {
+  const ctx = useIntegration();
+
+  it('answers a scrape within its time limit, counts an aborted request, and keeps the figures', async () => {
+    const server = await startApp(ctx.database.url, { DB_POOL_MAX: '1', DB_LOCK_TIMEOUT_MS: '20000' });
+    const holder = await ctx.db.connect();
+    try {
+      const site = await ctx.fixtures.site();
+      const tech = await ctx.fixtures.technician(site);
+      const port = await listenOnLoopback(server.app);
+      const metricsPort = server.app.get(MetricsServer).port;
+      const scrape = async () => (await fetch(`http://127.0.0.1:${metricsPort}/metrics`)).text();
+      const before = await scrape();
+
+      // A push that waits for a lock holds the only pooled connection; its client gives up.
+      await holder.query('BEGIN');
+      await holder.query('LOCK TABLE clients IN ACCESS EXCLUSIVE MODE');
+      const giveUp = new AbortController();
+      const push = fetch(`http://127.0.0.1:${port}/sync/push`, {
+        method: 'POST',
+        signal: giveUp.signal,
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${tech.token}`,
+          [PROTOCOL_HEADER]: String(PROTOCOL_VERSION),
+        },
+        body: JSON.stringify({ clientId: randomUUID(), mutations: [] }),
+      }).catch(() => undefined);
+      await eventually(async () => {
+        const { rows } = await ctx.db.query<{ waiting: number }>(
+          `SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+        );
+        return (rows[0]?.waiting ?? 0) > 0;
+      }, 5_000);
+
+      const started = Date.now();
+      const during = await scrape();
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(valueOf(during, 'fieldsync_metrics_collect_errors_total', { source: 'database' })).toBe(
+        (valueOf(before, 'fieldsync_metrics_collect_errors_total', { source: 'database' }) ?? 0) + 1,
+      );
+      expect(valueOf(during, 'fieldsync_change_log_head_version')).toBe(
+        valueOf(before, 'fieldsync_change_log_head_version'),
+      );
+      expect(valueOf(during, 'fieldsync_db_pool_connections', { state: 'waiting' })).toBeGreaterThanOrEqual(1);
+
+      giveUp.abort();
+      await push;
+      const aborted = { route: '/sync/push', method: 'POST', status_class: 'aborted' };
+      expect(
+        await eventually(
+          async () => valueOf(await scrape(), 'fieldsync_http_request_duration_seconds_count', aborted) === 1,
+          3_000,
+        ),
+      ).toBe(true);
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      holder.release();
+      await server.close();
+    }
+  }, 30_000);
 });

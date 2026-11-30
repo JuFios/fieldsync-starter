@@ -97,14 +97,25 @@ describeWithDb('health', () => {
   it('is not ready while it does not listen for changes', async () => {
     const listener = ctx.server.app.get(ChangeListener);
     expect(await eventually(() => listener.listening, 5_000)).toBe(true);
-    await ctx.db.query(
-      `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-        WHERE datname = current_database() AND application_name = 'fieldsync-server-listen'`,
-    );
-    expect(await eventually(() => !listener.listening, 2_000)).toBe(true);
-    const answer = await ready();
-    // It may already listen again; if not, the listener is the one check down.
-    if (answer.status === 503) expect(downOf(answer.body)).toEqual(['listener']);
+    // The database ends the listening session and accepts no new one for a while, so the listener
+    // cannot connect again before the probe; the server's open pooled sessions stay.
+    const name = new URL(ctx.database.url).pathname.slice(1);
+    await withMaintenanceClient((c) => c.query(`ALTER DATABASE ${quoteIdent(name)} WITH ALLOW_CONNECTIONS false`));
+    try {
+      await withMaintenanceClient((c) =>
+        c.query(
+          `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+            WHERE datname = $1 AND application_name = 'fieldsync-server-listen'`,
+          [name],
+        ),
+      );
+      expect(await eventually(() => !listener.listening, 2_000)).toBe(true);
+      const answer = await ready();
+      expect(answer.status).toBe(503);
+      expect(downOf(answer.body)).toContain('listener');
+    } finally {
+      await withMaintenanceClient((c) => c.query(`ALTER DATABASE ${quoteIdent(name)} WITH ALLOW_CONNECTIONS true`));
+    }
     expect(await eventually(isReady, 15_000)).toBe(true);
   }, 20_000);
 

@@ -2219,7 +2219,7 @@ series).
 | `fieldsync_change_log_head_version`, `…_floor_version`, `fieldsync_change_log_bytes` | gauge | | The log's version range, and its size with its indexes |
 | `fieldsync_resets_total` | counter | `route`: pull, snapshot; `reason`: below_floor, ahead_of_head | Task 3.3.8: full reloads the server asked for (410 `RESET_REQUIRED`) |
 | `fieldsync_snapshots_started_total` | counter | | Full snapshots started: new clients and clients after a reset |
-| `fieldsync_http_request_duration_seconds` | histogram | `route` (template), `method`, `status_class` | Request durations, streams excluded (their duration is the connection's) |
+| `fieldsync_http_request_duration_seconds` | histogram | `route` (template), `method`, `status_class` (`2xx` … `5xx`, `aborted` when the connection closed before the answer) | Request durations, streams excluded (their duration is the connection's) |
 | `fieldsync_db_pool_connections` | gauge | `state`: total, idle, waiting | The instance's database pool |
 | `fieldsync_table_dead_tuples` | gauge | `table`: log_head, log_floor, change_log, clients, mutation_results | Dead rows of the tables every write updates or the GC deletes from (`pg_stat_user_tables`) |
 | `fieldsync_db_oldest_xmin_age_seconds` | gauge | | Age of the oldest transaction of the database that holds back vacuum (`backend_xmin`) |
@@ -2230,8 +2230,10 @@ series).
 
 The figures from the database are read by one read-only query per scrape with a 2-second statement
 timeout; when the database does not answer, the scrape still succeeds with the other figures and
-counts the failure. They are the same on every instance: aggregate them with `max`, the counters
-with `sum`. Without the `pg_read_all_stats` role, `pg_stat_activity` shows the server only its own
+counts the failure (the time limit covers the wait for a pooled connection too). They are the same
+on every instance: aggregate them with `max`, the counters with `sum`. The two delays compare a time
+taken on the instance that applied the change with one taken on the instance that delivers it, so
+they assume the hosts' clocks are synchronized (NTP); a negative difference counts as zero. Without the `pg_read_all_stats` role, `pg_stat_activity` shows the server only its own
 sessions, so the oldest transaction is then among those. `metrics.spec.ts` moves each metric with the
 event it counts.
 

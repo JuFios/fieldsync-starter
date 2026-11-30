@@ -84,7 +84,7 @@ export class Metrics {
 
   readonly httpDuration = new Histogram({
     name: 'fieldsync_http_request_duration_seconds',
-    help: 'Duration of HTTP requests (notification streams excluded), by route template, method and status class',
+    help: 'Duration of HTTP requests (notification streams excluded), by route template, method and status class (aborted: the connection closed before the answer)',
     labelNames: ['route', 'method', 'status_class'] as const,
     buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10],
     registers: [this.registry],
@@ -228,15 +228,22 @@ export class Metrics {
   httpMiddleware(): (req: Request, res: Response, next: NextFunction) => void {
     return (req, res, next) => {
       const end = this.httpDuration.startTimer();
-      res.once('finish', () => {
+      let timed = false;
+      // Once per request: when the answer is sent ('finish'), or when the connection closes before
+      // that ('close' alone), as for a client that gave up waiting, which is counted as `aborted`.
+      const observe = () => {
+        if (timed) return;
+        timed = true;
         const route: unknown = (req.route as { path?: unknown } | undefined)?.path;
         if (route === '/sync/stream') return;
         end({
           route: typeof route === 'string' ? route : 'unmatched',
           method: req.method,
-          status_class: `${Math.floor(res.statusCode / 100)}xx`,
+          status_class: res.writableFinished ? `${Math.floor(res.statusCode / 100)}xx` : 'aborted',
         });
-      });
+      };
+      res.once('finish', observe);
+      res.once('close', observe);
       next();
     };
   }
@@ -255,20 +262,40 @@ export class Metrics {
     return this.stats;
   }
 
+  /**
+   * The figures, or undefined when they cannot be read within STATS_TIMEOUT_MS: the time bounds the
+   * wait for a pooled connection as well (an exhausted pool queues without a limit), not only the
+   * query, so a scrape answers even then.
+   */
   private async readStats(): Promise<DatabaseStats | undefined> {
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('the figures of the database took too long')), STATS_TIMEOUT_MS);
+    });
     try {
-      return await this.db.tx(
-        async (c) => {
-          await c.query(`SET LOCAL statement_timeout = ${STATS_TIMEOUT_MS}`);
-          const { rows } = await c.query<{
-            head: string;
-            floor: string;
-            log_bytes: string;
-            queue: number;
-            xmin_age: number;
-            dead: Record<string, number> | null;
-          }>(
-            `SELECT h.version AS head, f.version AS floor,
+      return await Promise.race([this.queryStats(), timeout]);
+    } catch {
+      // The other metrics are still served; the figures of the database keep their last values.
+      this.collectErrors.inc({ source: 'database' });
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private queryStats(): Promise<DatabaseStats | undefined> {
+    return this.db.tx(
+      async (c) => {
+        await c.query(`SET LOCAL statement_timeout = ${STATS_TIMEOUT_MS}`);
+        const { rows } = await c.query<{
+          head: string;
+          floor: string;
+          log_bytes: string;
+          queue: number;
+          xmin_age: number;
+          dead: Record<string, number> | null;
+        }>(
+          `SELECT h.version AS head, f.version AS floor,
                     pg_total_relation_size('change_log') AS log_bytes,
                     pg_notification_queue_usage() AS queue,
                     (SELECT coalesce(max(extract(epoch FROM now() - xact_start)), 0)::float8
@@ -278,26 +305,21 @@ export class Metrics {
                     (SELECT json_object_agg(relname, n_dead_tup)
                        FROM pg_stat_user_tables WHERE relname = ANY($1::text[])) AS dead
                FROM log_head h, log_floor f WHERE h.id = 1 AND f.id = 1`,
-            [WATCHED_TABLES],
-          );
-          const row = rows[0];
-          if (row === undefined) return undefined;
-          return {
-            head: Number(row.head),
-            floor: Number(row.floor),
-            logBytes: Number(row.log_bytes),
-            queueUsage: Number(row.queue),
-            oldestXminSeconds: Number(row.xmin_age),
-            deadTuples: row.dead ?? {},
-          };
-        },
-        { readOnly: true },
-      );
-    } catch {
-      // The other metrics are still served; the figures of the database keep their last values.
-      this.collectErrors.inc({ source: 'database' });
-      return undefined;
-    }
+          [WATCHED_TABLES],
+        );
+        const row = rows[0];
+        if (row === undefined) return undefined;
+        return {
+          head: Number(row.head),
+          floor: Number(row.floor),
+          logBytes: Number(row.log_bytes),
+          queueUsage: Number(row.queue),
+          oldestXminSeconds: Number(row.xmin_age),
+          deadTuples: row.dead ?? {},
+        };
+      },
+      { readOnly: true },
+    );
   }
 }
 
@@ -342,6 +364,9 @@ export class MetricsServer implements OnApplicationBootstrap, OnModuleDestroy {
       server.once('error', reject);
       server.listen(port, host, () => {
         server.off('error', reject);
+        // A later failure of the endpoint (running out of file descriptors) is logged; without a
+        // listener the event would end the process.
+        server.on('error', (err) => this.logger.error({ event: 'metrics.failed', err }, 'The metrics endpoint failed'));
         resolve();
       });
     });

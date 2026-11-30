@@ -65,6 +65,13 @@ export class PullService {
   pull(user: AuthUser, cursor: number, limit: number, clientId?: ClientId): Promise<PullResponse> {
     return this.db
       .tx((c) => this.page(c, user, cursor, limit, clientId), { isolation: 'REPEATABLE READ', readOnly: true })
+      .then(({ response, writtenAt }) => {
+        // Task 3.3.8: the time from each change being written to a client receiving it, once the
+        // page is read (`created_at` comes from the Clock of the instance that applied the change).
+        const now = this.clock.now().getTime();
+        for (const at of writtenAt) this.metrics.changeDelivery.observe(Math.max(0, now - at) / 1000);
+        return response;
+      })
       .catch((err: unknown) => {
         throw isTransient(err) ? retryLater() : err;
       });
@@ -76,7 +83,7 @@ export class PullService {
     cursor: number,
     limit: number,
     clientId?: ClientId,
-  ): Promise<PullResponse> {
+  ): Promise<{ response: PullResponse; writtenAt: number[] }> {
     const ends = await c.query<{ head: string; floor: string }>(
       `SELECT h.version AS head, f.version AS floor FROM log_head h, log_floor f WHERE h.id = 1 AND f.id = 1`,
     );
@@ -98,10 +105,6 @@ export class PullService {
     const { rows } = await c.query<LogRow>(PULL_PAGE_SQL, [cursor, headVersion, sites, limit + 1]);
     const hasMore = rows.length > limit;
     const page = rows.slice(0, limit);
-    // Task 3.3.8: the time from each change being written (the same clock stamped it) to a client
-    // receiving it.
-    const now = this.clock.now().getTime();
-    for (const r of page) this.metrics.changeDelivery.observe(Math.max(0, now - r.created_at.getTime()) / 1000);
     const changes: Change[] = page.map((r) => ({
       version: asVersion(Number(r.version)),
       entity: r.entity,
@@ -130,14 +133,17 @@ export class PullService {
     }
 
     return {
-      changes,
-      // A page with more after it is full, so it has a last change.
-      nextCursor: hasMore ? (changes.at(-1)?.version ?? asVersion(cursor)) : asVersion(headVersion),
-      hasMore,
-      lastMutationId,
-      head: asVersion(headVersion),
-      // From this snapshot too: the client drops sites missing here and loads new ones (3.3.4).
-      sites,
+      response: {
+        changes,
+        // A page with more after it is full, so it has a last change.
+        nextCursor: hasMore ? (changes.at(-1)?.version ?? asVersion(cursor)) : asVersion(headVersion),
+        hasMore,
+        lastMutationId,
+        head: asVersion(headVersion),
+        // From this snapshot too: the client drops sites missing here and loads new ones (3.3.4).
+        sites,
+      },
+      writtenAt: page.map((r) => r.created_at.getTime()),
     };
   }
 }
