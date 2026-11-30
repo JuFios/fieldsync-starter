@@ -8,6 +8,8 @@ import {
   TransportError,
 } from '@fieldsync/sync-core';
 import { RejectionsPanel } from '../app/rejections-panel';
+import { StatusBar } from '../app/status-bar';
+import { RenewContext, type RenewOutcome } from '../app/sync-context';
 import { TicketCard } from '../app/ticket/ticket-card';
 import { NewTicketForm, TicketList } from '../app/tickets';
 import { CLIENT, clientOf, FakeServer, NORTH, ticket } from './support';
@@ -376,5 +378,65 @@ describe('the ticket card', () => {
       description: 'Fixed',
       base: { description: 'Leaks' },
     });
+  });
+});
+
+describe('signing in again', () => {
+  async function refusedClient() {
+    const server = new FakeServer();
+    const refusal = new TransportError(401, 'UNAUTHORIZED', 'refused');
+    jest.spyOn(server, 'snapshot').mockRejectedValue(refusal);
+    jest.spyOn(server, 'pull').mockRejectedValue(refusal);
+    const client = clientOf(server);
+    await client.ready;
+    await act(() => client.sync());
+    expect(client.indicator).toBe('unauthorized');
+    return client;
+  }
+
+  it('is offered once the server refuses the token, and sends the new one, trimmed', async () => {
+    const client = await refusedClient();
+    const renew = jest.fn((_token: string) => Promise.resolve<RenewOutcome>('renewed'));
+    render(
+      <RenewContext.Provider value={renew}>
+        <StatusBar client={client} />
+      </RenewContext.Provider>,
+    );
+    const form = screen.getByRole('form', { name: 'Sign in again' });
+    await userEvent.type(within(form).getByLabelText('New access token'), '  new-token ');
+    await userEvent.click(within(form).getByRole('button', { name: 'Sign in again' }));
+    await waitFor(() => expect(renew).toHaveBeenCalledWith('new-token'));
+    expect(within(form).getByLabelText('New access token')).toHaveValue('');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['refused', /does not accept this token either/],
+    ['other-user', /signs in another user/],
+    ['unknown-user', /cannot tell whose data/],
+    ['failed', /could not be checked/],
+  ] as const)(
+    'says why a token that is %s does not sign the user in again, keeping what was typed',
+    async (outcome, why) => {
+      const client = await refusedClient();
+      render(
+        <RenewContext.Provider value={() => Promise.resolve(outcome)}>
+          <StatusBar client={client} />
+        </RenewContext.Provider>,
+      );
+      const input = screen.getByLabelText('New access token');
+      await userEvent.type(input, 'some-token');
+      await userEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent(why);
+      expect(input).toHaveValue('some-token');
+    },
+  );
+
+  it('is not offered while the token is accepted', async () => {
+    const client = clientOf(new FakeServer());
+    await client.ready;
+    await act(() => client.sync());
+    render(<StatusBar client={client} />);
+    expect(screen.queryByRole('form', { name: 'Sign in again' })).not.toBeInTheDocument();
   });
 });

@@ -394,6 +394,31 @@ test('says the token is not accepted, instead of offline, and keeps a change mad
     const status = page.getByRole('status');
     await expect(status).toContainText('not signed in: the server does not accept this token');
     await expect(status).toContainText('1 pending');
+
+    // Signing in again keeps the change: a token of another user is refused, the user's new one
+    // sends it, in this tab and in another one of the same session.
+    const second = new TicketsPage(await context.newPage());
+    await second.open();
+    await expect(second.status).toContainText('not signed in');
+    const someoneElse = await world.technician(site);
+    const form = page.getByRole('form', { name: 'Sign in again' });
+    await form.getByLabel('New access token').fill(someoneElse.token);
+    await form.getByRole('button', { name: 'Sign in again' }).click();
+    await expect(form.getByRole('alert')).toContainText('This token signs in another user');
+    await expect(status).toContainText('1 pending');
+
+    const renewed = `renewed-${tech.id}`;
+    await db.query(`UPDATE users SET token_hash = sha256(convert_to($2, 'UTF8')) WHERE id = $1`, [tech.id, renewed]);
+    await form.getByLabel('New access token').fill(renewed);
+    await form.getByRole('button', { name: 'Sign in again' }).click();
+    await app.expectSynced();
+    await expect(app.ticket('Typed anyway')).toBeVisible();
+    await second.expectSynced();
+    await expect(second.ticket('Typed anyway')).toBeVisible();
+    const { rows } = await db.query(`SELECT 1 FROM entities WHERE data->>'title' = 'Typed anyway' AND site_id = $1`, [
+      site,
+    ]);
+    expect(rows).toHaveLength(1);
   } finally {
     await context.close();
   }

@@ -1,4 +1,12 @@
-import { BrowserSession, isSessionId, sessionAfter, type Session, type SessionId } from '../src';
+import {
+  BrowserSession,
+  databaseNameFor,
+  databaseOf,
+  isSessionId,
+  sessionAfter,
+  type Session,
+  type SessionId,
+} from '../src';
 
 /** `localStorage` as one tab reads it. */
 function memoryStorage() {
@@ -52,6 +60,39 @@ describe('BrowserSession', () => {
     expect(new BrowserSession(storage).current()).toEqual({ token: 'tech-a-token', id: null });
     storage.setItem('fs_session', 'edited by hand');
     expect(new BrowserSession(storage).current()).toEqual({ token: 'tech-a-token', id: null });
+  });
+
+  it('renews a session with a new token and id, keeping the database of the one it replaces', async () => {
+    const storage = memoryStorage();
+    let n = 0;
+    const sessions = new BrowserSession(storage, () => id((n += 1)));
+    const first = sessions.signIn('old-token');
+    const database = await databaseOf(first);
+    expect(database).toBe(await databaseNameFor('old-token'));
+
+    const renewed = sessions.renew('new-token', database);
+    expect(renewed).toEqual({ token: 'new-token', id: id(2), database });
+    expect(sessions.current()).toEqual(renewed);
+    await expect(databaseOf(renewed)).resolves.toBe(database);
+    // It is another sign-in: a tab that left the first one takes it up.
+    expect(sessionAfter(first, sessions.current())).toEqual(renewed);
+
+    // A fresh sign-in uses the database of its own token again.
+    expect(sessions.signIn('other-token')).toEqual({ token: 'other-token', id: id(3) });
+    sessions.renew('new-token', database);
+    sessions.signOut();
+    expect(storage.data.size).toBe(0);
+  });
+
+  it('renews only into a client database, and ignores a stored name that is not one', async () => {
+    const storage = memoryStorage();
+    const sessions = new BrowserSession(storage, () => id(1));
+    expect(() => sessions.renew('new-token', 'other-app-db')).toThrow(RangeError);
+    expect(storage.data.size).toBe(0);
+    sessions.signIn('tech-a-token');
+    storage.setItem('fs_database', 'other-app-db');
+    expect(sessions.current()).toEqual({ token: 'tech-a-token', id: id(1) });
+    await expect(databaseOf({ token: 'tech-a-token', id: id(1) })).resolves.toBe(await databaseNameFor('tech-a-token'));
   });
 });
 

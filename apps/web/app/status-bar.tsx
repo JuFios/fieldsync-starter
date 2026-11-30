@@ -13,6 +13,7 @@ import {
   TriangleAlert,
   type LucideIcon,
 } from 'lucide-react';
+import { RenewForm } from './renew-form';
 import { useAppReload, useSyncState } from './sync-context';
 
 /** The indicator (task 3.3.3) in words, and what it means for the user's changes. */
@@ -34,8 +35,8 @@ export const INDICATOR_TEXT: Readonly<Record<SyncIndicator, { label: string; hin
     hint: 'The server needs a newer FieldSync. Your changes are kept and sent after the update.',
   },
   unauthorized: {
-    label: 'not signed in: the server does not accept this token; sign out and sign in again',
-    hint: 'Your changes are kept on this device; signing out tells how many would be lost.',
+    label: 'not signed in: the server does not accept this token; sign in again',
+    hint: 'Your changes are kept on this device and sent once you sign in again with the token you were given.',
   },
 };
 
@@ -92,6 +93,7 @@ export function StatusBar({ client }: { client: SyncClient }) {
         {label} · {client.pendingCount} pending
       </div>
       <p className="text-xs leading-relaxed text-zinc-500">{hint}</p>
+      {indicator === 'unauthorized' && <RenewForm />}
       {indicator === 'update-required' && (
         <button type="button" className="btn btn-primary btn-sm w-fit" onClick={reload}>
           <RotateCw aria-hidden="true" />

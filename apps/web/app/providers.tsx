@@ -9,7 +9,8 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   BrowserSession,
   BrowserTabs,
-  databaseNameFor,
+  databaseOf,
+  DEFAULT_REQUEST_TIMEOUT_MS,
   deleteSyncDatabases,
   HttpTransport,
   IdbSyncStorage,
@@ -18,11 +19,13 @@ import {
   queueLockName,
   sessionAfter,
   SyncClient,
+  TransportError,
+  type Profile,
   type Session,
   type StorageClosedReason,
 } from '@fieldsync/sync-core';
 import { useAppUpdate } from './use-app-update';
-import { ClientContext, ReloadContext } from './sync-context';
+import { ClientContext, ReloadContext, RenewContext, type RenewOutcome } from './sync-context';
 import { Brand, CenteredCard, Page, Waiting } from './ui';
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001';
@@ -97,6 +100,21 @@ export function Providers({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('storage', onStorage);
   }, [session]);
 
+  // Another tab signed the user in again with a new token into the database this tab has open (see
+  // `renew`): this tab goes on with it too. Compared on the token as well as the id, since the
+  // other tab's writes to localStorage may be read in between.
+  useEffect(() => {
+    if (!session) return;
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea !== localStorage) return;
+      const stored = sessions().current();
+      if (stored?.database === undefined || stored.database !== opened.current?.name) return;
+      if (stored.id !== session.id || stored.token !== session.token) setSession(stored);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [session]);
+
   useEffect(() => {
     if (session === undefined) return;
     if (session === null) {
@@ -144,9 +162,10 @@ export function Providers({ children }: { children: ReactNode }) {
     };
     void (async () => {
       try {
-        // One database per user. Nothing of the original client's localStorage entries is taken (they
-        // may be another user's); they are removed once the database exists.
-        const name = await databaseNameFor(token);
+        // One database per user: the one this sign-in took over, or the one named after its token.
+        // Nothing of the original client's localStorage entries is taken (they may be another
+        // user's); they are removed once the database exists.
+        const name = await databaseOf(session);
         const storage = await IdbSyncStorage.open(name, {
           legacy: localStorageLegacy(localStorage),
           // Changes are queued holding the queue's lock shared, so signing out can count them for sure.
@@ -243,6 +262,41 @@ export function Providers({ children }: { children: ReactNode }) {
       .finally(() => setSigningOut(false));
   }, [session, signingOut]);
 
+  /**
+   * Signs the same user in again with a new token, into the database open now, so the changes queued
+   * in it are sent with the new token instead of being deleted by a sign-out. The token must sign in
+   * the user whose profile this database keeps (`/me`); a token of another user, or a database that
+   * never learned its user, is refused. The session is then renewed, which reopens the database with
+   * the new token here and in the other tabs.
+   */
+  const renew = useCallback(
+    async (token: string): Promise<RenewOutcome> => {
+      const current = opened.current;
+      if (!current || !session) return 'unavailable';
+      const known = current.client.profile;
+      if (known === null) return 'unknown-user';
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), DEFAULT_REQUEST_TIMEOUT_MS);
+      let profile: Profile;
+      try {
+        profile = await new HttpTransport(API, token).me({ signal: controller.signal });
+      } catch (err) {
+        return err instanceof TransportError && (err.status === 401 || err.status === 403) ? 'refused' : 'failed';
+      } finally {
+        clearTimeout(timer);
+      }
+      if (profile.id !== known.id) return 'other-user';
+      // Signed out, or signed in again in another tab, while the token was checked.
+      const stored = sessions().current();
+      if (opened.current !== current || stored?.token !== session.token || stored.id !== session.id) {
+        return 'unavailable';
+      }
+      setSession(sessions().renew(token, current.name));
+      return 'renewed';
+    },
+    [session],
+  );
+
   const { update, reload } = useAppUpdate();
   const reloadButton = (
     <button type="button" className="btn btn-primary" onClick={() => void reload()}>
@@ -310,42 +364,44 @@ export function Providers({ children }: { children: ReactNode }) {
 
   return (
     <ReloadContext.Provider value={() => void reload()}>
-      <ClientContext.Provider value={client}>
-        <header className="sticky top-0 z-10 border-b border-zinc-200/70 bg-white/80 backdrop-blur-md">
-          <div className="mx-auto flex h-14 w-full max-w-3xl items-center justify-between px-4 sm:px-6">
-            <span className="flex items-center gap-2.5 text-[15px] font-semibold tracking-tight">
-              <Brand />
-              FieldSync
-            </span>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={signOut}
-              disabled={client === null || signingOut}
-            >
-              <LogOut aria-hidden="true" />
-              {signingOut ? 'Signing out…' : 'Sign out'}
-            </button>
-          </div>
-        </header>
-        <Page>
-          {update !== 'current' && (
-            <div
-              aria-live="polite"
-              className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 text-sm text-indigo-900"
-            >
-              <Sparkles aria-hidden="true" className="size-4 shrink-0 text-indigo-500" />
-              <span className="min-w-0 flex-1">
-                {update === 'ready'
-                  ? 'A new version of FieldSync is ready.'
-                  : 'FieldSync was updated in another tab; this page still runs the previous version.'}
+      <RenewContext.Provider value={renew}>
+        <ClientContext.Provider value={client}>
+          <header className="sticky top-0 z-10 border-b border-zinc-200/70 bg-white/80 backdrop-blur-md">
+            <div className="mx-auto flex h-14 w-full max-w-3xl items-center justify-between px-4 sm:px-6">
+              <span className="flex items-center gap-2.5 text-[15px] font-semibold tracking-tight">
+                <Brand />
+                FieldSync
               </span>
-              {reloadButton}
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={signOut}
+                disabled={client === null || signingOut}
+              >
+                <LogOut aria-hidden="true" />
+                {signingOut ? 'Signing out…' : 'Sign out'}
+              </button>
             </div>
-          )}
-          {children}
-        </Page>
-      </ClientContext.Provider>
+          </header>
+          <Page>
+            {update !== 'current' && (
+              <div
+                aria-live="polite"
+                className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 text-sm text-indigo-900"
+              >
+                <Sparkles aria-hidden="true" className="size-4 shrink-0 text-indigo-500" />
+                <span className="min-w-0 flex-1">
+                  {update === 'ready'
+                    ? 'A new version of FieldSync is ready.'
+                    : 'FieldSync was updated in another tab; this page still runs the previous version.'}
+                </span>
+                {reloadButton}
+              </div>
+            )}
+            {children}
+          </Page>
+        </ClientContext.Provider>
+      </RenewContext.Provider>
     </ReloadContext.Provider>
   );
 }

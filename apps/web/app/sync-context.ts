@@ -17,6 +17,27 @@ export function useAppReload(): () => void {
   return useContext(ReloadContext);
 }
 
+/**
+ * How signing in again with a new token ended (see {@link RenewContext}): `renewed`, the session goes
+ * on with it; `refused`, the server does not accept it either; `other-user`, it signs in someone
+ * else, whose sign-in must not take this user's data; `unknown-user`, this device never learned whose
+ * data it holds, so no token can be matched to it; `failed`, the token could not be checked (no
+ * connection, or the server failed); `unavailable`, the session changed meanwhile.
+ */
+export type RenewOutcome = 'renewed' | 'refused' | 'other-user' | 'unknown-user' | 'failed' | 'unavailable';
+
+/**
+ * Signs the user in again with a new token (an administrator replaced theirs), keeping the data and
+ * the queued changes on this device. Given by the app's provider.
+ */
+export const RenewContext = createContext<(token: string) => Promise<RenewOutcome>>(() =>
+  Promise.resolve('unavailable'),
+);
+
+export function useRenew(): (token: string) => Promise<RenewOutcome> {
+  return useContext(RenewContext);
+}
+
 /** What {@link useSyncState} needs of a client. */
 export type Observable = Pick<SyncClient, 'subscribe' | 'snapshotVersion'>;
 

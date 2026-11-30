@@ -838,7 +838,8 @@ survive a reload.
 **Users of one browser.** With one database per user, a user who signs in after another neither sees
 the other's rows, which may belong to sites they have no access to, nor pushes under the other's
 client id. The name does not contain the token, and a first sign-in works offline (a user id from
-`/me` would need the network). Signing out, confirmed when changes are not synced, removes the token
+`/me` would need the network); a sign-in renewed with a replaced token keeps the database it had
+(see *Signing in again* below). Signing out, confirmed when changes are not synced, removes the token
 and deletes every FieldSync database; a start with nobody signed in deletes any left behind, and
 other tabs close on the deletion and show the sign-in form (e2e `user-switch.spec.ts`). Keeping a
 signed-out user's database would leave their data in the browser. What is not synced is counted in
@@ -927,9 +928,19 @@ process until the process manager kills it (Docker: after 10 s by default).
 rejections), plus `loading`, `error` (the storage refuses writes), `update-required` and
 `unauthorized`. A 401, or a 403 other than `CLIENT_FORBIDDEN`, is no network failure: the client
 shows `unauthorized`, keeps its queue, makes no request of its own (no retry timer, no stream
-reconnection) until a sync the user starts is accepted, and the web app says to sign in again:
+reconnection) until a sync the user starts is accepted, and the web app asks to sign in again:
 showing `offline` and retrying would wait for ever on a token that cannot sync (`credentials.spec.ts`,
-e2e "says the token is not accepted, instead of offline"). The pages get
+e2e "says the token is not accepted, instead of offline").
+
+*Signing in again.* An administrator who replaces a user's token must not cost the user what they
+queued offline, and signing out would delete it. So the status line offers to sign in again with the
+new token: the app asks `/me` with it and takes it only if it signs in the user whose profile the open
+database keeps (a token of another user, or a database that never learned its user, is refused with
+the reason; the other user signs in after signing out). The session is then renewed with the new
+token and the name of the database it keeps (`BrowserSession.renew`, `fs_database`); every tab of
+the session reopens that database with the new token and sends the queue (component tests,
+e2e "says the token is not accepted"). A fresh sign-in uses the database named after its token, as
+before. The pages get
 the client once it has loaded the stored state, so signing out can ask the queue; a change
 the browser refuses to store goes back into its form, to be saved again (e2e
 `offline-client.spec.ts`).

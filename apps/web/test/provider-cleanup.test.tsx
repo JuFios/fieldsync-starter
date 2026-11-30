@@ -35,7 +35,7 @@ jest.mock('@fieldsync/sync-core', () => {
   const actual = jest.requireActual<typeof SyncCore>('@fieldsync/sync-core');
   return {
     ...actual,
-    databaseNameFor: (token: string) => Promise.resolve(`db-${token}`),
+    databaseOf: (session: SyncCore.Session) => Promise.resolve(session.database ?? `db-${session.token}`),
     deleteSyncDatabases: () => Promise.resolve(true),
     HttpTransport: class {
       constructor(
