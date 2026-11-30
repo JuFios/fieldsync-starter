@@ -102,6 +102,7 @@ With `API_DOCS_ENABLED=true` the server describes its API at <http://localhost:3
 | `npm run test:sim` | The simulation corpus against the real server on Postgres (see [Simulation](#simulation)) | `DATABASE_URL` |
 | `npm run test:bench` | Push throughput through the change log's head (16 clients, 2000 mutations; `BENCH_CLIENTS`, `BENCH_MUTATIONS`): checks each mutation is applied once and prints mutations/s and latency percentiles; not part of `npm test` | `DATABASE_URL` |
 | `npm run sim -- --help` | Local simulation search over any number of scenarios, with shrinking (see [Simulation](#simulation)) | `DATABASE_URL` |
+| `npm run load` | The load scenario: 250 clients on two server instances with disconnections and failures, and the convergence check (`-- --profile smoke`: 200 clients, 20 s, as CI runs it; `-- --help`); see [Load test](#load-test) | `DATABASE_URL` |
 | `npm test` | Unit, integration and simulation tests; database suites are skipped (with a notice) without `DATABASE_URL` | |
 | `npm run test:e2e` | Playwright, Chromium, against the production builds (the web app in the nginx image the Docker image uses) | `npm run build`, `DATABASE_URL`, `npx playwright install chromium` once, Docker |
 | `scripts/docker-smoke.sh` | Builds the images, checks them (non-root, no `.env` files, resource limits) and starts the compose stack | Docker |
@@ -111,9 +112,10 @@ With `API_DOCS_ENABLED=true` the server describes its API at <http://localhost:3
 CI installs from the committed lockfile with `npm ci` (the original repository had none and ran
 `npm install`, so each run could resolve other versions), type-checks every package (the original
 `typecheck` skipped the web app), runs ESLint with type information and fails on warnings, and
-checks the formatting. Static checks with the unit tests and the build, the Postgres 16 suites
-(`REQUIRE_DB=1`), the simulation command on three operating systems, the e2e tests and the Docker
-check are separate jobs.
+checks the formatting. Static checks with the unit tests, the build and the alerting rules
+(`promtool`), the Postgres 16 suites (`REQUIRE_DB=1`) with the simulation corpus, the push benchmark
+and the smoke profile of the load test, the simulation command on three operating systems, the e2e
+tests and the Docker check are separate jobs.
 
 `DATABASE_URL` names a maintenance database, e.g.
 `postgres://fieldsync:fieldsync@localhost:5432/fieldsync` with `docker compose up -d postgres`.
@@ -208,7 +210,7 @@ A request over one of the request limits is answered 429 with the problem code
 2000 queued mutations and read a snapshot of a large site without a 429 (`rate-limit.spec.ts`).
 
 Docker compose reads `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `BIND_ADDRESS`,
-`POSTGRES_PORT`, `SERVER_PORT`, `WEB_PORT`, `SEED_DEMO`, `CORS_ORIGINS` (default: the web app's
+`POSTGRES_PORT`, `SERVER_PORT`, `WEB_PORT`, `SEED_DEMO`, `LOG_LEVEL`, `CORS_ORIGINS` (default: the web app's
 origin, `http://localhost:${WEB_PORT}`) and `NEXT_PUBLIC_API_URL` (all with defaults; see
 `.env.example`). Ports are published on `127.0.0.1` unless `BIND_ADDRESS` says
 otherwise, since the defaults include a well-known database password and demo tokens; the web
@@ -221,13 +223,95 @@ root `.env.example`.
 
 ## Architecture & data flow
 
-Not written yet: the diagram and its description are added once the delivery path (change-log
-ordering, notifications, snapshots) is final.
+One Postgres database holds the state and is the only shared component: any number of server
+instances serve any client, and none keeps state another one needs (request limits aside, see
+[Rate limiting](#rate-limiting)). A client talks to the server over three HTTP routes and one
+event stream:
+
+```mermaid
+flowchart LR
+  subgraph Browser["Browser (one leading tab per user)"]
+    UI["Action of the user"] --> Q["IndexedDB: queue + base state<br/>(one IDB transaction per write)"]
+    Q --> SC["SyncClient"]
+  end
+  SC -- "POST /sync/push (batch)" --> P
+  SC -- "GET /sync/pull?cursor" --> PL
+  SC -- "GET /sync/snapshot (pages)" --> SN
+  ST -- "SSE: ready, poke, heartbeat" --> SC
+  subgraph Server["Server instance (any of N)"]
+    P["PushService"]
+    PL["PullService"]
+    SN["SnapshotService"]
+    L["ChangeListener<br/>(LISTEN, own connection)"] --> ST["StreamService<br/>(local streams)"]
+    GC["GC (SKIP LOCKED)"]
+  end
+  subgraph DB["Postgres"]
+    TX["Transaction per mutation:<br/>lock client row, mutator in a savepoint,<br/>pg_notify per site, log_head + change_log<br/>+ result + last_mutation_id"]
+    LOG[("change_log, entities,<br/>mutation_results, log_floor")]
+  end
+  P --> TX --> LOG
+  TX -. "NOTIFY, delivered after COMMIT,<br/>in commit order" .-> L
+  PL -- "REPEATABLE READ, read-only:<br/>head, floor, page, lastMutationId" --> LOG
+  SN -- "REPEATABLE READ, read-only:<br/>keyset page + head" --> LOG
+  GC -- "short transactions:<br/>prefix of the log, floor" --> LOG
+```
+
+The path of one change, with the transaction boundaries and the places where it can fail:
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant W as Writer (tab + IndexedDB)
+  participant A as Instance A
+  participant DB as Postgres
+  participant B as Instance B
+  participant R as Reader (stream on B)
+  W->>W: mutate: apply optimistically, queue in IndexedDB (1)
+  W->>A: POST /sync/push (2)
+  rect rgb(235, 240, 250)
+  note over A,DB: one transaction per mutation (3)
+  A->>DB: lock the client row, check the id, mutator in a savepoint
+  A->>DB: pg_notify(site), then log_head + change_log + result + last_mutation_id
+  A->>DB: COMMIT
+  end
+  A-->>W: result per mutation (4)
+  DB-->>B: notification, after the commit (5)
+  B-->>R: poke (merged within 250 ms) (6)
+  R->>B: GET /sync/pull?cursor (7)
+  B->>DB: one read-only REPEATABLE READ transaction
+  B-->>R: changes, nextCursor, lastMutationId
+  R->>R: rebase the queue on the new base, store it in one IDB transaction (8)
+```
+
+| Step | What can fail | What happens |
+|---|---|---|
+| 1 | The tab closes or the device loses power | The mutation is in IndexedDB once `mutate` resolved; the next start pushes it ([3.3.3](#offline-first-client-333)) |
+| 2, 4 | The request or its answer is lost, duplicated or cut | The client sends the batch again; a copy is answered with the original result (effectively once, below) |
+| 3 | The server process dies, the connection drops, a lock wait times out | The transaction rolls back as a whole: no row, log entry, result or notification of it remains (`process-crash.spec.ts`); a transient failure is answered 503 with `Retry-After` |
+| 3 | The mutator refuses | The rejection is recorded in the same place in the order and the queue moves on ([3.3.1](#protocol-correctness-331)) |
+| 5 | B is not listening (its connection dropped, a failover) | B is not ready; once it listens again it pokes all of its streams, so every reader pulls (`two-instances.spec.ts`) |
+| 6 | The stream breaks or stays silent | The client reopens it with backoff; `ready` makes it pull ([3.3.3](#offline-first-client-333)) |
+| 7 | The cursor is below the collected part of the log, or ahead of the head after a restore | 410 `RESET_REQUIRED`: the client reloads from a snapshot ([3.3.6](#change-log-lifecycle-336)) |
+| 8 | The tab dies while storing | Base, cursor and queue are written in one IndexedDB transaction: before or after, never between |
+
+Pokes carry no data and correctness never depends on them; they only make a client pull sooner.
+What does depend on the database: the log head is a single row taken as the last statement of every
+mutation, so writes are serialized for the tail of each transaction, and the notification queue of
+Postgres must not fill up (see [Observability](#observability)).
 
 ## Guarantees
 
-Not written yet: the guarantee model is stated once ordering, idempotency and log compaction are
-in place.
+What holds, under which conditions, and what proves it.
+
+| Subject | Guarantee | Conditions | Where | Evidence |
+|---|---|---|---|---|
+| **Order of changes** | Every change gets a version, and versions become visible in commit order without gaps: a reader that has seen version *v* has seen every change up to *v*. A client applies changes in version order | Postgres with READ COMMITTED writers (the server's) | `finishMutation` (`log_head` as the last statement, locked until commit), `PullService` | `commit-order.spec.ts` (concurrent commits in any order), `pull-snapshot.spec.ts` |
+| **Delivery of changes** | **At least once and complete**: every change of a site the user can access reaches the client by pull, after any number of lost or repeated requests; applying a change twice is harmless (rows are replaced by key) | The client's cursor is at or above the log's floor; otherwise it is answered 410 and reloads from a snapshot, which with the log after its watermark gives the same state | `PullService`, `SnapshotService`, `log_floor` | `log-compaction.spec.ts`, `snapshot.spec.ts`, the simulation's convergence property on every profile |
+| **Notifications (pokes)** | **At most once per announcement, best effort**: sent only after the change committed, in commit order, to every instance's streams; merged within 250 ms; may be lost | Lost on a broken stream or a dropped listening connection; covered by `ready` on every (re)connected stream and a poke to every stream once an instance listens again | `announceChanges`, `ChangeListener`, `StreamService` | `two-instances.spec.ts`, `stream.spec.ts`, [Load test](#load-test) |
+| **Application of a mutation** | **Effectively once** = at-least-once sending + deduplication: a mutation is applied at most once however many copies arrive, at once or later, and every copy is answered with the original outcome; it is applied or rejected as a whole, never in part | The client keeps its queue (IndexedDB) and its client id; the outcome of a copy is kept for `MUTATION_RESULT_RETENTION_SECONDS` (after that, an applied copy is answered `duplicate`, and the client was reset long before); a retired client id applies nothing new (410 `CLIENT_RETIRED`) | `PushService.applyOne` (client row `FOR UPDATE`, savepoint, `mutation_results`) | `duplicates.spec.ts` (50 parallel copies), `client-ids.spec.ts`, `rejections.spec.ts`, `process-crash.spec.ts` |
+| **Queue of a client** | No mutation `mutate` resolved for is lost, and they reach the server in the order they were made; a rejected one does not block the ones after it | Persistent storage is not evicted by the browser ([3.3.3](#offline-first-client-333)) | `SyncClient`, `IdbSyncStorage` | sync-core `client.spec.ts`, `tabs.spec.ts`, `reload.spec.ts`; e2e `offline-client.spec.ts` |
+| **Convergence** | Once queues are drained and the network is healed, every client holds exactly the server's rows of the sites its user can access | No mutation stays queued (a client that never comes back holds what it had) | the whole protocol | simulation (6 profiles × 1000 runs), [Load test](#load-test) (250 clients, two instances, failures) |
+| **Access** | No answer, poke or client state carries data of a site the user cannot access; writes are checked against the rows in the database | A revocation reaches an open stream within a heartbeat | [3.3.4](#partial-replication-and-access-334) | `access-matrix.spec.ts`, `stream-access.spec.ts`, simulation `access` |
 
 ## Decision records
 
@@ -857,14 +941,11 @@ test over any order of mutations, syncs and tabs closing, `stream.spec.ts`, `bac
 **Remaining limitations.** Web Locks, BroadcastChannel and IndexedDB are required (all current
 browsers, secure contexts only); in some private modes IndexedDB is unavailable and the app says it
 cannot work offline. The app asks for persistent storage (`navigator.storage.persist()`); a browser that refuses it may
-evict the database under storage pressure (best effort, MDN "Storage quotas and eviction criteria"). Pokes come only
-from the server instance that applied the change (fan-out across instances is the observability
-change's): a client whose stream is on another instance gets none and has the change from its next
-sync on (`two-instances.spec.ts`: two instances on one database, a live client on one, a push through
-the other). Nothing is lost, but for an idle client with a healthy stream that next sync has no time
-bound: it comes when one of its tabs queues a change, its stream reopens, the device comes back
-online, the page reloads or another tab takes the lead. Signing out with unsynced changes discards
-them after a confirmation.
+evict the database under storage pressure (best effort, MDN "Storage quotas and eviction criteria"). A poke reaches
+a client whichever server instance applied the change, through Postgres `LISTEN/NOTIFY` (see
+[Architecture & data flow](#architecture--data-flow)); an instance that lost its listening connection
+pokes all of its streams once it listens again, and is not ready meanwhile. Signing out with unsynced
+changes discards them after a confirmation.
 
 *Deliberately not hardened.* The check that nobody signed in and the start of the deletion are not
 one step across tabs: a sign-in in another tab within the few milliseconds between them would lose
@@ -1823,6 +1904,7 @@ Each violation has a **signature**:
 | `multi-site` | 2 sites; a technician of each, one of both, an admin; 4 clients | as `baseline` | all but `hang` | none |
 | `access` | 3 sites; users as `multi-site`, the technician of both sites on two devices (5 clients); access revoked and granted | as `baseline`, and moving tickets; `NOT_FOUND` and `FORBIDDEN` expected for writes queued before a revocation or a move | all but `hang` | none |
 | `full` | as `multi-site`, access revoked and granted | as `rejections`, and moving tickets | all, `hang` included | none |
+| `two-instances` | as `full`, against two server instances on one database: requests and GC runs alternate between them in a fixed order | as `full` | as `full` | none |
 
 A profile may produce only its tolerated signatures; anything else fails. Each tolerated signature
 is a known-defect test in the corpus, so the change that fixes the defect sees "appears fixed - flip
@@ -1894,7 +1976,10 @@ generates first, so no scenario is chosen for being convenient), the check that 
 real server, the binding's own tests and the detection checks below. The first unexpected failure
 of a profile is shrunk for up to 60 s. Budget: 60 s on the CI runner (about 45 s locally); the step
 has a 5-minute timeout as a safety net only, since a timing assertion would be flaky on shared
-runners. Changing a seed, a run count or the budget needs a reason here.
+runners. Changing a seed, a run count or the budget needs a reason here. `two-instances` is not in the
+corpus: it would take the step past its budget, and CI checks two instances on every push with
+`two-instances.spec.ts` and the smoke profile of the [Load test](#load-test); it is searched locally
+(see Results).
 
 The `sim-cli` job checks the command itself on Linux, macOS and Windows without a database
 (`scripts/sim-cli-smoke.sh`: help, version, option errors, exit codes).
@@ -1958,15 +2043,16 @@ profile; a found run replays on the commit before the fix with
   (the change-log ordering of category 1, parallel duplicates of category 2) are out of the
   simulation's reach. They are tested concurrently on Postgres: `client-ids.spec.ts`,
   `commit-order.spec.ts`, `duplicates.spec.ts` and `lock-order.spec.ts`.
-- **One server instance.** The stream is the simulated network's, not the server's SSE endpoint:
+- **Simulated stream.** The stream is the simulated network's, not the server's SSE endpoint:
   opening it says `ready`, a push the server applied makes a poke wait for every other device with
   an open stream, and the `poke` step delivers it. The stream endpoint itself is tested over real
-  HTTP (`stream.spec.ts`) and in the browser (e2e).
+  HTTP (`stream.spec.ts`), across two instances (`two-instances.spec.ts`), in the browser (e2e) and
+  under load ([Load test](#load-test)). `two-instances` alternates requests between two instances, so
+  no instance may keep state the other needs; the poke path between them is not simulated.
 - **One storage per device in memory** (`MemoryStorage`): IndexedDB is tested on fake-indexeddb and
   in Chromium, not in the simulation.
-- **Not yet simulated:** two server instances, planned with the observability work as new
-  commands. Access changes come from outside the server's API (an administrator's change in the
-  tables), as the application has no endpoint for them.
+- Access changes come from outside the server's API (an administrator's change in the tables), as
+  the application has no endpoint for them.
 - Traces are compared within one environment; a different Node.js or Postgres version may change
   response bodies (for example error messages) and with them the trace digest, but not whether a
   run passes. A new fast-check version may generate different scenarios from the same seed, so the
@@ -1974,7 +2060,67 @@ profile; a found run replays on the commit before the fix with
 
 ## Load test
 
-Not written yet: the load scenario (≥ 200 clients) is added with the observability work.
+```bash
+npm run load                         # full: 250 clients, 120 s (the numbers below)
+npm run load -- --profile smoke      # 200 clients, 20 s, as CI runs it
+npm run load -- --help               # --clients, --duration, --pause, --seed, --report, --keep-database
+```
+
+**Method.** The command builds the server, creates a database of its own next to `DATABASE_URL`,
+migrates it with the real migration command, and starts **two server processes** (`dist/main.js`)
+on it. It seeds 10 sites and one technician per five clients (a third of them on two sites), and
+drives **real `SyncClient`s** in its own process over HTTP and the SSE stream, each with its own
+storage in memory. Half of the clients write through the instance that holds their stream and half
+through the other one, so every change has readers whose poke crosses instances. Each client acts
+after a pause drawn from an exponential distribution (mean 3 s): creates tickets, edits titles and
+descriptions, changes statuses, adds and adjusts parts, moves tickets between its user's sites,
+deletes, on the rows it holds, as a user of the web app would, so rejections come from real races.
+Failures, on a schedule the seed fixes:
+
+- **disconnections**: at any time about 10 % of the clients are offline, each for 1 to 10 s (their
+  requests fail, their stream breaks; mutations keep queuing);
+- at 40 % of the run, the database **terminates the listening sessions** of both instances;
+- at 60 %, instance b is **killed with SIGKILL** in the middle of its pushes and started again on the
+  same ports after 2 s.
+
+Then the actions stop, every client comes back online, and the run checks **convergence** with the
+simulation's oracle: every client must hold exactly the server's rows of its user's sites, with an
+empty queue. It fails on divergence, on any 5xx or failed connection outside the window of the killed
+instance (from the kill to 5 s after its restart), and, in the full profile, when the p95 of steady
+delivery is over 1 s.
+
+Delivery is measured end to end: each title a client writes is unique, and the time from the
+writer's `mutate` to another client holding it is recorded for every reader. *Steady* counts
+deliveries with writer and reader online throughout and no injected failure in between; *online
+readers* drops only the reader's own time offline; *all* is every delivery. The server's histograms
+(`fieldsync_poke_delay_seconds`, `fieldsync_change_delivery_seconds`) come from `/metrics` of both
+instances, b's before its death included.
+
+**Results** (full profile, seed 20261130; Apple M1, 8 cores, 16 GB; Node.js 20.19, Postgres 16.16 in
+Docker; clients, both servers and the database on the same machine):
+
+| What | Result |
+|---|---|
+| Clients, users, sites, instances | 250, 50, 10, 2 |
+| Mutations queued by clients | 9677 in 121 s (80/s): 9584 applied, 90 rejected, 30 copies answered as copies |
+| Rejections by code | `NOT_FOUND` 51 (deleted or moved meanwhile), `NEGATIVE_QUANTITY` 33, `STATUS_CONFLICT` 6 |
+| Delivery to another client, steady (107 922) | p50 273 ms, p95 996 ms, p99 3450 ms |
+| Delivery to another client, online readers (135 449) | p50 299 ms, p95 3972 ms, p99 7984 ms |
+| Delivery to another client, all (150 857) | p50 332 ms, p95 5960 ms, p99 10282 ms |
+| Server: commit to poke (92 262 pokes) | p50 165 ms, p95 418 ms, p99 484 ms |
+| Server: write to pull (314 818 changes pulled) | p50 182 ms, p95 4043 ms, p99 8599 ms (includes offline readers) |
+| Change log at the end | 9904 entries, 4.4 MB with its indexes |
+| Full reloads | 250 snapshots (each client's first start), no 410: the run is shorter than the retention (resets are exercised by the simulation and `log-compaction.spec.ts`) |
+| Failures injected | 544 offline periods, 2 listening sessions terminated, 1 instance killed |
+| Errors | none outside the kill window; 1067 failed requests inside it (refused connections to the dead instance), all retried |
+| Convergence | every client held the server's state 2.7 s after the actions stopped |
+
+The steady p95 meets the objective of 1 s with no margin, and its tail is long (p99 3.5 s) although
+the server writes 95 % of the pokes within 418 ms. The run does not break the rest down; the steps
+after the poke are the writer's push (a mutation waits for a running sync of its client), the
+reader's pull and its storing, all in one Node.js process with 250 clients next to two servers and
+the database. The smoke profile in CI asserts no latency (shared runners would make it
+flaky). Numbers vary from run to run; the failures and the convergence check do not.
 
 ## Indexes
 
@@ -2023,8 +2169,101 @@ drops the indexes concurrently.
 
 ## Observability
 
-Not written yet: structured logging, `/metrics` and readiness are added with the observability
-work.
+### Logs
+
+The server writes one JSON record per line to stdout (pino through `nestjs-pino`), at `LOG_LEVEL`
+and above. Every record of a request carries its `requestId`, which the answer returns in
+`X-Request-Id`; the id is always the server's own (one a caller chose could be its token, and would
+be logged and echoed). When the request ends, one record says how: the route, status and duration,
+and the `userId` and `clientId`, at `info`, `warn` for 4xx (refusals are security events: a bad
+token, another user's client id, too many requests) and `error` for 5xx. Probes of `/health` are
+not logged.
+
+Every record written while a mutation is handled carries its `clientId`, `mutationId` and
+`mutation` (the mutator's name), whatever logged it, the database layer included (an
+`AsyncLocalStorage` context that pino adds to each record): a rejection is logged at `info` with its
+code (`mutation.rejected`), an applied mutation or a copy at `debug`. Records of the GC and of the
+change listener carry `task`. Each record has a fixed `msg` and an `event` name
+(`client.refused`, `stream.refused`, `stream.token_invalid`, `db.query_failed`, `listen.lost`,
+`gc.collected`, …) with the facts as fields, never interpolated into the text.
+
+No secret reaches the log: the serializers keep an allow-list (of a request its id, method, path
+without the query string and route; of an error its type, message, stack and code, not the
+parameters a failed query's error carries, nor the driver's `detail`), and `redact` removes the known
+secret paths again in case a raw object gets through. `secrets-in-logs.spec.ts` takes every path that
+logs about a request (refusals, the stream, a failed query on the authentication path, a stream whose
+access check fails with the query's error object, start-up with demo users, a token sent as the
+request id or in the URL) and finds no form of any token at any level: as sent, or its hash in hex,
+base64, as Node prints a Buffer or as JSON writes one.
+
+### Metrics
+
+`GET /metrics` (Prometheus text format, `prom-client`) is served on its own port, `METRICS_PORT`,
+listening on `METRICS_HOST` (loopback unless set): the API's port never serves it. In compose it
+listens inside the network and is not published on the host. Labels take values from fixed sets only
+(codes, outcomes, route templates, table names), never a user, client or site id, so the number of
+series does not grow with the data (`metrics.spec.ts` adds 20 users and sites and finds no new
+series).
+
+| Metric | Type | Labels | What |
+|---|---|---|---|
+| `fieldsync_change_delivery_seconds` | histogram | | Task 3.3.8, write to delivery: for every change a pull returns, the time since it was written (the server's clock stamped both). An offline client's pull counts its time offline |
+| `fieldsync_poke_delay_seconds` | histogram | | From a change being announced in its transaction to the poke being written to a stream, on every instance |
+| `fieldsync_mutations_total` | counter | `outcome`: applied, rejected, duplicate | Mutations handled; a copy counts as a copy, whatever its original outcome |
+| `fieldsync_mutations_rejected_total` | counter | `code` | Task 3.3.8: rejections by code, each mutation once |
+| `fieldsync_streams_open` | gauge | | Task 3.3.8: open notification streams of the instance |
+| `fieldsync_change_log_entries` | gauge | | Task 3.3.8: size of the change log, `head − floor` (versions have no gaps and the GC removes a prefix, so no rows are counted) |
+| `fieldsync_change_log_head_version`, `…_floor_version`, `fieldsync_change_log_bytes` | gauge | | The log's version range, and its size with its indexes |
+| `fieldsync_resets_total` | counter | `route`: pull, snapshot; `reason`: below_floor, ahead_of_head | Task 3.3.8: full reloads the server asked for (410 `RESET_REQUIRED`) |
+| `fieldsync_snapshots_started_total` | counter | | Full snapshots started: new clients and clients after a reset |
+| `fieldsync_http_request_duration_seconds` | histogram | `route` (template), `method`, `status_class` | Request durations, streams excluded (their duration is the connection's) |
+| `fieldsync_db_pool_connections` | gauge | `state`: total, idle, waiting | The instance's database pool |
+| `fieldsync_table_dead_tuples` | gauge | `table`: log_head, log_floor, change_log, clients, mutation_results | Dead rows of the tables every write updates or the GC deletes from (`pg_stat_user_tables`) |
+| `fieldsync_db_oldest_xmin_age_seconds` | gauge | | Age of the oldest transaction of the database that holds back vacuum (`backend_xmin`) |
+| `fieldsync_notification_queue_usage_ratio` | gauge | | `pg_notification_queue_usage()`: NOTIFY fails at commit when the queue is full |
+| `fieldsync_listen_connected`, `fieldsync_listen_reconnects_total`, `fieldsync_notifications_received_total` | gauge, counters | | The change listener |
+| `fieldsync_metrics_collect_errors_total` | counter | `source` | Scrapes that could not read the database |
+| `process_*`, `nodejs_*` | | | prom-client's default metrics |
+
+The figures from the database are read by one read-only query per scrape with a 2-second statement
+timeout; when the database does not answer, the scrape still succeeds with the other figures and
+counts the failure. They are the same on every instance: aggregate them with `max`, the counters
+with `sum`. Without the `pg_read_all_stats` role, `pg_stat_activity` shows the server only its own
+sessions, so the oldest transaction is then among those. `metrics.spec.ts` moves each metric with the
+event it counts.
+
+### Health
+
+`GET /health/live` checks nothing outside the process, so an orchestrator restarts the server only
+when it hangs, not when the database is away. `GET /health/ready` (`@nestjs/terminus`) is up when the
+database answers within a second, no migration is pending, the change listener is connected (without
+it, the instance's streams get no pokes) and the server is not shutting down: on SIGTERM it turns down
+at the first shutdown hook, before connections close. Answers name only the failed checks, nothing
+about the database (`health.spec.ts`). `GET /health` keeps its original answer. The Docker image's
+health check asks `/health/ready`, so compose starts the web app once the server can serve.
+
+### Alerts
+
+`ops/prometheus/alerts.yml` holds the alerting rules; CI checks them and runs their unit tests
+(`alerts.test.yml`) with `promtool`. The objective they watch: 95 % of pokes within 1 s of the
+commit. Runbook:
+
+| Alert | Meaning | First steps |
+|---|---|---|
+| `FieldSyncNotListening` (critical) | An instance has not listened for changes for 2 min; its streams get no pokes (it is not ready) | Its log (`listen.lost`, with the error); the database's reachability from it; `pg_stat_activity` for a session named `fieldsync-server-listen` |
+| `FieldSyncNotificationQueueFilling` (critical) | The notification queue is over half full; when full, every write fails | A listening session that does not read: an instance whose event loop is blocked (CPU, memory); Postgres logs name the session that holds the queue back |
+| `FieldSyncServerErrors` (critical) | Over 1 % of requests fail with 5xx for 10 min | Records at `error` (`http.unhandled`, `db.query_failed`); `fieldsync_db_pool_connections`; the database's health |
+| `FieldSyncPokesSlow` | p95 of pokes over 1 s for 10 min | Write throughput (`fieldsync_http_request_duration_seconds` of push), lock waits on `log_head`, CPU of the instances |
+| `FieldSyncInternalRejections` | A mutation was rejected as `INTERNAL`: it fails the same way on every attempt, a defect | The `mutation.failed` record with its `clientId`, `mutationId` and stack |
+| `FieldSyncLongTransaction` | A transaction has held back vacuum for 10 min | `pg_stat_activity` ordered by `xact_start`; dead rows of `log_head` and `change_log` grow meanwhile |
+| `FieldSyncDatabasePoolWaiting` | Requests of an instance wait for a database connection for 5 min | `DB_POOL_MAX` against the load; slow queries in the log (`db.query_slow`) |
+
+### Tracing
+
+Not used, by decision: the task asks for logs, metrics and health; there is one service and one
+database, and a request is followed through `requestId`, `clientId` and `mutationId` in the log.
+OpenTelemetry would add an SDK, a collector and a trace store for no question the log cannot answer
+here; it becomes worth it once requests cross several services.
 
 ## Limitations & what we'd do differently
 
@@ -2064,11 +2303,24 @@ work.
   only).
 - Writes are serialized on the change log's head for the last statement of each mutation, which
   bounds write throughput per database (see [3.3.1](#protocol-correctness-331)).
+- Fan-out across instances (see [Architecture & data flow](#architecture--data-flow)): the listening
+  connection needs a session of its own, so it cannot go through a pooler in transaction mode
+  (PgBouncer's default); give it the database's address or a pooler in session mode. Every mutation
+  that changes data sends a NOTIFY in its transaction, and Postgres serializes the commits of
+  notifying transactions on its notification queue (as it does on the log head already); a full
+  queue would stop every write
+  (`FieldSyncNotificationQueueFilling` warns at half). Pokes are best effort by design: a client
+  learns of every change by pulling, a poke only makes it pull sooner.
+- Observability: the log goes to stdout and the metrics are pulled; shipping, storing and alerting
+  are the platform's (the alerting rules are in `ops/prometheus`, without a Prometheus in the
+  compose stack). Metrics of the database are the same on every instance and cost one query per
+  scrape and instance. No tracing (see [Observability](#observability)).
+- The load test runs every client in one Node.js process on the same machine as the servers and
+  the database: its numbers show the behaviour under failures and the shape of the latency, not the
+  capacity of a production deployment.
 - Offline client (see [3.3.3](#offline-first-client-333) and [3.3.7](#schema-evolution-337)): it
-  needs IndexedDB, Web Locks and BroadcastChannel (secure contexts); pokes come only from the server
-  instance that applied a change, so with several instances an idle client may not learn of a change
-  until something else makes it sync; signing out with unsynced changes discards them after a
-  confirmation; the original client, which sends no protocol version, cannot understand "update
+  needs IndexedDB, Web Locks and BroadcastChannel (secure contexts); signing out with unsynced
+  changes discards them after a confirmation; the original client, which sends no protocol version, cannot understand "update
   required". Every deletion keeps a tombstone for good.
 - Log lifecycle (see [3.3.6](#change-log-lifecycle-336)): a snapshot must finish within the
   retention; a

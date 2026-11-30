@@ -66,6 +66,8 @@ interface Delivery {
   ms: number;
   /** The reader was online from the write to the delivery. */
   live: boolean;
+  /** The writer was online from the write to the delivery too (so its push was not held back). */
+  bothOnline: boolean;
 }
 
 interface LoadClient {
@@ -236,7 +238,10 @@ export async function runLoad(options: LoadOptions, say: (line: string) => void)
           const marker = typeof row.title === 'string' ? markers.get(row.title) : undefined;
           if (!marker || marker.writer === index || marker.seen.has(index)) continue;
           marker.seen.add(index);
-          deliveries.push({ at: marker.at, ms: now - marker.at, live: entry.online && entry.onlineSince <= marker.at });
+          const live = entry.online && entry.onlineSince <= marker.at;
+          const writer = clients[marker.writer];
+          const writerOnline = writer !== undefined && writer.online && writer.onlineSince <= marker.at;
+          deliveries.push({ at: marker.at, ms: now - marker.at, live, bothOnline: live && writerOnline });
         }
       });
       clients.push(entry);
@@ -400,13 +405,15 @@ export async function runLoad(options: LoadOptions, say: (line: string) => void)
     const network = failuresAt.filter((f) => f.kind === 'network' && !inKill(f.at)).length;
     const mutationsQueued = clients.reduce((sum, c) => sum + c.mutations, 0);
     const live = deliveries.filter((d) => d.live).map((d) => d.ms);
-    // Steady state: online readers, and neither the instance's death nor the lost listening
-    // connections between the write and the delivery (each of them delays pokes by design).
+    // Steady state: writer and reader online from the write to the delivery, and neither the
+    // instance's death nor the lost listening connections in between (each delays pokes by design).
     const during = (d: Delivery, from: number, to: number) => d.at <= to && d.at + d.ms >= from;
     const steady = deliveries
       .filter(
         (d) =>
-          d.live && !during(d, killedAt, killWindowEnd) && !during(d, listenerLostAt, listenerLostAt + KILL_GRACE_MS),
+          d.bothOnline &&
+          !during(d, killedAt, killWindowEnd) &&
+          !during(d, listenerLostAt, listenerLostAt + KILL_GRACE_MS),
       )
       .map((d) => d.ms);
 
