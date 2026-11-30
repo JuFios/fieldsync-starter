@@ -1211,7 +1211,7 @@ nginx and files, and no Next.js server code runs, so none of the flaws of Next.j
 reached (see [Limitations](#limitations--what-wed-do-differently)). The ticket page is one page for
 every ticket, `/ticket?id=…` (a static export has no dynamic route without `generateStaticParams`,
 Next.js "Static Exports"), which also opens a ticket created offline; old `/tickets/<id>` links are
-redirected by nginx. The image serves the export with OWASP's security headers and a
+redirected by nginx, and offline by the service worker. The image serves the export with OWASP's security headers and a
 Content-Security-Policy that allows the build's inline scripts by hash only
 (`apps/web/scripts/csp-script-hashes.mjs`) and styles from the app's own stylesheets only
 (`style-src 'self'`), `no-cache` for pages and the service worker, and
@@ -1222,7 +1222,10 @@ Content-Security-Policy that allows the build's inline scripts by hash only
 scripts, stylesheets and font files of the build, nothing else: no route caches responses at run time, so no answer of the API, and no data of
 any site, is kept outside the user's IndexedDB database. Serwist's default runtime caching is not used
 for that reason. After the first visit the list and every card open without a network, from a cold
-start too (e2e `offline-shell.spec.ts`).
+start too (e2e `offline-shell.spec.ts`). The worker's one runtime route answers links of the original
+app, `/tickets/<id>`, with the redirect nginx gives them online, so they open offline too; nginx
+redirects by path only (`absolute_redirect off`), since an absolute redirect would name the
+container's port instead of the one the browser used.
 
 **New versions.** A new worker waits (no `skipWaiting`, MDN "Using Service Workers"): the app says
 that a new version is ready and reloads into it when the user says so (`SKIP_WAITING`, then a reload
@@ -1296,7 +1299,8 @@ two rejections of one mutation id, an action stored atomically and a failed one 
 states, an edit that sends only the changed fields, an edit with an empty title or unstorable text kept
 as a draft, the field limits, the listener counts. E2e: `offline-shell.spec.ts`
 (cold start offline: list, card, a ticket created offline, a reload of its card; a status conflict
-between two devices with its explanation and an action), `app-update.spec.ts` (a reload while the
+between two devices with its explanation and an action; a link of the original app, online and
+offline), `app-update.spec.ts` (a reload while the
 new version waits keeps the old one; a page of the first visit reloads into the new one), and the existing
 suites, which now run against the served export; `styles.spec.ts` (the stylesheet and Inter are
 applied without a CSP violation, online and from a cold start offline; at 375 px a part with a long
@@ -1308,8 +1312,7 @@ the font file in the repository (`next/font/local`) would remove that need; the 
 `next/font/google` was kept, since the build machines (CI, `docker build`) have network access anyway.
 Whether the browser keeps the data under
 storage pressure (`navigator.storage.persist()`) is asked for and not shown: without it the browser
-may clear the site's data, the unsynced queue with it, when the device runs out of space. Links of
-the original app (`/tickets/<id>`) are redirected by the server only: offline they do not open.
+may clear the site's data, the unsynced queue with it, when the device runs out of space.
 
 ## Found issues
 

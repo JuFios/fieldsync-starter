@@ -87,6 +87,30 @@ test.describe('the app offline (task 3.3.9)', () => {
     }
   });
 
+  test("opens a link of the original app's ticket page offline", async ({ browser, world }) => {
+    const site = await world.site('Old links offline');
+    const tech = await world.technician(site);
+    const context = await browser.newContext();
+    try {
+      const app = await signedIn(context, tech.token);
+      const title = unique('Linked');
+      await app.create(title, site);
+      await app.expectSynced();
+      const id = await app.idOf(title);
+      await shellCached(app.page);
+      await app.page.close();
+
+      // A new page while the device is offline: the service worker answers the link.
+      await context.setOffline(true);
+      const page = await context.newPage();
+      await goto(page, `/tickets/${id}`);
+      await expect(page).toHaveURL(`/ticket?id=${id}`);
+      await expect(page.getByRole('heading', { level: 1, name: title })).toBeVisible();
+    } finally {
+      await context.close();
+    }
+  });
+
   test('shows a status conflict from another device with its reason and the steps possible now', async ({
     browser,
     world,
