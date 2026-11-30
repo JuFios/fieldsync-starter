@@ -1347,28 +1347,41 @@ export class SyncClient {
       const settled = this.settled(resp, resp.nextCursor, first.head, first);
       const { loaded, added } = this.coverage(resp.sites);
       const effect = pageEffect(this.base, resp, loaded);
-      const reasons = await this.withholdRejections(resp.sites);
-      await this.commitSynced({
-        base: stored(effect),
-        pending: { delete: settled.dropped },
-        ...(reasons.update.length > 0 ? { rejections: { update: reasons.update } } : {}),
-        meta: { cursor: resp.nextCursor, sites: sorted(loaded), ...settled.meta },
-        // Lost on a crash, the page is pulled again: the cursor is written with it.
-        durability: 'relaxed',
-      });
-      this.withholdKept(reasons.lost);
-      applyEffect(this.base, effect);
-      this.cursor = resp.nextCursor;
-      this.sites = loaded;
-      this.apply(settled);
-      this.emit();
+      await this.commitPage(resp, effect, settled, loaded);
       missing = added;
       if (!resp.hasMore || this.cursor >= first.head) break;
     }
     if (missing.length > 0) await this.loadSites(missing);
   }
 
-  /** Of the sites a page lists, those whose rows this client holds and those it still has to load. */
+  /**
+   * Stores a pull page, then shows it: the rows it changes, the mutations it settles, the cursor after
+   * it and the sites whose rows the client then holds, in one write. Rejections concerning sites the
+   * page no longer lists lose their reason first (see {@link withholdRejections}). Lost on a crash, the
+   * page is pulled again, since the cursor is written with it.
+   */
+  private async commitPage(
+    resp: PullResponse,
+    effect: RowEffect,
+    settled: ReturnType<SyncClient['settled']>,
+    sites: ReadonlySet<string>,
+  ): Promise<void> {
+    const reasons = await this.withholdRejections(resp.sites);
+    await this.commitSynced({
+      base: stored(effect),
+      pending: { delete: settled.dropped },
+      ...(reasons.update.length > 0 ? { rejections: { update: reasons.update } } : {}),
+      meta: { cursor: resp.nextCursor, sites: sorted(sites), ...settled.meta },
+      durability: 'relaxed',
+    });
+    this.withholdKept(reasons.lost);
+    applyEffect(this.base, effect);
+    this.cursor = resp.nextCursor;
+    this.sites = sites;
+    this.apply(settled);
+    this.emit();
+  }
+
   /**
    * What losing access to sites does to the kept rejections (task 3.3.4): the server's message and
    * details of one that concerns a site the user can no longer access may show that site's rows, so
@@ -1426,6 +1439,7 @@ export class SyncClient {
     this.emit();
   }
 
+  /** Of the sites a page lists, those whose rows this client holds and those it still has to load. */
   private coverage(live: readonly string[]): { loaded: Set<string>; added: string[] } {
     return { loaded: intersect(this.sites, live), added: live.filter((s) => !this.sites.has(s)) };
   }
@@ -1483,20 +1497,7 @@ export class SyncClient {
         for (const [key, row] of staged) effect.set(key, row);
       }
       const covered = done ? new Set([...loaded, ...wanted]) : loaded;
-      const reasons = await this.withholdRejections(resp.sites);
-      await this.commitSynced({
-        base: stored(effect),
-        pending: { delete: settled.dropped },
-        ...(reasons.update.length > 0 ? { rejections: { update: reasons.update } } : {}),
-        meta: { cursor: resp.nextCursor, sites: sorted(covered), ...settled.meta },
-        durability: 'relaxed',
-      });
-      this.withholdKept(reasons.lost);
-      applyEffect(this.base, effect);
-      this.cursor = resp.nextCursor;
-      this.sites = covered;
-      this.apply(settled);
-      this.emit();
+      await this.commitPage(resp, effect, settled, covered);
       if (done) {
         // Granted while these loaded: the next run loads them.
         if (resp.sites.some((s) => !covered.has(s))) this.again = true;
