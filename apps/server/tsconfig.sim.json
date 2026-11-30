@@ -1,8 +1,9 @@
 {
   "extends": "./tsconfig.json",
-  // Compiles the developer commands: the simulation (npm run sim) and the load scenario (npm run load).
+  // Compiles the developer commands: the simulation (npm run sim) and the load scenario (npm run load),
+  // with the load run's client threads, which only a path names.
   // Workspace packages resolve through node_modules to their builds, as at run time, instead of to
   // their sources.
   "compilerOptions": { "outDir": "dist-sim", "rootDir": ".", "paths": {} },
-  "include": ["test/simulation/cli.ts", "test/load/cli.ts"]
+  "include": ["test/simulation/cli.ts", "test/load/cli.ts", "test/load/clients.ts"]
 }

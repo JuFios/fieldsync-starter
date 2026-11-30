@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrowserContext, Page } from '@playwright/test';
 import { TicketsPage } from './support/tickets-page';
 import { expect, test } from './support/world';
-import { reload } from './support/navigation';
+import { goto, reload } from './support/navigation';
 
 const unique = (title: string) => `${title} ${randomUUID().slice(0, 8)}`;
 
@@ -57,6 +57,55 @@ test.describe('the app offline (task 3.3.9)', () => {
       // Back online, the change made offline reaches the server.
       await context.setOffline(false);
       await cold.expectSynced();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("redirects a link of the original app's ticket page", async ({ browser, world }) => {
+    const site = await world.site('Old links online');
+    const tech = await world.technician(site);
+    const context = await browser.newContext();
+    try {
+      const app = await signedIn(context, tech.token);
+      const title = unique('Linked');
+      await app.create(title, site);
+      await app.expectSynced();
+      const id = await app.idOf(title);
+
+      // A new browser, so no service worker: the server answers the link.
+      const fresh = await browser.newContext();
+      try {
+        const page = await fresh.newPage();
+        await goto(page, `/tickets/${id}`);
+        await expect(page).toHaveURL(`/ticket?id=${id}`);
+      } finally {
+        await fresh.close();
+      }
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("opens a link of the original app's ticket page offline", async ({ browser, world }) => {
+    const site = await world.site('Old links offline');
+    const tech = await world.technician(site);
+    const context = await browser.newContext();
+    try {
+      const app = await signedIn(context, tech.token);
+      const title = unique('Linked');
+      await app.create(title, site);
+      await app.expectSynced();
+      const id = await app.idOf(title);
+      await shellCached(app.page);
+      await app.page.close();
+
+      // A new page while the device is offline: the service worker answers the link.
+      await context.setOffline(true);
+      const page = await context.newPage();
+      await goto(page, `/tickets/${id}`);
+      await expect(page).toHaveURL(`/ticket?id=${id}`);
+      await expect(page.getByRole('heading', { level: 1, name: title })).toBeVisible();
     } finally {
       await context.close();
     }

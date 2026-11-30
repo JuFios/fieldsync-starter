@@ -34,6 +34,7 @@ const program = new Command('load')
   .option('--duration <s>', "seconds the clients act (default: the profile's)", integer(10, '--duration'))
   .option('--pause <ms>', 'mean pause between two actions of one client', integer(100, '--pause'), 3_000)
   .option('--seed <n>', 'fixes the plan of actions and failures', integer(0, '--seed'), 20_261_130)
+  .option('--threads <n>', 'threads the clients are spread over (default: half of the cores)', integer(1, '--threads'))
   .option('--report <file>', 'also write the report as JSON to this file')
   .option('--keep-database', "keep the run's database afterwards", false)
   .showHelpAfterError();
@@ -54,7 +55,7 @@ function print(report: LoadReport): void {
       `full reloads: resets ${JSON.stringify(report.reloads.resets)}, snapshots started ${report.reloads.snapshots}`,
       `failures injected: ${report.failures.offlinePeriods} offline periods, ${report.failures.listenerTerminated} listening sessions terminated, one instance killed`,
       `errors: ${report.errors.serverErrors} 5xx and ${report.errors.network} failed connections outside the kill window, ${report.errors.inKillWindow} inside it; statuses ${JSON.stringify(report.errors.statuses)}`,
-      `harness (this process, while the clients acted): ${report.harness.cpuPercentOfCore} % of one core; event-loop delay p50 ${report.harness.eventLoopDelayMs.p50} ms, p95 ${report.harness.eventLoopDelayMs.p95} ms, p99 ${report.harness.eventLoopDelayMs.p99} ms, max ${report.harness.eventLoopDelayMs.max} ms`,
+      `harness (the busiest of ${report.harness.threads} client threads, while the clients acted): busy ${report.harness.busiestThreadPercent} % of the time; event-loop delay p50 ${report.harness.eventLoopDelayMs.p50} ms, p95 ${report.harness.eventLoopDelayMs.p95} ms, p99 ${report.harness.eventLoopDelayMs.p99} ms, max ${report.harness.eventLoopDelayMs.max} ms`,
       `convergence: ${report.convergence.divergent === 0 ? 'every client holds the server state' : `${report.convergence.divergent} clients diverge`} after ${report.convergence.ms} ms`,
       report.passed ? 'PASSED' : `FAILED:\n  - ${report.problems.join('\n  - ')}`,
     ].join('\n'),
@@ -73,7 +74,7 @@ async function main(): Promise<number> {
     );
     return 2;
   }
-  const { runLoad } = await import('./run');
+  const { defaultClientThreads, runLoad } = await import('./run');
   const report = await runLoad(
     {
       clients: opts.clients ?? profile.clients,
@@ -83,6 +84,7 @@ async function main(): Promise<number> {
       databaseUrl,
       convergeTimeoutMs: 120_000,
       keepDatabase: opts.keepDatabase,
+      threads: opts.threads ?? defaultClientThreads(),
     },
     (line) => console.error(`load: ${line}`),
   );

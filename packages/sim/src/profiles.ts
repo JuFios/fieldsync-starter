@@ -423,8 +423,3 @@ export const PROFILES = {
   'two-instances': twoInstances,
 } satisfies Record<string, Profile>;
 export type ProfileName = keyof typeof PROFILES;
-
-export function profileNamed(name: string): Profile {
-  if (!(name in PROFILES)) throw new Error(`unknown profile "${name}" (known: ${Object.keys(PROFILES).join(', ')})`);
-  return PROFILES[name as ProfileName];
-}

@@ -39,6 +39,47 @@ export async function pendingMigrations(ds: DataSource): Promise<string[]> {
  * Applies pending migrations while holding {@link MIGRATION_LOCK_KEY}, so concurrent runs (several
  * replicas starting, a deploy racing a manual run) apply each migration exactly once. Returns the
  * names of the migrations this run applied.
+ */
+export async function runMigrations(ds: DataSource, opts: { lockTimeoutMs?: number } = {}): Promise<string[]> {
+  return withMigrationLock(ds, opts, async () => {
+    const applied = await ds.runMigrations({ transaction: 'each' });
+    return applied.map((m) => m.name);
+  });
+}
+
+/**
+ * Reverts the last applied migration (by the order it was applied in), under the same lock as
+ * {@link runMigrations}, and returns its name, or `null` when none is applied. A migration marked
+ * `transaction = false` (an index built or dropped concurrently) is reverted without a transaction,
+ * since TypeORM's `undoLastMigration` uses the mode it is given and ignores the migration's own;
+ * any other is reverted in one transaction, so a failure leaves it applied. Fails, changing nothing,
+ * when the last applied migration is not in this build (the database is newer than the code).
+ */
+export async function revertLastMigration(
+  ds: DataSource,
+  opts: { lockTimeoutMs?: number } = {},
+): Promise<string | null> {
+  return withMigrationLock(ds, opts, async () => {
+    const table = ds.options.migrationsTableName ?? 'migrations';
+    const [found] = await ds.query<Array<{ present: boolean }>>(`SELECT to_regclass($1) IS NOT NULL AS present`, [
+      table,
+    ]);
+    if (found?.present !== true) return null;
+    const [last] = await ds.query<Array<{ name: string }>>(`SELECT name FROM "${table}" ORDER BY id DESC LIMIT 1`);
+    if (!last) return null;
+    const migration = ds.migrations.find((m) => (m.name ?? m.constructor.name) === last.name);
+    if (!migration) {
+      throw new Error(
+        `The last applied migration, ${last.name}, is not part of this build: revert it with the build that applied it.`,
+      );
+    }
+    await ds.undoLastMigration({ transaction: migration.transaction === false ? 'none' : 'each' });
+    return last.name;
+  });
+}
+
+/**
+ * Runs `fn` while holding {@link MIGRATION_LOCK_KEY}.
  *
  * The lock lives on a dedicated connection outside the pool: its session settings never reach the
  * application's connections, idle-session and statement timeouts are switched off for it (it sits
@@ -50,9 +91,13 @@ export async function pendingMigrations(ds: DataSource): Promise<string[]> {
  * included) must be part of DATABASE_URL. Session-level locks need a direct connection to Postgres
  * (or a pooler in session mode); behind transaction pooling the lock would protect nothing.
  */
-export async function runMigrations(ds: DataSource, opts: { lockTimeoutMs?: number } = {}): Promise<string[]> {
+async function withMigrationLock<T>(
+  ds: DataSource,
+  opts: { lockTimeoutMs?: number },
+  fn: () => Promise<T>,
+): Promise<T> {
   const url = (ds.options as { url?: string }).url;
-  if (!url) throw new Error('runMigrations needs a DataSource configured with a url');
+  if (!url) throw new Error('Migrations need a DataSource configured with a url');
   const lock = new Client({
     connectionString: url,
     application_name: 'fieldsync-migration-lock',
@@ -68,8 +113,7 @@ export async function runMigrations(ds: DataSource, opts: { lockTimeoutMs?: numb
     await lock.connect();
     await acquireLock(lock, opts.lockTimeoutMs ?? MIGRATION_LOCK_TIMEOUT_MS);
     try {
-      const applied = await ds.runMigrations({ transaction: 'each' });
-      return applied.map((m) => m.name);
+      return await fn();
     } finally {
       await releaseLock(lock, () => lost);
     }

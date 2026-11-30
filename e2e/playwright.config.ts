@@ -4,21 +4,23 @@ import { resolve } from 'node:path';
 /**
  * End-to-end tests drive the production builds (`npm run build` first; the web app in Docker) in Chromium against a
  * dedicated database. DATABASE_URL names a maintenance database on the Postgres to use; the e2e
- * database (E2E_DATABASE, default fieldsync_e2e; the name must end with _e2e) is recreated and
- * migrated on every run and kept afterwards for inspection.
+ * database (E2E_DATABASE, default fieldsync_<API port>_e2e; the name must end with _e2e) is
+ * recreated and migrated on every run and kept afterwards for inspection. Runs at the same time on
+ * one machine need ports of their own, so the default name keeps their databases apart too.
  */
 const root = resolve(__dirname, '..');
 const maintenanceUrl = process.env.DATABASE_URL;
 if (!maintenanceUrl) {
   throw new Error('The e2e tests need DATABASE_URL, e.g. postgres://fieldsync:fieldsync@localhost:5432/fieldsync');
 }
-const e2eUrl = new URL(maintenanceUrl);
-e2eUrl.pathname = `/${process.env.E2E_DATABASE ?? 'fieldsync_e2e'}`;
-// Read by the fixtures in the test workers, which write to the same database as the server.
-process.env.E2E_DATABASE_URL = e2eUrl.toString();
-
 // The web bundle has the API URL compiled in (NEXT_PUBLIC_API_URL at build time); serve the API there.
 const apiUrl = new URL(process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001');
+const apiPort = apiUrl.port || (apiUrl.protocol === 'https:' ? '443' : '80');
+
+const e2eUrl = new URL(maintenanceUrl);
+e2eUrl.pathname = `/${process.env.E2E_DATABASE ?? `fieldsync_${apiPort}_e2e`}`;
+// Read by the fixtures in the test workers, which write to the same database as the server.
+process.env.E2E_DATABASE_URL = e2eUrl.toString();
 const webPort = Number(process.env.E2E_WEB_PORT ?? 3000);
 const webUrl = `http://localhost:${webPort}`;
 const web = resolve(root, 'apps/web');
@@ -66,7 +68,7 @@ export default defineConfig({
       env: {
         DATABASE_URL: e2eUrl.toString(),
         E2E_MAINTENANCE_URL: maintenanceUrl,
-        PORT: apiUrl.port || (apiUrl.protocol === 'https:' ? '443' : '80'),
+        PORT: apiPort,
         SEED_DEMO: 'false',
         CORS_ORIGINS: new URL(webUrl).origin,
         // An open stream checks the user's access at every heartbeat: a revocation reaches an open

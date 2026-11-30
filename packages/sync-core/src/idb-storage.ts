@@ -145,7 +145,11 @@ export type StorageClosedReason =
 export interface IdbOpenOptions {
   /** Entries of the original client, removed once the first upgrade committed (checked before it). */
   legacy?: LegacySource;
-  /** Another tab keeps an older version open, so the upgrade waits until that tab closes it. */
+  /**
+   * Another tab keeps an older version open, so the upgrade waits until that tab closes it. Called
+   * at most once per open: for this open's own `blocked` event, or when another tab's open of the
+   * same database reports one (see {@link upgradePeers}).
+   */
   onBlocked?: () => void;
   /** The storage stopped working; the client using it must stop. */
   onClosed?: (reason: StorageClosedReason) => void;
@@ -221,6 +225,51 @@ function cursorOf(value: unknown): Version | null {
 }
 
 /**
+ * What the opens of one database tell each other while they wait (see {@link upgradePeers}), with
+ * the local schema version each asks for.
+ */
+type UpgradeMessage = { type: 'ask' | 'blocked'; version: number };
+
+function isUpgradeMessage(data: unknown): data is UpgradeMessage {
+  if (typeof data !== 'object' || data === null) return false;
+  const { type, version } = data as { type?: unknown; version?: unknown };
+  return (type === 'ask' || type === 'blocked') && typeof version === 'number';
+}
+
+/**
+ * Lets the opens of one database that wait at the same time all say why. The browser sends
+ * `blocked` only to the open first in line; an open of another tab waits behind it without any
+ * event (W3C IndexedDB, "open a database connection": requests wait in a queue per database). So an
+ * open that is blocked says so on a channel of the database, and answers an open that starts later
+ * and asks. Only opens of that version or a newer one are told: an older app waiting behind the
+ * upgrade is the outdated one, and learns so once it is through (`LocalSchemaTooNew`). Without
+ * BroadcastChannel only the first open is told.
+ */
+function upgradePeers(name: string, version: number, onBlocked: () => void): { blocked(): void; close(): void } {
+  if (typeof BroadcastChannel !== 'function') return { blocked: onBlocked, close: () => undefined };
+  const channel = new BroadcastChannel(`${name}:upgrade`);
+  let blockedHere = false;
+  channel.onmessage = (event: MessageEvent<unknown>) => {
+    if (!isUpgradeMessage(event.data)) return;
+    const { type, version: theirs } = event.data;
+    if (type === 'blocked') {
+      if (theirs <= version) onBlocked();
+    } else if (blockedHere && version <= theirs) {
+      channel.postMessage({ type: 'blocked', version } satisfies UpgradeMessage);
+    }
+  };
+  channel.postMessage({ type: 'ask', version } satisfies UpgradeMessage);
+  return {
+    blocked() {
+      blockedHere = true;
+      onBlocked();
+      channel.postMessage({ type: 'blocked', version } satisfies UpgradeMessage);
+    },
+    close: () => channel.close(),
+  };
+}
+
+/**
  * The client's state in IndexedDB (through `idb`): one database per user (its name is the user's
  * namespace), with the stores of {@link SyncDb}. Every operation is one transaction that awaits
  * nothing but its own requests (a transaction commits as soon as it has no pending request, so an
@@ -244,6 +293,12 @@ export class IdbSyncStorage implements SyncStorage {
     // Read before opening: the upgrade transaction must not await anything but its own requests.
     const legacy = options.legacy?.exists() ?? false;
     let closedBy: StorageClosedReason | undefined;
+    let told = false;
+    const peers = upgradePeers(name, target, () => {
+      if (told) return;
+      told = true;
+      options.onBlocked?.();
+    });
     const db = await openDB<SyncDb>(name, target, {
       upgrade(database, oldVersion, newVersion, tx) {
         for (let v = oldVersion; v < (newVersion ?? target); v += 1) {
@@ -251,7 +306,7 @@ export class IdbSyncStorage implements SyncStorage {
           step?.(database, tx, v === 0 && legacy);
         }
       },
-      blocked: () => options.onBlocked?.(),
+      blocked: () => peers.blocked(),
       blocking: (_current, blockedVersion) => {
         closedBy = blockedVersion === null ? 'deleted' : 'superseded';
         db.close();
@@ -260,14 +315,16 @@ export class IdbSyncStorage implements SyncStorage {
       terminated: () => {
         if (closedBy === undefined) options.onClosed?.('terminated');
       },
-    }).catch(async (err: unknown) => {
-      if (!isVersionError(err)) throw err;
-      // Listed, not opened: opening it without a version would create it anew had another tab
-      // deleted it meanwhile (signing out). Gone or no newer by then, the refusal is reported as is.
-      const found = (await globalThis.indexedDB.databases()).find((d) => d.name === name)?.version;
-      if (found === undefined || found <= target) throw err;
-      throw new LocalSchemaTooNew(found, target);
-    });
+    })
+      .catch(async (err: unknown) => {
+        if (!isVersionError(err)) throw err;
+        // Listed, not opened: opening it without a version would create it anew had another tab
+        // deleted it meanwhile (signing out). Gone or no newer by then, the refusal is reported as is.
+        const found = (await globalThis.indexedDB.databases()).find((d) => d.name === name)?.version;
+        if (found === undefined || found <= target) throw err;
+        throw new LocalSchemaTooNew(found, target);
+      })
+      .finally(() => peers.close());
     const storage = new IdbSyncStorage(db, options.locks && { locks: options.locks, name: queueLockName(name) });
     await storage.finishLegacyImport(options.legacy);
     return storage;

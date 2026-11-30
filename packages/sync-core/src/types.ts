@@ -163,8 +163,6 @@ export type MutationResult =
   | { id: MutationId; status: 'duplicate'; version?: Version }
   | ({ id: MutationId; status: 'rejected' } & Rejection);
 
-export type MutationStatus = MutationResult['status'];
-
 /**
  * The most bytes (UTF-8 JSON) one push body may have. The client splits its queue into bodies of at
  * most this size and refuses a single mutation that would not fit; the server accepts at least this

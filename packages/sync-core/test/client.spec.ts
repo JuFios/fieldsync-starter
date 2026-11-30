@@ -5,14 +5,13 @@ import {
   MemoryStorage,
   SyncClient,
   type SyncClientOptions,
-  type TimerHandle,
   type Transport,
   type LastMutationId,
   asMutationId,
 } from '../src';
-import type { SyncClock } from '../src';
 import type { PullResponse, PushRequest, PushResponse, SnapshotPage } from '../src';
 import { CLIENT_ID } from './support/ids';
+import { ManualClock } from './support/manual-clock';
 
 const SITE = '33333333-3333-4333-8333-333333333333';
 
@@ -143,41 +142,6 @@ class FakeServer {
         }),
       snapshot: () => Promise.resolve(EMPTY_SNAPSHOT),
     };
-  }
-}
-
-/** A clock that moves only when the test advances it. */
-class ManualClock implements SyncClock {
-  private time = Date.parse('2030-01-01T00:00:00.000Z');
-  private readonly timers = new Map<TimerHandle, { at: number; callback: () => void }>();
-
-  now(): number {
-    return this.time;
-  }
-
-  setTimeout(callback: () => void, ms: number): TimerHandle {
-    const handle = {} as TimerHandle;
-    this.timers.set(handle, { at: this.time + ms, callback });
-    return handle;
-  }
-
-  clearTimeout(handle: TimerHandle): void {
-    this.timers.delete(handle);
-  }
-
-  get pendingTimers(): number {
-    return this.timers.size;
-  }
-
-  /** Moves time forward and runs the timers that fall due, in order. */
-  async advance(ms: number): Promise<void> {
-    this.time += ms;
-    for (const [handle, timer] of [...this.timers].sort((a, b) => a[1].at - b[1].at)) {
-      if (timer.at > this.time) break;
-      this.timers.delete(handle);
-      timer.callback();
-      await new Promise((r) => setImmediate(r));
-    }
   }
 }
 
