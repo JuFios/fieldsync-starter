@@ -1,24 +1,23 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { setMaxListeners } from 'node:events';
 import { createWriteStream, mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { monitorEventLoopDelay } from 'node:perf_hooks';
+import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { compareWithServer, type StoredRow } from '@fieldsync/sim';
-import {
-  ALLOWED_TRANSITIONS,
-  asClientId,
-  HttpTransport,
-  MemoryStorage,
-  SyncClient,
-  type EntityName,
-  type MutatorName,
-  type Row,
-  type TicketStatus,
-} from '@fieldsync/sync-core';
+import { Worker } from 'node:worker_threads';
+import type { StoredRow } from '@fieldsync/sim';
+import type { EntityName, Row } from '@fieldsync/sync-core';
 import { Client, Pool } from 'pg';
 import { counterBy, gauge, histogramQuantiles } from './prometheus';
+import {
+  prng,
+  type Answer,
+  type ClientSetup,
+  type Command,
+  type Recorded,
+  type Reply,
+  type ThreadLoad,
+  type ThreadSetup,
+} from './protocol';
 import { migrate, ServerProcess } from './servers';
 
 export interface LoadOptions {
@@ -35,6 +34,17 @@ export interface LoadOptions {
   /** Longest wait for every client to hold the server's state once the actions stop, in ms. */
   convergeTimeoutMs: number;
   keepDatabase: boolean;
+  /** Threads the clients are spread over (see {@link defaultClientThreads}). */
+  threads: number;
+}
+
+/**
+ * Half of the machine's cores, at least one: the servers and Postgres of the run need the rest. Each
+ * thread then carries few enough clients that its own queueing stays out of the measured latency
+ * (`LoadReport.harness` shows whether it did).
+ */
+export function defaultClientThreads(): number {
+  return Math.max(1, Math.floor(availableParallelism() / 2));
 }
 
 const SITES = 10;
@@ -47,18 +57,6 @@ const DEAD_MS = 2_000;
 /** After a restart, 5xx and refused connections still count as the kill's (clients retry). */
 const KILL_GRACE_MS = 5_000;
 
-/** A small seeded PRNG (mulberry32): the plan of a run follows from its seed. */
-function prng(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
-  };
-}
-
 interface Delivery {
   /** When the change was written (the writer queued it), and when the reader held it, in ms. */
   at: number;
@@ -67,17 +65,6 @@ interface Delivery {
   live: boolean;
   /** The writer was online from the write to the delivery too (so its push was not held back). */
   bothOnline: boolean;
-}
-
-interface LoadClient {
-  index: number;
-  user: number;
-  client: SyncClient;
-  online: boolean;
-  onlineSince: number;
-  abort: AbortController;
-  random: () => number;
-  mutations: number;
 }
 
 export interface LoadReport {
@@ -98,11 +85,17 @@ export interface LoadReport {
   errors: { serverErrors: number; inKillWindow: number; network: number; statuses: Record<string, number> };
   convergence: { ms: number; divergent: number };
   /**
-   * How busy this process was while the clients acted. Every simulated client runs on its one thread,
-   * so a delivery measured end to end also waits for the others' work here: the busier the thread,
-   * the more of the end-to-end figures is the harness's own queueing rather than the system's.
+   * How busy the client threads were while the clients acted, the busiest one's figures. A delivery
+   * measured end to end also waits for the other clients' work on the reader's and the writer's
+   * threads: the busier a thread, the more of the end-to-end figures is the harness's own queueing
+   * rather than the system's.
    */
-  harness: { cpuPercentOfCore: number; eventLoopDelayMs: { p50: number; p95: number; p99: number; max: number } };
+  harness: {
+    threads: number;
+    /** Share of the time the busiest thread's event loop was busy, in %. */
+    busiestThreadPercent: number;
+    eventLoopDelayMs: { p50: number; p95: number; p99: number; max: number };
+  };
 }
 
 interface Quantiles {
@@ -123,6 +116,93 @@ const secondsToMs = (q: { count: number; quantiles: Record<string, number | unde
   const ms = (v: number | undefined) => (v === undefined ? undefined : Math.round(v * 1000));
   return { count: q.count, p50: ms(q.quantiles.p50), p95: ms(q.quantiles.p95), p99: ms(q.quantiles.p99) };
 };
+
+/** A client thread (`clients.ts`) and its commands not answered yet. */
+class ClientThread {
+  private readonly worker: Worker;
+  private nextId = 0;
+  private readonly waiting = new Map<number, { resolve: (value: unknown) => void; reject: (err: Error) => void }>();
+  private failed: Error | undefined;
+
+  constructor(setup: ThreadSetup) {
+    // The compiled thread next to this file (dist-sim/test/load, see tsconfig.sim.json).
+    this.worker = new Worker(join(__dirname, 'clients.js'), { workerData: setup });
+    this.worker.on('message', (reply: Reply) => {
+      const waiting = this.waiting.get(reply.id);
+      if (!waiting) return;
+      this.waiting.delete(reply.id);
+      if (reply.ok) waiting.resolve(reply.value);
+      else waiting.reject(new Error(`a client thread failed: ${reply.error}`));
+    });
+    this.worker.on('error', (err) => this.fail(err));
+    this.worker.on('exit', (code) => this.fail(new Error(`a client thread exited with code ${code}`)));
+  }
+
+  send<C extends Command>(command: C): Promise<Answer<C['type']>> {
+    if (this.failed) return Promise.reject(this.failed);
+    const id = (this.nextId += 1);
+    return new Promise((resolve, reject) => {
+      this.waiting.set(id, { resolve: resolve as (value: unknown) => void, reject });
+      this.worker.postMessage({ ...command, id });
+    });
+  }
+
+  async terminate(): Promise<void> {
+    this.failed ??= new Error('the client thread was stopped');
+    await this.worker.terminate();
+  }
+
+  /** A thread that failed or ended fails every command it has not answered, and every later one. */
+  private fail(err: Error): void {
+    this.failed ??= err;
+    for (const waiting of this.waiting.values()) waiting.reject(this.failed);
+    this.waiting.clear();
+  }
+}
+
+/** The records of every client thread as one. */
+function merge(parts: Recorded[]): Recorded {
+  const all: Recorded = { markers: [], seen: [], offline: [], statuses: {}, failures: [], mutations: 0 };
+  for (const part of parts) {
+    all.markers = all.markers.concat(part.markers);
+    all.seen = all.seen.concat(part.seen);
+    all.offline = all.offline.concat(part.offline);
+    all.failures = all.failures.concat(part.failures);
+    all.mutations += part.mutations;
+    for (const [status, n] of Object.entries(part.statuses)) all.statuses[status] = (all.statuses[status] ?? 0) + n;
+  }
+  return all;
+}
+
+/**
+ * Every delivery of a title to another client: from its write (the writer queued it) to the reader
+ * first holding it, and whether the reader, and the writer too, were online all that time. The
+ * writer and the reader may be on different threads; the times are the same clock's (`Date.now()`).
+ */
+function deliveriesOf(recorded: Recorded): Delivery[] {
+  const markers = new Map(recorded.markers.map((m) => [m.title, m]));
+  const offline = new Map<number, Array<{ from: number; to: number }>>();
+  for (const period of recorded.offline) {
+    const list = offline.get(period.index) ?? [];
+    list.push({ from: period.from, to: period.to ?? Number.POSITIVE_INFINITY });
+    offline.set(period.index, list);
+  }
+  const onlineThroughout = (index: number, from: number, to: number) =>
+    !(offline.get(index) ?? []).some((period) => period.from <= to && period.to > from);
+  const deliveries: Delivery[] = [];
+  for (const seen of recorded.seen) {
+    const marker = markers.get(seen.title);
+    if (!marker) throw new Error(`a client held ${seen.title}, which no client wrote`);
+    const live = onlineThroughout(seen.reader, marker.at, seen.at);
+    deliveries.push({
+      at: marker.at,
+      ms: seen.at - marker.at,
+      live,
+      bothOnline: live && onlineThroughout(marker.writer, marker.at, seen.at),
+    });
+  }
+  return deliveries;
+}
 
 /**
  * Drops the run's database through `maintenance`, or through a connection of its own when that one is
@@ -154,7 +234,8 @@ async function dropDatabase(
 }
 
 /**
- * The load scenario (task 6): `clients` real SyncClients in this process, over HTTP and SSE, against
+ * The load scenario (task 6): `clients` real SyncClients on `threads` threads of this process, over
+ * HTTP and SSE, against
  * two real server processes on one Postgres database, with random disconnections, the listening
  * connections of both instances terminated by the database midway, and one instance killed with
  * SIGKILL in the middle of its pushes and started again. Afterwards every client must hold exactly
@@ -191,10 +272,7 @@ export async function runLoad(options: LoadOptions, say: (line: string) => void)
     if (!closing) say(`a pooled database connection failed: ${err.message}`);
   });
   const servers: ServerProcess[] = [];
-  const clients: LoadClient[] = [];
-  // How busy this process is while the clients act (see `LoadReport.harness`); stopped in `finally`
-  // too, so a run that fails leaves no monitor behind.
-  const loopDelay = monitorEventLoopDelay({ resolution: 10 });
+  const threads: ClientThread[] = [];
   try {
     await migrate(databaseUrl, runLog);
 
@@ -233,172 +311,52 @@ export async function runLoad(options: LoadOptions, say: (line: string) => void)
     const [a, b] = servers as [ServerProcess, ServerProcess];
     say(`servers a ${a.url}, b ${b.url}; ${options.clients} clients of ${userCount} users over ${SITES} sites`);
 
-    // Requests the clients sent, and the 5xx and network failures among them.
-    const statuses: Record<string, number> = {};
-    const failuresAt: Array<{ at: number; kind: 'server' | 'network' }> = [];
-    const markers = new Map<string, { at: number; writer: number; seen: Set<number> }>();
-    const deliveries: Delivery[] = [];
-    let markerSeq = 0;
-
+    // The clients, spread over the threads one by one. Half of the clients write through the
+    // instance that holds their stream, half through the other one: every change has readers whose
+    // poke must cross instances.
+    const threadCount = Math.max(1, Math.min(options.threads, options.clients));
+    const shares: ClientSetup[][] = Array.from({ length: threadCount }, () => []);
+    const threadOf: number[] = [];
     for (let index = 0; index < options.clients; index += 1) {
-      const user = Math.floor(index / CLIENTS_PER_USER);
-      // Half of the clients write through the instance that holds their stream, half through the
-      // other one: every change has readers whose poke must cross instances.
-      const streamTo = servers[index % 2] as ServerProcess;
-      const writeTo = index % 4 < 2 ? streamTo : (servers[(index + 1) % 2] as ServerProcess);
-      const entry: LoadClient = {
-        index,
-        user,
-        client: undefined as unknown as SyncClient,
-        online: true,
-        onlineSince: Date.now(),
-        abort: new AbortController(),
-        random: prng(options.seed * 1_000_003 + index),
-        mutations: 0,
-      };
-      const fetchThrough: typeof fetch = async (input, init) => {
-        if (!entry.online) throw new TypeError('fetch failed: the client is offline');
-        // HttpTransport passes the URL as a string.
-        const path = (typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).replace(
-          'http://load.invalid',
-          '',
-        );
-        const target = path.startsWith('/sync/stream') ? streamTo : writeTo;
-        const signal = init?.signal ? AbortSignal.any([init.signal, entry.abort.signal]) : entry.abort.signal;
-        try {
-          const res = await fetch(`${target.url}${path}`, { ...init, signal });
-          statuses[res.status] = (statuses[res.status] ?? 0) + 1;
-          if (res.status >= 500) failuresAt.push({ at: Date.now(), kind: 'server' });
-          return res;
-        } catch (err) {
-          if (entry.online && !signal.aborted) failuresAt.push({ at: Date.now(), kind: 'network' });
-          throw err;
-        }
-      };
-      const owner = users[user];
-      if (!owner) throw new Error('no user for a client');
-      entry.client = new SyncClient({
-        clientId: asClientId(randomUUID()),
-        transport: new HttpTransport('http://load.invalid', owner.token, fetchThrough),
-        storage: new MemoryStorage(),
-        live: true,
-      });
-      // Every ticket title a client writes is unique: the first time another client holds it is the
-      // moment the change was delivered to it.
-      entry.client.subscribe(() => {
-        const now = Date.now();
-        for (const row of entry.client.rows('ticket')) {
-          const marker = typeof row.title === 'string' ? markers.get(row.title) : undefined;
-          if (!marker || marker.writer === index || marker.seen.has(index)) continue;
-          marker.seen.add(index);
-          const live = entry.online && entry.onlineSince <= marker.at;
-          const writer = clients[marker.writer];
-          const writerOnline = writer !== undefined && writer.online && writer.onlineSince <= marker.at;
-          deliveries.push({ at: marker.at, ms: now - marker.at, live, bothOnline: live && writerOnline });
-        }
-      });
-      clients.push(entry);
+      const streamTo = index % 2 === 0 ? 'a' : 'b';
+      const writeTo = index % 4 < 2 ? streamTo : streamTo === 'a' ? 'b' : 'a';
+      threadOf[index] = index % threadCount;
+      shares[index % threadCount]?.push({ index, user: Math.floor(index / CLIENTS_PER_USER), streamTo, writeTo });
     }
-
-    const newMarker = (writer: number) => {
-      const title = `load-${writer}-${(markerSeq += 1)}`;
-      markers.set(title, { at: Date.now(), writer, seen: new Set() });
-      return title;
-    };
-
-    /** One action of a client, as a user of the web app would take it, on the rows it holds. */
-    const act = async (c: LoadClient): Promise<void> => {
-      const owner = users[c.user];
-      if (!owner) return;
-      const tickets = c.client.rows('ticket');
-      const parts = c.client.rows('part');
-      const pick = <T>(list: readonly T[]): T | undefined => list[Math.floor(c.random() * list.length)];
-      const ticket = pick(tickets);
-      const r = c.random();
-      let name: MutatorName;
-      let args: Record<string, unknown>;
-      if (ticket === undefined || r < 0.25) {
-        name = 'ticket.create';
-        const site = pick(owner.sites) ?? '';
-        args = { id: randomUUID(), siteId: site, title: newMarker(c.index), description: '' };
-      } else if (r < 0.5) {
-        name = 'ticket.update';
-        args = { id: ticket.id, siteId: ticket.siteId, title: newMarker(c.index) };
-      } else if (r < 0.6) {
-        name = 'ticket.update';
-        args = { id: ticket.id, siteId: ticket.siteId, description: `Note ${Math.floor(c.random() * 1e6)}` };
-      } else if (r < 0.72) {
-        const from = ticket.status as TicketStatus;
-        const to = pick(ALLOWED_TRANSITIONS[from] ?? []);
-        if (to === undefined) return;
-        name = 'ticket.setStatus';
-        args = { id: ticket.id, siteId: ticket.siteId, from, to };
-      } else if (r < 0.84) {
-        name = 'part.add';
-        args = {
-          id: randomUUID(),
-          ticketId: ticket.id,
-          siteId: ticket.siteId,
-          name: 'Filter',
-          quantity: 1 + Math.floor(c.random() * 5),
-        };
-      } else if (r < 0.95) {
-        const part = pick(parts);
-        if (part === undefined) return;
-        name = 'part.adjust';
-        args = { id: part.id, siteId: part.siteId, delta: c.random() < 0.6 ? -1 : 2 };
-      } else if (r < 0.98 && owner.sites.length > 1) {
-        name = 'ticket.move';
-        args = { id: ticket.id, siteId: ticket.siteId, toSiteId: owner.sites.find((s) => s !== ticket.siteId) };
-      } else {
-        name = 'ticket.delete';
-        args = { id: ticket.id, siteId: ticket.siteId };
-      }
-      c.mutations += 1;
-      await c.client.mutate(name, args);
-    };
+    for (const share of shares) {
+      threads.push(
+        new ClientThread({
+          seed: options.seed,
+          meanPauseMs: options.meanPauseMs,
+          servers: { a: a.url, b: b.url },
+          users: users.map(({ token, sites: own }) => ({ token, sites: own })),
+          clients: share,
+        }),
+      );
+    }
+    const onAll = <C extends Command>(command: C) => Promise.all(threads.map((t) => t.send(command)));
+    say(`${threadCount} client threads`);
 
     let acting = true;
-    // Ends every pause at once when the actions stop, so the run lasts as long as asked.
-    const stopActing = new AbortController();
-    // Every client's pause waits on it at once.
-    setMaxListeners(options.clients + 10, stopActing.signal);
     const startedAt = Date.now();
-    loopDelay.enable();
     const cpuAtStart = process.cpuUsage();
-    const loops = clients.map(async (c) => {
-      while (acting) {
-        const paused = await sleep(-Math.log(1 - c.random()) * options.meanPauseMs, true, {
-          signal: stopActing.signal,
-        }).catch(() => false);
-        if (!paused || !acting) break;
-        await act(c).catch(() => undefined);
-      }
-    });
+    await onAll({ type: 'start' });
 
     // Disconnections: at any time about OFFLINE_SHARE of the clients are offline, each for 1-10 s.
-    let offlinePeriods = 0;
+    // Planned here, from the run's seed; each client's thread takes it offline and back.
     const meanOfflineMs = (OFFLINE_MS.min + OFFLINE_MS.max) / 2;
     const perSecond = OFFLINE_SHARE / ((1 - OFFLINE_SHARE) * (meanOfflineMs / 1000));
-    const reconnect = (c: LoadClient) => {
-      c.online = true;
-      c.onlineSince = Date.now();
-      c.abort = new AbortController();
-      // As the browser's `online` event does.
-      void c.client.sync();
-    };
+    const offlineUntil = new Array<number>(options.clients).fill(0);
     const disconnections = (async () => {
       while (acting) {
         await sleep(1_000);
-        for (const c of clients) {
-          if (!acting || !c.online || random() >= perSecond) continue;
-          c.online = false;
-          c.abort.abort();
-          offlinePeriods += 1;
+        for (let index = 0; index < options.clients; index += 1) {
+          if (!acting || (offlineUntil[index] ?? 0) > Date.now() || random() >= perSecond) continue;
           const ms = OFFLINE_MS.min + random() * (OFFLINE_MS.max - OFFLINE_MS.min);
-          setTimeout(() => {
-            if (!c.online) reconnect(c);
-          }, ms).unref();
+          offlineUntil[index] = Date.now() + ms;
+          const thread = threads[threadOf[index] ?? -1];
+          if (!thread) throw new Error(`client ${index} has no thread`);
+          await thread.send({ type: 'offline', index, ms });
         }
       }
     })();
@@ -424,53 +382,51 @@ export async function runLoad(options: LoadOptions, say: (line: string) => void)
     await sleep(Math.max(0, startedAt + options.durationMs - Date.now()));
 
     acting = false;
-    stopActing.abort();
-    await Promise.all(loops);
     await disconnections;
+    // Each thread stops its clients' actions, waits for those in flight and brings its clients back
+    // online.
+    const loads: ThreadLoad[] = await onAll({ type: 'stop' });
     const actedMs = Date.now() - startedAt;
-    loopDelay.disable();
     const cpu = process.cpuUsage(cpuAtStart);
-    const nsToMs = (ns: number) => Math.round(ns / 1e6);
+    const busiest = (pick: (l: ThreadLoad) => number) => Math.max(...loads.map(pick));
     const harness: LoadReport['harness'] = {
-      cpuPercentOfCore: Math.round(((cpu.user + cpu.system) / 1000 / actedMs) * 100),
+      threads: threadCount,
+      busiestThreadPercent: Math.round(busiest((l) => l.utilization) * 100),
       eventLoopDelayMs: {
-        p50: nsToMs(loopDelay.percentile(50)),
-        p95: nsToMs(loopDelay.percentile(95)),
-        p99: nsToMs(loopDelay.percentile(99)),
-        max: nsToMs(loopDelay.max),
+        p50: busiest((l) => l.eventLoopDelayMs.p50),
+        p95: busiest((l) => l.eventLoopDelayMs.p95),
+        p99: busiest((l) => l.eventLoopDelayMs.p99),
+        max: busiest((l) => l.eventLoopDelayMs.max),
       },
     };
-    for (const c of clients) if (!c.online) reconnect(c);
-    say(`actions stopped after ${actedMs} ms; converging`);
+    say(
+      `actions stopped after ${actedMs} ms (the run's process used ${Math.round(((cpu.user + cpu.system) / 1000 / actedMs) * 100)} % of a core); converging`,
+    );
 
     // Convergence: every client holds exactly the server's live rows of its user's sites.
     const convergeStarted = Date.now();
-    let divergent = clients.length;
+    let divergent = options.clients;
     while (Date.now() - convergeStarted < options.convergeTimeoutMs) {
-      await Promise.all(clients.map((c) => c.client.sync()));
+      await onAll({ type: 'sync' });
       const { rows } = await pool.query<{ entity: EntityName; id: string; site_id: string; data: Row }>(
         `SELECT entity, id, site_id, data FROM entities WHERE NOT deleted`,
       );
       const server: StoredRow[] = rows.map((r) => ({ entity: r.entity, id: r.id, siteId: r.site_id, data: r.data }));
-      divergent = clients.filter((c) => {
-        const owner = users[c.user];
-        return (
-          c.client.pendingCount > 0 ||
-          compareWithServer(server, new Set(owner?.sites ?? []), c.client.view()) !== undefined
-        );
-      }).length;
+      divergent = (await onAll({ type: 'check', rows: server })).reduce((sum, n) => sum + n, 0);
       if (divergent === 0) break;
       await sleep(1_000);
     }
     const convergenceMs = Date.now() - convergeStarted;
 
+    const recorded = merge(await onAll({ type: 'finish' }));
+    const deliveries = deliveriesOf(recorded);
     const texts = [await a.metrics(), bBeforeKill, await b.metrics()];
     const end = texts[0] ?? '';
     const killWindowEnd = restartedAt + KILL_GRACE_MS;
     const inKill = (at: number) => at >= killedAt && at <= killWindowEnd;
-    const serverErrors = failuresAt.filter((f) => f.kind === 'server' && !inKill(f.at)).length;
-    const network = failuresAt.filter((f) => f.kind === 'network' && !inKill(f.at)).length;
-    const mutationsQueued = clients.reduce((sum, c) => sum + c.mutations, 0);
+    const serverErrors = recorded.failures.filter((f) => f.kind === 'server' && !inKill(f.at)).length;
+    const network = recorded.failures.filter((f) => f.kind === 'network' && !inKill(f.at)).length;
+    const mutationsQueued = recorded.mutations;
     const live = deliveries.filter((d) => d.live).map((d) => d.ms);
     // Steady state: writer and reader online from the write to the delivery, and neither the
     // instance's death nor the lost listening connections in between (each delays pokes by design).
@@ -492,6 +448,7 @@ export async function runLoad(options: LoadOptions, say: (line: string) => void)
         users: userCount,
         sites: SITES,
         instances: 2,
+        clientThreads: threadCount,
         seed: options.seed,
         durationMs: actedMs,
         meanPauseMs: options.meanPauseMs,
@@ -516,12 +473,16 @@ export async function runLoad(options: LoadOptions, say: (line: string) => void)
         resets: counterBy(texts, 'fieldsync_resets_total', 'reason'),
         snapshots: counterBy(texts, 'fieldsync_snapshots_started_total').total ?? 0,
       },
-      failures: { offlinePeriods, listenerTerminated: terminated.rowCount ?? 0, instanceKilled: true },
+      failures: {
+        offlinePeriods: recorded.offline.length,
+        listenerTerminated: terminated.rowCount ?? 0,
+        instanceKilled: true,
+      },
       errors: {
         serverErrors,
-        inKillWindow: failuresAt.filter((f) => inKill(f.at)).length,
+        inKillWindow: recorded.failures.filter((f) => inKill(f.at)).length,
         network,
-        statuses,
+        statuses: recorded.statuses,
       },
       convergence: { ms: convergenceMs, divergent },
       harness,
@@ -531,13 +492,13 @@ export async function runLoad(options: LoadOptions, say: (line: string) => void)
     if (serverErrors > 0) report.problems.push(`${serverErrors} answers 5xx outside the window of the killed instance`);
     if (network > 0) report.problems.push(`${network} failed connections outside the window of the killed instance`);
     if (steady.length === 0) report.problems.push('no delivery in the steady state was measured');
-    // Latency is reported, not asserted: measured end to end it includes this process's own queueing
-    // (see `harness`), which depends on the machine rather than on the system under test.
+    // Latency is reported, not asserted: measured end to end it includes the client threads' own
+    // queueing (see `harness`), which depends on the machine rather than on the system under test.
     report.passed = report.problems.length === 0;
     return report;
   } finally {
-    loopDelay.disable();
-    for (const c of clients) c.client.dispose();
+    // Ends every client with its thread, also when the run failed before `finish`.
+    await Promise.all(threads.map((t) => t.terminate()));
     for (const server of servers) {
       await server.stop().catch(() => undefined);
       server.close();
