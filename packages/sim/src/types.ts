@@ -62,8 +62,11 @@ export interface Fixtures {
  * server on a real database; the engine's own tests use an in-memory reference server.
  */
 export interface SimServer {
-  /** Empties all data, writes the fixtures and makes the server read time from `now` (epoch ms). */
-  reset(fixtures: Fixtures, now: () => number): Promise<void>;
+  /**
+   * Empties all data, writes the fixtures and makes the server read time from `now` (epoch ms); with
+   * `instances: 2`, requests and GC runs of the run alternate between two server instances.
+   */
+  reset(fixtures: Fixtures, now: () => number, options?: ResetOptions): Promise<void>;
   /** Handles one request to completion. Must not throw for HTTP errors: they are responses. */
   send(request: SimRequest): Promise<SimResponse>;
   /** Every live row, independently of the server's own read paths (the oracle's source of truth). */
@@ -80,6 +83,12 @@ export interface SimServer {
    * the server's tables, in one transaction, between two requests.
    */
   setAccess(userId: string, sites: readonly string[]): Promise<void>;
+}
+
+/** How a run uses the server. */
+export interface ResetOptions {
+  /** Server instances on the one database (default 1). */
+  instances?: 1 | 2;
 }
 
 /** Change-log retention the server of a simulation runs with: one hour of virtual time. */

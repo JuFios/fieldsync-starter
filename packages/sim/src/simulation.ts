@@ -435,7 +435,7 @@ export class SimSystem {
   static async start(profile: Profile, server: SimServer): Promise<SimSystem> {
     const fixtures = buildFixtures(profile);
     const system = new SimSystem(profile, server, fixtures);
-    await server.reset(fixtures, () => system.clock.now());
+    await server.reset(fixtures, () => system.clock.now(), { instances: profile.instances ?? 1 });
     system.trace.push('open');
     for (const sim of system.clients) void sim.client.sync();
     await system.settle();
