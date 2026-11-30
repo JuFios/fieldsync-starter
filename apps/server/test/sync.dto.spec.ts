@@ -71,6 +71,25 @@ describe('PushRequestDto', () => {
   ])('rejects %j', async (input) => {
     await expect(pipe.transform(input, body)).rejects.toBeInstanceOf(BadRequestException);
   });
+
+  /** The messages of a refusal (one per property, `stopAtFirstError`). */
+  async function messagesFor(input: unknown): Promise<string[]> {
+    const err: unknown = await pipe.transform(input, body).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(BadRequestException);
+    return ((err as BadRequestException).getResponse() as { message: string[] }).message;
+  }
+
+  // A value of the wrong type is named for its type, not for a bound it cannot have.
+  it.each([
+    [{ clientId, mutations: 'nope' }, 'mutations must be an array'],
+    [{ clientId, mutations: [{ id: 'x', name: 'n', args: {} }] }, 'mutations.0.id must be an integer number'],
+    [{ clientId, mutations: [{ id: 1, name: 7, args: {} }] }, 'mutations.0.name must be a string'],
+  ])('names the type for %j', async (input, message) => {
+    expect(await messagesFor(input)).toEqual([message]);
+  });
 });
 
 describe('SnapshotQueryDto', () => {

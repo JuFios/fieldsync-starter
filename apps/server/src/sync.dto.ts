@@ -56,16 +56,22 @@ function UntouchedArguments(): PropertyDecorator {
   );
 }
 
+/*
+ * Decorators are applied bottom-up, so class-validator checks a property's constraints from the one
+ * nearest to it upwards; with `stopAtFirstError` only the first failure is reported. The type check
+ * therefore sits nearest to the property: a value of the wrong type is named for its type, not for a
+ * bound it cannot have ("must be an array", not "must contain no more than 100 elements").
+ */
 export class MutationDto {
   @ApiProperty({ description: 'Per-client mutation id: 1, 2, 3, … without gaps.', minimum: 1, example: 1 })
-  @IsInt()
-  @Min(1)
   @Max(MAX_WIRE_INTEGER)
+  @Min(1)
+  @IsInt()
   id!: number;
 
   @ApiProperty({ description: 'Mutator name.', example: 'ticket.create', maxLength: MAX_MUTATOR_NAME })
-  @IsString()
   @MaxLength(MAX_MUTATOR_NAME)
+  @IsString()
   name!: string;
 
   @ApiProperty({
@@ -85,10 +91,10 @@ export class PushRequestDto {
   clientId!: string;
 
   @ApiProperty({ type: [MutationDto], maxItems: MAX_PUSH_MUTATIONS })
-  @IsArray()
-  @ArrayMaxSize(MAX_PUSH_MUTATIONS)
   @ValidateNested({ each: true })
   @Type(() => MutationDto)
+  @ArrayMaxSize(MAX_PUSH_MUTATIONS)
+  @IsArray()
   mutations!: MutationDto[];
 }
 

@@ -391,7 +391,7 @@ covered by tests.
 Authentication is a global guard (`APP_GUARD`): every route requires a bearer token unless it is
 marked `@Public()` (only `/health`), so a new route cannot be left open by omission. A global
 `ValidationPipe` (`APP_PIPE`, `whitelist`, `transform`) validates DTO-typed parameters (`stopAtFirstError`: one
-message per invalid field); the push body and the pull query are DTOs, the arguments of a mutation
+message per invalid field, the type check first, so a value of the wrong type is named for its type); the push body and the pull query are DTOs, the arguments of a mutation
 are checked by the shared mutators in `sync-core`. A global filter (`APP_FILTER`) answers every
 error as a problem document (RFC 9457). Both are
 registered in the module, as the NestJS documentation recommends, so in-process test applications
