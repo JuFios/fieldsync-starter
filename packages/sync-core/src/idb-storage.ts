@@ -225,18 +225,6 @@ function cursorOf(value: unknown): Version | null {
 }
 
 /**
- * The client's state in IndexedDB (through `idb`): one database per user (its name is the user's
- * namespace), with the stores of {@link SyncDb}. Every operation is one transaction that awaits
- * nothing but its own requests (a transaction commits as soon as it has no pending request, so an
- * outside `await` would end it: MDN "Using IndexedDB", `idb` "Transaction lifetime"), and resolves
- * only once it completed (`tx.done`); a failed request aborts it, and the operation rejects (a full
- * quota is a `QuotaExceededError`).
- *
- * Another tab that opens a newer local schema makes this connection `blocking`: it closes at once,
- * so the newer app is not kept waiting, and reports `superseded`. The same happens when another tab
- * deletes the database (signing out).
- */
-/**
  * What the opens of one database tell each other while they wait (see {@link upgradePeers}), with
  * the local schema version each asks for.
  */
@@ -281,6 +269,18 @@ function upgradePeers(name: string, version: number, onBlocked: () => void): { b
   };
 }
 
+/**
+ * The client's state in IndexedDB (through `idb`): one database per user (its name is the user's
+ * namespace), with the stores of {@link SyncDb}. Every operation is one transaction that awaits
+ * nothing but its own requests (a transaction commits as soon as it has no pending request, so an
+ * outside `await` would end it: MDN "Using IndexedDB", `idb` "Transaction lifetime"), and resolves
+ * only once it completed (`tx.done`); a failed request aborts it, and the operation rejects (a full
+ * quota is a `QuotaExceededError`).
+ *
+ * Another tab that opens a newer local schema makes this connection `blocking`: it closes at once,
+ * so the newer app is not kept waiting, and reports `superseded`. The same happens when another tab
+ * deletes the database (signing out).
+ */
 export class IdbSyncStorage implements SyncStorage {
   private constructor(
     private readonly db: IDBPDatabase<SyncDb>,
