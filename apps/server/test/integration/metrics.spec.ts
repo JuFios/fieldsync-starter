@@ -245,7 +245,12 @@ describeWithDb('metrics', () => {
       seen.push(user.token, user.id, other, await traffic(user, other));
     }
     const text = await scrape();
-    expect([...seriesOf(text)].filter((series) => !baseline.has(series))).toEqual([]);
+    // Only the application's own series take labels from what it serves. The runtime's default
+    // metrics (nodejs_*, process_*) gain series as the process runs, a garbage collection `kind` the
+    // first time V8 runs one of that kind, whatever the traffic.
+    const own = (series: string) => series.startsWith('fieldsync_');
+    expect([...seriesOf(text)].filter((series) => own(series) && !baseline.has(series))).toEqual([]);
+    // Every series, the runtime's too, is checked for the values of the clients.
     expect(seen.filter((value) => text.includes(value))).toEqual([]);
   });
 });
