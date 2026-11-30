@@ -5,6 +5,7 @@ import {
   ArrayNotEmpty,
   IsBoolean,
   IsDefined,
+  IsIn,
   IsOptional,
   IsString,
   Matches,
@@ -74,6 +75,13 @@ function isTrustProxy(value: unknown): boolean {
   if (typeof value === 'number') return Number.isInteger(value) && value >= 1 && value <= 10;
   return typeof value === 'string' && value.split(',').every((entry) => PROXY_ENTRY.test(entry.trim()));
 }
+
+/** pino's log levels, plus `silent`. */
+export const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
+export type LogLevel = (typeof LOG_LEVELS)[number];
+
+/** A host to listen on: an IPv4 or IPv6 address, or a host name. */
+const LISTEN_HOST = /^(?:[0-9a-z.-]+|[0-9a-f:.]+)$/i;
 
 /** An integer setting; the message names the variable and its value (settings are never secrets here). */
 function IntegerIn(min: number, max: number): PropertyDecorator {
@@ -257,6 +265,41 @@ export class EnvironmentVariables {
   @ToBoolean()
   @IsBoolean({ message: withValue('must be "true" or "false"') })
   API_DOCS_ENABLED = false;
+
+  /** Lowest level written to the log (pino levels); `silent` writes nothing. */
+  @Expose()
+  @Transform(({ value }: TransformFnParams) => {
+    const v = trimmed(value);
+    return typeof v === 'string' ? v.toLowerCase() : v;
+  })
+  @IsIn(LOG_LEVELS, { message: withValue(`must be one of ${LOG_LEVELS.join(', ')}`) })
+  LOG_LEVEL: LogLevel = 'info';
+
+  /**
+   * Port of the Prometheus endpoint (`GET /metrics`), served apart from the API so that the API's
+   * port never exposes it. 0 takes a free port (tests).
+   */
+  @Expose()
+  @IntegerIn(0, 65_535)
+  METRICS_PORT = 9464;
+
+  /**
+   * Address the metrics endpoint listens on: the loopback interface unless set, so it is reachable
+   * from the network only when asked for (a container sets 0.0.0.0 for a scraper in its network).
+   */
+  @Expose()
+  @Transform(({ value }: TransformFnParams) => trimmed(value))
+  @Matches(LISTEN_HOST, { message: withValue('must be an IPv4 or IPv6 address or a host name') })
+  METRICS_HOST = '127.0.0.1';
+
+  /**
+   * How often the connection that listens for change notifications is checked with a query. A
+   * connection that a network device dropped silently reports no error; the check finds it, and the
+   * server reconnects (and pokes every stream, since notifications may have been missed).
+   */
+  @Expose()
+  @IntegerIn(1_000, 60_000)
+  LISTEN_HEALTHCHECK_MS = 10_000;
 }
 
 /** Typed access to the validated settings: `config.get('PORT', { infer: true })` is a number. */
@@ -296,6 +339,11 @@ export function validate(env: Record<string, unknown>): EnvironmentVariables {
     problems.push(
       `MUTATION_RESULT_RETENTION_SECONDS must not be shorter than CHANGELOG_RETENTION_SECONDS ` +
         `(got ${config.MUTATION_RESULT_RETENTION_SECONDS} and ${config.CHANGELOG_RETENTION_SECONDS})`,
+    );
+  }
+  if (problems.length === 0 && config.METRICS_PORT !== 0 && config.METRICS_PORT === config.PORT) {
+    problems.push(
+      `METRICS_PORT must differ from PORT, so the API's port never serves the metrics (got ${config.PORT})`,
     );
   }
   if (problems.length > 0) throw new ConfigError(problems);

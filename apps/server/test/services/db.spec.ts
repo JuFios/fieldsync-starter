@@ -123,7 +123,10 @@ describe('Db', () => {
       const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
       try {
         await expect(db.tx(() => Promise.reject(new Error('rejected')))).rejects.toThrow('rejected');
-        expect(warn).toHaveBeenCalledWith('Rollback failed after "rejected": connection terminated');
+        expect(warn).toHaveBeenCalledWith(
+          { event: 'db.rollback_failed', cause: 'rejected', error: 'connection terminated' },
+          'A rollback failed after an error',
+        );
         expect(runner.release).toHaveBeenCalled();
       } finally {
         warn.mockRestore();

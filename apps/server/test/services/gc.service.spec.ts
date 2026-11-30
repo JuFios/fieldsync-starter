@@ -260,7 +260,10 @@ describe('GcService', () => {
       error.mockImplementation(() => undefined);
       gc.onModuleInit();
       await jest.advanceTimersByTimeAsync(60_000);
-      expect(error).toHaveBeenCalledWith('connection reset');
+      expect(error).toHaveBeenCalledWith(
+        { event: 'gc.failed', err: expect.objectContaining({ message: 'connection reset' }) },
+        'A GC run failed',
+      );
       await jest.advanceTimersByTimeAsync(60_000);
       expect(db.tx).toHaveBeenCalledTimes(2);
     });

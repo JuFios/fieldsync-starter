@@ -24,6 +24,7 @@
     "test:sim": "npm run build:test-kit && npm run test:sim -w @fieldsync/server",
     "test:bench": "npm run build:test-kit && npm run test:bench -w @fieldsync/server",
     "sim": "npm run build:core && npm run build:sim && npm run sim -w @fieldsync/server --",
+    "load": "npm run build:core && npm run build:sim && npm run load -w @fieldsync/server --",
     "test:e2e": "npm test -w @fieldsync/e2e",
     "build:sim": "npm run build -w @fieldsync/sim"
   },

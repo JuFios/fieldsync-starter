@@ -13,18 +13,20 @@ import {
   WITHHELD_REJECTION_MESSAGE,
 } from '@fieldsync/sync-core';
 import { AccessService, clientForbidden } from './access';
+import { announceChanges } from './change-notifications';
 import type { AuthUser, SignedIn } from './auth';
 import { Clock } from './clock';
 import { Db, onlyRow, type TxSql } from './db';
 import { isTransient } from './db-errors';
+import { withLogContext } from './logging';
+import { Metrics } from './metrics';
 import { ProblemException, retryLater } from './problem';
 import { applyMutation, finishMutation, type LogEntry, type MutationRecord } from './server-tx';
-import { StreamService } from './stream.service';
 
-interface Outcome {
+/** A mutation's result, and whether it answers a copy of a mutation handled before. */
+interface Handled {
   result: MutationResult;
-  /** Sites whose data the mutation changed, to notify after the commit. */
-  touched: string[];
+  copy: boolean;
 }
 
 interface StoredResult {
@@ -57,8 +59,8 @@ export class PushService {
 
   constructor(
     private readonly db: Db,
-    private readonly streams: StreamService,
     private readonly clock: Clock,
+    private readonly metrics: Metrics,
     private readonly access: AccessService,
   ) {}
 
@@ -73,14 +75,20 @@ export class PushService {
     const { user } = signedIn;
     const results: MutationResult[] = [];
     for (const m of req.mutations) {
-      // A transient failure is a 503: this mutation was not applied, the ones before it were, and
-      // the client's retry gets those answered as duplicates.
-      const { result, touched } = await this.db
-        .tx((c) => this.applyOne(c, signedIn, req.clientId, m))
-        .catch((err: unknown) => {
-          throw isTransient(err) ? retryLater() : err;
-        });
-      if (touched.length > 0) this.streams.notify(touched);
+      // Every record logged while the mutation is handled names it and its client (task 3.3.8).
+      const result = await withLogContext({ clientId: req.clientId, mutationId: m.id, mutation: m.name }, () =>
+        this.db
+          .tx((c) => this.applyOne(c, signedIn, req.clientId, m))
+          // A transient failure is a 503: this mutation was not applied, the ones before it were, and
+          // the client's retry gets those answered as duplicates.
+          .catch((err: unknown) => {
+            throw isTransient(err) ? retryLater() : err;
+          })
+          .then((outcome) => {
+            this.recordOutcome(outcome);
+            return outcome.result;
+          }),
+      );
       results.push(result);
     }
     // Every mutation of the request is handled by now: a transient failure here must not say that
@@ -143,7 +151,7 @@ export class PushService {
    * Locks are always taken in this order: client row, entity rows (tickets, then parts, by id),
    * `log_head` last.
    */
-  private async applyOne(c: TxSql, signedIn: SignedIn, clientId: ClientId, m: ReceivedMutation): Promise<Outcome> {
+  private async applyOne(c: TxSql, signedIn: SignedIn, clientId: ClientId, m: ReceivedMutation): Promise<Handled> {
     const { user } = signedIn;
     const { last, ownerId, retired } = await this.lockClient(c, clientId, user.id);
     if (ownerId !== user.id) throw this.refuse(user, clientId);
@@ -152,7 +160,7 @@ export class PushService {
     // mutations before this one stay applied, and the client's retry gets them as copies).
     const sites = await this.access.sitesIfStillSignedIn(c, user, signedIn.tokenHash);
     if (sites === null) throw new UnauthorizedException();
-    if (m.id <= last) return { result: await this.previousResult(c, sites, clientId, m.id), touched: [] };
+    if (m.id <= last) return { result: await this.previousResult(c, sites, clientId, m.id), copy: true };
     if (retired) {
       // Its owner continues under another id: nothing new is applied under this one, so a late copy
       // of an old request cannot apply a mutation the client has since sent again under the new id.
@@ -187,13 +195,14 @@ export class PushService {
       } else {
         // The same mutation would fail the same way on every retry (a defect of the mutator or of the
         // data, not of the moment): it is rejected, so the queue behind it moves on.
-        this.logger.error(
-          `Mutation ${m.id} (${m.name}) of client ${clientId} failed`,
-          err instanceof Error ? err.stack : String(err),
-        );
+        this.logger.error({ event: 'mutation.failed', err }, 'A mutation failed and is rejected as INTERNAL');
         result = rejected(m.id, { code: 'INTERNAL', message: 'The server could not apply this mutation' });
       }
     }
+    // In the transaction, so the streams of every instance hear of the change once it commits, and
+    // before the change log's lock is taken, which this extra statement must not hold up. Wall-clock
+    // time, for the delay until the pokes go out (the mutation's own time comes from the Clock).
+    await announceChanges(c, [...new Set(entries.map((e) => e.siteId))], Date.now());
     // Last: one statement records the outcome and appends the changes; the change log's ordering
     // lock is held from here to the commit only.
     const version = await finishMutation(c, {
@@ -208,13 +217,34 @@ export class PushService {
       at,
     });
     if (result.status === 'applied' && version !== undefined) result = { ...result, version: asVersion(version) };
-    return { result, touched: [...new Set(entries.map((e) => e.siteId))] };
+    return { result, copy: false };
   }
 
   /** A request under another user's client id: logged as a security event (without any secret), refused. */
   private refuse(user: AuthUser, clientId: ClientId): ProblemException {
-    this.logger.warn(`User ${user.id} was refused client ${clientId}, which belongs to another user`);
+    this.logger.warn(
+      { event: 'client.refused', userId: user.id, clientId },
+      'A user was refused a client id that belongs to another user',
+    );
     return clientForbidden(clientId);
+  }
+
+  /**
+   * Counts the outcome and writes one record per handled mutation: first rejections at info, the rest
+   * at debug (the client and the mutation come from the log context). A copy counts as a copy,
+   * whatever its original outcome, so each rejection is counted once.
+   */
+  private recordOutcome({ result, copy }: Handled): void {
+    if (copy) {
+      this.metrics.mutationHandled('duplicate');
+      this.logger.debug({ event: 'mutation.duplicate' }, 'A copy of a handled mutation was answered');
+    } else if (result.status === 'rejected') {
+      this.metrics.mutationHandled('rejected', result.code);
+      this.logger.log({ event: 'mutation.rejected', code: result.code }, 'A mutation was rejected');
+    } else {
+      this.metrics.mutationHandled('applied');
+      this.logger.debug({ event: 'mutation.applied' }, 'A mutation was applied');
+    }
   }
 
   /**

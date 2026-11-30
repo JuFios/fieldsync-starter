@@ -135,6 +135,11 @@ export interface Profile {
    * quietly stop exercising what it is meant to. Lowering one needs a reason in the README.
    */
   minimumPerSeed: Readonly<Record<string, number>>;
+  /**
+   * Server instances on the one database (default 1). With two, requests and GC runs alternate
+   * between them: no instance may hold state the other one needs (task 3.3.8, fan-out).
+   */
+  instances?: 1 | 2;
 }
 
 /** Concurrent edits of one field: the later one is rejected with the current value (3.3.5). */
@@ -401,10 +406,22 @@ const full: Profile = {
   },
 };
 
-export const PROFILES = { baseline, rejections, 'multi-site': multiSite, access, full } satisfies Record<
-  string,
-  Profile
->;
+/** Everything at once, with every request and GC run alternating between two server instances. */
+const twoInstances: Profile = {
+  ...full,
+  name: 'two-instances',
+  description: 'the full profile, with requests and log compaction alternating between two server instances',
+  instances: 2,
+};
+
+export const PROFILES = {
+  baseline,
+  rejections,
+  'multi-site': multiSite,
+  access,
+  full,
+  'two-instances': twoInstances,
+} satisfies Record<string, Profile>;
 export type ProfileName = keyof typeof PROFILES;
 
 export function profileNamed(name: string): Profile {

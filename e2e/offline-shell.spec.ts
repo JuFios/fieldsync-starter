@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrowserContext, Page } from '@playwright/test';
 import { TicketsPage } from './support/tickets-page';
 import { expect, test } from './support/world';
+import { reload } from './support/navigation';
 
 const unique = (title: string) => `${title} ${randomUUID().slice(0, 8)}`;
 
@@ -47,7 +48,7 @@ test.describe('the app offline (task 3.3.9)', () => {
       // Its card, by a link and by its address after a reload.
       await cold.ticket(offline).click();
       await expect(cold.page.getByRole('heading', { level: 1, name: offline })).toBeVisible();
-      await cold.page.reload();
+      await reload(cold.page);
       await expect(cold.page.getByRole('heading', { level: 1, name: offline })).toBeVisible();
       await expect(cold.status).toHaveText('offline · 1 pending');
       await cold.page.getByRole('link', { name: '← All tickets' }).click();

@@ -1,5 +1,5 @@
-import type { LoggerService } from '@nestjs/common';
 import { Pool } from 'pg';
+import type { DestinationStream } from 'pino';
 import { startApp, type RunningApp } from './app';
 import { createTestDatabase, hasDatabase, type TestDatabase } from './database';
 import { Fixtures } from './fixtures';
@@ -22,13 +22,16 @@ export interface IntegrationContext {
 
 /**
  * Registers beforeAll/afterAll hooks that give the calling test file its own database and a
- * running server (logging to `logger`, if given). Use inside a `describeWithDb` block.
+ * running server (logging to `logDestination`, if given). Use inside a `describeWithDb` block.
  */
-export function useIntegration(env: Record<string, string> = {}, logger?: LoggerService): IntegrationContext {
+export function useIntegration(
+  env: Record<string, string> = {},
+  logDestination?: DestinationStream,
+): IntegrationContext {
   const ctx = {} as IntegrationContext;
   beforeAll(async () => {
     ctx.database = await createTestDatabase();
-    ctx.server = await startApp(ctx.database.url, env, logger);
+    ctx.server = await startApp(ctx.database.url, env, logDestination);
     ctx.db = new Pool({ connectionString: ctx.database.url, max: 4, application_name: TEST_APPLICATION_NAME });
     ctx.db.on('error', () => undefined);
     ctx.fixtures = new Fixtures(ctx.db);

@@ -15,6 +15,7 @@ import {
   throttleTime,
 } from 'rxjs';
 import type { EnvironmentVariables } from './config';
+import { Metrics } from './metrics';
 import { ProblemException } from './problem';
 
 /**
@@ -47,6 +48,8 @@ interface Subscriber {
   /** The sites as last checked (see {@link StreamClient.sites}); replaced at every heartbeat. */
   sites: ReadonlySet<string>;
   pokes: Subject<void>;
+  /** When the oldest change announced to this stream and not yet poked for was announced (ms). */
+  announcedAt: number | undefined;
 }
 
 function sameSites(a: ReadonlySet<string>, b: readonly string[]): boolean {
@@ -86,7 +89,11 @@ export class StreamService implements OnModuleDestroy {
   /** Open streams of each user. */
   private readonly perUser = new Map<string, number>();
 
-  constructor(config: ConfigService<EnvironmentVariables, true>) {
+  constructor(
+    config: ConfigService<EnvironmentVariables, true>,
+    private readonly metrics: Metrics,
+  ) {
+    metrics.watchStreams(() => this.subscribers.size);
     this.heartbeatMs = config.get('STREAM_HEARTBEAT_MS', { infer: true });
     this.perUserLimit = config.get('STREAMS_PER_USER', { infer: true });
   }
@@ -124,9 +131,9 @@ export class StreamService implements OnModuleDestroy {
       // `error` event and logs nothing, and the response has started, so no problem answer can be
       // sent. The stream ends instead, and the client reconnects with its backoff.
       catchError((err: unknown) => {
-        const error = err instanceof Error ? err : new Error(String(err));
-        // The message and the stack only: a query error object also carries the query's parameters.
-        this.logger.error(`A notification stream failed: ${error.message}`, error.stack);
+        // The log's error serializer keeps the message and the stack only: a query error object also
+        // carries the query's parameters.
+        this.logger.error({ event: 'stream.failed', err }, 'A notification stream failed');
         return EMPTY;
       }),
       takeUntil(this.shutdown),
@@ -138,7 +145,10 @@ export class StreamService implements OnModuleDestroy {
   private reserve(user: string): void {
     const open = this.countOf(user);
     if (open >= this.perUserLimit) {
-      this.logger.warn(`User ${user} was refused a notification stream: ${open} are open`);
+      this.logger.warn(
+        { event: 'stream.refused', userId: user, open },
+        'A user was refused a notification stream: as many as allowed are open',
+      );
       throw new ProblemException(
         HttpStatus.TOO_MANY_REQUESTS,
         'TOO_MANY_REQUESTS',
@@ -150,11 +160,29 @@ export class StreamService implements OnModuleDestroy {
     this.perUser.set(user, open + 1);
   }
 
-  /** Pokes every open stream of one of these sites. */
-  notify(siteIds: readonly string[]): void {
+  /**
+   * Pokes every open stream of one of these sites; returns how many were poked. `announcedAt` is when
+   * the change was announced (ms), for the delay until each poke is written.
+   */
+  notify(siteIds: readonly string[], announcedAt?: number): number {
+    let poked = 0;
     for (const sub of this.subscribers) {
-      if (siteIds.some((site) => sub.sites.has(site))) sub.pokes.next();
+      if (siteIds.some((site) => sub.sites.has(site))) {
+        if (announcedAt !== undefined) sub.announcedAt = Math.min(sub.announcedAt ?? announcedAt, announcedAt);
+        sub.pokes.next();
+        poked += 1;
+      }
     }
+    return poked;
+  }
+
+  /**
+   * Pokes every open stream, whatever its sites: after notifications may have been missed (see
+   * ChangeListener), each client pulls once and so learns of any change it was not told about.
+   */
+  pokeAll(): number {
+    for (const sub of this.subscribers) sub.pokes.next();
+    return this.subscribers.size;
   }
 
   /** Ends every stream (Nest then ends each response) and refuses new ones. */
@@ -166,12 +194,19 @@ export class StreamService implements OnModuleDestroy {
 
   private subscribe(sites: readonly string[], client: StreamClient): Observable<MessageEvent> {
     return new Observable<MessageEvent>((out) => {
-      const sub: Subscriber = { sites: new Set(sites), pokes: new Subject<void>() };
+      const sub: Subscriber = { sites: new Set(sites), pokes: new Subject<void>(), announcedAt: undefined };
       this.subscribers.add(sub);
       out.next({ type: 'ready', data: { heartbeatMs: this.heartbeatMs } });
       const pokes = sub.pokes
         .pipe(throttleTime(POKE_WINDOW_MS, asyncScheduler, { leading: true, trailing: true }))
-        .subscribe(() => out.next({ type: 'poke', data: {} }));
+        .subscribe(() => {
+          out.next({ type: 'poke', data: {} });
+          // One poke stands for every change announced since the last one: the oldest one's delay.
+          if (sub.announcedAt !== undefined) {
+            this.metrics.pokeDelay.observe(Math.max(0, Date.now() - sub.announcedAt) / 1000);
+            sub.announcedAt = undefined;
+          }
+        });
       // Heartbeat ticks in a row with writes backed up; at two the client has read nothing for a
       // whole interval and is dropped, which closes the connection and so ends the subscription.
       let backedUpTicks = 0;
@@ -185,7 +220,10 @@ export class StreamService implements OnModuleDestroy {
             checking = false;
             if (out.closed) return;
             if (next === null) {
-              this.logger.log(`A notification stream of user ${client.user} ended: its token is no longer valid`);
+              this.logger.log(
+                { event: 'stream.token_invalid', userId: client.user },
+                'A notification stream ended: its token is no longer valid',
+              );
               out.complete();
               return;
             }
@@ -196,9 +234,11 @@ export class StreamService implements OnModuleDestroy {
           })
           .catch((err: unknown) => {
             checking = false;
-            const error = err instanceof Error ? err : new Error(String(err));
             // Access cannot be checked: the stream ends, the client reconnects and is checked anew.
-            this.logger.error(`A notification stream could not check its access: ${error.message}`, error.stack);
+            this.logger.error(
+              { event: 'stream.access_check_failed', err },
+              'A notification stream could not check its access',
+            );
             out.complete();
           });
       };

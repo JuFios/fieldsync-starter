@@ -52,7 +52,10 @@ describe('RequestValidationPipe', () => {
       await expect(pipe.transform(value, { type: 'query', metatype: PullQueryDto })).rejects.toBeInstanceOf(
         BadRequestException,
       );
-      expect(warn).toHaveBeenCalledWith('A request could not be copied into PullQueryDto', expect.any(String));
+      expect(warn).toHaveBeenCalledWith(
+        { event: 'request.unconvertible', target: 'PullQueryDto', err: expect.any(TypeError) },
+        'A request could not be copied into its DTO',
+      );
       expect(JSON.stringify(warn.mock.calls)).not.toContain('value-not-to-log');
     } finally {
       warn.mockRestore();

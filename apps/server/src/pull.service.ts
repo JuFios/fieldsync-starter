@@ -13,13 +13,15 @@ import { Db, onlyRow, type TxSql } from './db';
 import { isTransient } from './db-errors';
 import { retryLater } from './problem';
 import { aheadOfLog, resetRequired } from './log-floor';
+import { Metrics } from './metrics';
+import { Clock } from './clock';
 
 /**
  * A page of the log for some sites: changes after the cursor ($1) up to the head ($2) of the sites
  * $3, at most $4. Served by the primary key or by `change_log_site_version_idx`, as the planner
  * finds cheaper (README, Indexes; checked by `indexes.spec.ts`).
  */
-export const PULL_PAGE_SQL = `SELECT version, site_id, entity, entity_id, op, data
+export const PULL_PAGE_SQL = `SELECT version, site_id, entity, entity_id, op, data, created_at
   FROM change_log
  WHERE version > $1 AND version <= $2 AND site_id = ANY($3::uuid[])
  ORDER BY version
@@ -32,6 +34,7 @@ interface LogRow {
   entity_id: string;
   op: 'put' | 'del';
   data: Change['data'];
+  created_at: Date;
 }
 
 @Injectable()
@@ -41,6 +44,8 @@ export class PullService {
   constructor(
     private readonly db: Db,
     private readonly access: AccessService,
+    private readonly clock: Clock,
+    private readonly metrics: Metrics,
   ) {}
 
   /**
@@ -60,6 +65,13 @@ export class PullService {
   pull(user: AuthUser, cursor: number, limit: number, clientId?: ClientId): Promise<PullResponse> {
     return this.db
       .tx((c) => this.page(c, user, cursor, limit, clientId), { isolation: 'REPEATABLE READ', readOnly: true })
+      .then(({ response, writtenAt }) => {
+        // Task 3.3.8: the time from each change being written to a client receiving it, once the
+        // page is read (`created_at` comes from the Clock of the instance that applied the change).
+        const now = this.clock.now().getTime();
+        for (const at of writtenAt) this.metrics.changeDelivery.observe(Math.max(0, now - at) / 1000);
+        return response;
+      })
       .catch((err: unknown) => {
         throw isTransient(err) ? retryLater() : err;
       });
@@ -71,22 +83,29 @@ export class PullService {
     cursor: number,
     limit: number,
     clientId?: ClientId,
-  ): Promise<PullResponse> {
+  ): Promise<{ response: PullResponse; writtenAt: number[] }> {
     const ends = await c.query<{ head: string; floor: string }>(
       `SELECT h.version AS head, f.version AS floor FROM log_head h, log_floor f WHERE h.id = 1 AND f.id = 1`,
     );
     const logEnds = onlyRow(ends, 'the head and floor of the log');
     const headVersion = Number(logEnds.head);
     const floor = Number(logEnds.floor);
-    if (cursor < floor) throw resetRequired(floor);
-    if (cursor > headVersion) throw aheadOfLog(floor, headVersion);
+    if (cursor < floor) {
+      this.metrics.resets.inc({ route: 'pull', reason: 'below_floor' });
+      throw resetRequired(floor);
+    }
+    if (cursor > headVersion) {
+      this.metrics.resets.inc({ route: 'pull', reason: 'ahead_of_head' });
+      throw aheadOfLog(floor, headVersion);
+    }
     // Every page is filtered, whatever the cursor: the original filtered only the first one (F-07).
     const sites = await this.access.sites(c, user);
 
     // One row more than the page tells whether more changes follow.
     const { rows } = await c.query<LogRow>(PULL_PAGE_SQL, [cursor, headVersion, sites, limit + 1]);
     const hasMore = rows.length > limit;
-    const changes: Change[] = rows.slice(0, limit).map((r) => ({
+    const page = rows.slice(0, limit);
+    const changes: Change[] = page.map((r) => ({
       version: asVersion(Number(r.version)),
       entity: r.entity,
       id: r.entity_id,
@@ -104,21 +123,27 @@ export class PullService {
       const client = res.rows[0];
       // Another user's client id is refused (F-33); one nobody has used yet has handled nothing.
       if (client && client.user_id !== user.id) {
-        this.logger.warn(`User ${user.id} was refused client ${clientId}, which belongs to another user`);
+        this.logger.warn(
+          { event: 'client.refused', userId: user.id, clientId },
+          'A user was refused a client id that belongs to another user',
+        );
         throw clientForbidden(clientId);
       }
       lastMutationId = client ? asLastMutationId(Number(client.last_mutation_id)) : 0;
     }
 
     return {
-      changes,
-      // A page with more after it is full, so it has a last change.
-      nextCursor: hasMore ? (changes.at(-1)?.version ?? asVersion(cursor)) : asVersion(headVersion),
-      hasMore,
-      lastMutationId,
-      head: asVersion(headVersion),
-      // From this snapshot too: the client drops sites missing here and loads new ones (3.3.4).
-      sites,
+      response: {
+        changes,
+        // A page with more after it is full, so it has a last change.
+        nextCursor: hasMore ? (changes.at(-1)?.version ?? asVersion(cursor)) : asVersion(headVersion),
+        hasMore,
+        lastMutationId,
+        head: asVersion(headVersion),
+        // From this snapshot too: the client drops sites missing here and loads new ones (3.3.4).
+        sites,
+      },
+      writtenAt: page.map((r) => r.created_at.getTime()),
     };
   }
 }

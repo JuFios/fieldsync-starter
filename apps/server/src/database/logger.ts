@@ -13,13 +13,14 @@ export class SafeTypeOrmLogger implements TypeOrmLogger {
     // Successful queries are not logged.
   }
 
+  /** The error's message only: the error object of a failed query carries its parameters too. */
   logQueryError(error: string | Error, query: string, _parameters?: unknown[]): void {
     const message = typeof error === 'string' ? error : error.message;
-    this.logger.error(`Query failed: ${message} -- ${oneLine(query)}`);
+    this.logger.error({ event: 'db.query_failed', error: message, query: oneLine(query) }, 'Query failed');
   }
 
   logQuerySlow(time: number, query: string, _parameters?: unknown[]): void {
-    this.logger.warn(`Slow query (${time} ms): ${oneLine(query)}`);
+    this.logger.warn({ event: 'db.query_slow', durationMs: time, query: oneLine(query) }, 'Slow query');
   }
 
   logSchemaBuild(_message: string): void {

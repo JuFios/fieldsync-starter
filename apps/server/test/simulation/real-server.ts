@@ -5,6 +5,7 @@ import { Test } from '@nestjs/testing';
 import {
   SIM_RETENTION_MS,
   type Fixtures,
+  type ResetOptions,
   type ServerError,
   type SimRequest,
   type SimResponse,
@@ -65,79 +66,86 @@ class RecordingExceptionFilter extends ProblemFilter {
   }
 }
 
-/**
- * The real server on a real database, as a {@link SimServer}: the production AppModule with only the
- * Clock replaced and the production app settings, called over real HTTP through supertest. Data
- * is reset between runs with TRUNCATE ... RESTART IDENTITY and a zero log head and floor, so versions start at 1 for every run and
- * the physical row order is the same in every run of a seed.
- */
-export class RealServer implements SimServer {
-  private errors: ServerError[] = [];
-
-  private constructor(
-    /** The application, for tests of the binding itself. */
-    readonly app: INestApplication,
-    /** The application's HTTP server, for tests of the binding itself. */
-    readonly httpServer: Server,
-    private readonly clock: SimulatedClock,
-    /** Direct connection for fixtures and the oracle, independent of the server's data layer. */
-    private readonly db: Pool,
-  ) {}
-
+/** One instance of the application: its HTTP server and the kept-alive connection the binding uses. */
+interface Instance {
+  app: INestApplication;
+  httpServer: Server;
   /**
    * One kept-alive connection for every request. superagent's default (`agent: false`) opens a
    * connection per request, and each closed one waits in TIME_WAIT (30 s on macOS): a long search
    * would run out of ephemeral ports. Requests are sequential, so one socket is enough.
    */
-  private readonly agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  agent: Agent;
+}
+
+/**
+ * The real server on a real database, as a {@link SimServer}: the production AppModule with only the
+ * Clock replaced and the production app settings, called over real HTTP through supertest. Data
+ * is reset between runs with TRUNCATE ... RESTART IDENTITY and a zero log head and floor, so versions start at 1 for every run and
+ * the physical row order is the same in every run of a seed.
+ *
+ * A profile may ask for two instances on the database (see `ResetOptions`): a second application
+ * is started then, with the same clock, and requests and GC runs alternate between the instances in
+ * a fixed order, so a run of a seed still replays exactly.
+ */
+export class RealServer implements SimServer {
+  private errors: ServerError[] = [];
+  /** Instances serving the current run, and the turn of the next request. */
+  private active = 1;
+  private turn = 0;
+
+  private constructor(
+    private readonly instances: Instance[],
+    private readonly databaseUrl: string,
+    private readonly clock: SimulatedClock,
+    /** Direct connection for fixtures and the oracle, independent of the server's data layer. */
+    private readonly db: Pool,
+  ) {}
+
+  /** The first instance's application, for tests of the binding itself. */
+  get app(): INestApplication {
+    return this.first.app;
+  }
+
+  /** The first instance's HTTP server, for tests of the binding itself. */
+  get httpServer(): Server {
+    return this.first.httpServer;
+  }
+
+  private get first(): Instance {
+    const [first] = this.instances;
+    if (!first) throw new Error('the simulation server has no instance');
+    return first;
+  }
+
+  /** The instance whose turn it is. */
+  private next(): Instance {
+    const instance = this.instances[this.turn % this.active] ?? this.first;
+    this.turn += 1;
+    return instance;
+  }
 
   static async start(databaseUrl: string): Promise<RealServer> {
-    const env = {
-      DATABASE_URL: databaseUrl,
-      SEED_DEMO: 'false',
-      // The simulation runs the GC itself (compact steps); keep the timer from firing during a long
-      // local search.
-      GC_INTERVAL_MS: String(2_147_483_647),
-      CHANGELOG_RETENTION_SECONDS: String(SIM_RETENTION_MS / 1000),
-      MUTATION_RESULT_RETENTION_SECONDS: String(SIM_RETENTION_MS / 1000),
-      DB_POOL_MAX: '4',
-      // Requests of the simulation come in real milliseconds, however much virtual time passes.
-      ...RATE_LIMITS_OFF,
-    };
     const clock = new SimulatedClock();
-    const moduleRef = await Test.createTestingModule({ imports: [await AppModule.forRoot(env)] })
-      .overrideProvider(Clock)
-      .useValue(clock)
-      .compile();
-    const app = configureApp(
-      moduleRef.createNestApplication<NestExpressApplication>({ ...APP_OPTIONS, logger: false, abortOnError: false }),
-    );
-    // The filter is created before the server object, so it reaches the server through this holder.
+    // The filters are created before the server object, so they reach it through this holder.
     const holder: { server?: RealServer } = {};
-    const sink = (error: ServerError) => holder.server?.errors.push(error);
-    app.useGlobalFilters(new RecordingExceptionFilter(app.get(HttpAdapterHost), sink));
-    // The binding's own client is the only one, and it keeps one connection alive between requests.
-    // Without this, Node closes that connection after keepAliveTimeout of idleness, and a request sent
-    // as it closes fails with ECONNRESET. 0 disables the timeout (Node's http.Server documentation).
-    app.getHttpServer().keepAliveTimeout = 0;
-    try {
-      // Listening once keeps the server under our control: supertest binds a server that is not
-      // listening to a new ephemeral port for every request and closes it afterwards.
-      await app.listen(0, '127.0.0.1');
-    } catch (err) {
-      await app.close();
-      throw err;
-    }
+    const instance = await startInstance(databaseUrl, clock, (error) => holder.server?.errors.push(error));
     const db = new Pool({ connectionString: databaseUrl, max: 2, application_name: 'fieldsync-sim' });
     db.on('error', () => undefined);
-    const server = new RealServer(app, app.getHttpServer(), clock, db);
+    const server = new RealServer([instance], databaseUrl, clock, db);
     holder.server = server;
     return server;
   }
 
-  async reset(fixtures: Fixtures, now: () => number): Promise<void> {
+  async reset(fixtures: Fixtures, now: () => number, options: ResetOptions = {}): Promise<void> {
     this.clock.source = now;
     this.errors = [];
+    const wanted = options.instances ?? 1;
+    while (this.instances.length < wanted) {
+      this.instances.push(await startInstance(this.databaseUrl, this.clock, (error) => this.errors.push(error)));
+    }
+    this.active = wanted;
+    this.turn = 0;
     await this.db.query(`TRUNCATE ${TABLES.join(', ')} RESTART IDENTITY`);
     await this.db.query('UPDATE log_head SET version = 0');
     await this.db.query('UPDATE log_floor SET version = 0');
@@ -159,9 +167,10 @@ export class RealServer implements SimServer {
 
   async send(simRequest: SimRequest): Promise<SimResponse> {
     this.errors = [];
-    const client = request(this.httpServer);
+    const instance = this.next();
+    const client = request(instance.httpServer);
     const res = await client[methodOf(simRequest.method)](simRequest.path)
-      .agent(this.agent)
+      .agent(instance.agent)
       .set(simRequest.headers)
       // Every status is an answer for the simulation, not an error of the request.
       .ok(() => true)
@@ -173,7 +182,7 @@ export class RealServer implements SimServer {
   }
 
   async compact(): Promise<number> {
-    return (await this.app.get(GcService).collect()).log;
+    return (await this.next().app.get(GcService).collect()).log;
   }
 
   async handledMutations(): Promise<Map<string, number>> {
@@ -206,8 +215,56 @@ export class RealServer implements SimServer {
   }
 
   async close(): Promise<void> {
-    this.agent.destroy();
     await this.db.end();
-    await this.app.close();
+    for (const instance of this.instances) {
+      instance.agent.destroy();
+      await instance.app.close();
+    }
   }
+}
+
+/**
+ * Starts one instance of the application on the database, with the simulation's clock, settings and
+ * exception recording, listening on a loopback port of its own.
+ */
+async function startInstance(
+  databaseUrl: string,
+  clock: SimulatedClock,
+  sink: (error: ServerError) => void,
+): Promise<Instance> {
+  const env = {
+    DATABASE_URL: databaseUrl,
+    SEED_DEMO: 'false',
+    // The simulation runs the GC itself (compact steps); keep the timer from firing during a long
+    // local search.
+    GC_INTERVAL_MS: String(2_147_483_647),
+    CHANGELOG_RETENTION_SECONDS: String(SIM_RETENTION_MS / 1000),
+    MUTATION_RESULT_RETENTION_SECONDS: String(SIM_RETENTION_MS / 1000),
+    DB_POOL_MAX: '4',
+    LOG_LEVEL: 'silent',
+    METRICS_PORT: '0',
+    // Requests of the simulation come in real milliseconds, however much virtual time passes.
+    ...RATE_LIMITS_OFF,
+  };
+  const moduleRef = await Test.createTestingModule({ imports: [await AppModule.forRoot(env)] })
+    .overrideProvider(Clock)
+    .useValue(clock)
+    .compile();
+  const app = configureApp(
+    moduleRef.createNestApplication<NestExpressApplication>({ ...APP_OPTIONS, logger: false, abortOnError: false }),
+  );
+  app.useGlobalFilters(new RecordingExceptionFilter(app.get(HttpAdapterHost), sink));
+  // The binding's own client is the only one, and it keeps one connection alive between requests.
+  // Without this, Node closes that connection after keepAliveTimeout of idleness, and a request sent
+  // as it closes fails with ECONNRESET. 0 disables the timeout (Node's http.Server documentation).
+  app.getHttpServer().keepAliveTimeout = 0;
+  try {
+    // Listening once keeps the server under our control: supertest binds a server that is not
+    // listening to a new ephemeral port for every request and closes it afterwards.
+    await app.listen(0, '127.0.0.1');
+  } catch (err) {
+    await app.close();
+    throw err;
+  }
+  return { app, httpServer: app.getHttpServer(), agent: new Agent({ keepAlive: true, maxSockets: 1 }) };
 }

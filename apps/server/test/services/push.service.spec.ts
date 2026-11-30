@@ -6,14 +6,18 @@ import { Clock } from '../../src/clock';
 import { Db } from '../../src/db';
 import { ProblemException } from '../../src/problem';
 import { PushService } from '../../src/push.service';
+import { announceChanges } from '../../src/change-notifications';
 import { applyMutation, finishMutation, type LogEntry, type MutationRecord } from '../../src/server-tx';
-import { StreamService } from '../../src/stream.service';
-import { mockDb, result, type MockDb } from './support';
+import { Metrics } from '../../src/metrics';
+import { mockDb, result, testMetrics, type MockDb } from './support';
 
 // The mutation itself is applied by server-tx (tested on Postgres); here only the push loop matters.
 jest.mock('../../src/server-tx', () => ({ applyMutation: jest.fn(), finishMutation: jest.fn() }));
+// The announcement is one statement in the mutation's transaction (tested on Postgres).
+jest.mock('../../src/change-notifications', () => ({ announceChanges: jest.fn() }));
 const apply = jest.mocked(applyMutation);
 const finish = jest.mocked(finishMutation);
+const announce = jest.mocked(announceChanges);
 
 const NOW = new Date('2026-11-26T12:00:00.000Z');
 const USER = { id: 'user-1', role: 'technician' as const };
@@ -99,11 +103,13 @@ class FakeTables {
   }
 }
 
+/** The sites announced by each transaction that changed any, in order (an empty list sends no NOTIFY). */
+const announced = () => announce.mock.calls.map(([, sites]) => sites).filter((sites) => sites.length > 0);
+
 describe('PushService', () => {
   let push: PushService;
   let db: MockDb;
   let tables: FakeTables;
-  let notify: jest.Mock;
   /** The sites the user can access, as AccessService answers them. */
   let access: string[] | null;
 
@@ -118,12 +124,15 @@ describe('PushService', () => {
       tables.statements.push('finish mutation');
       return Promise.resolve(tables.finish(r));
     });
-    notify = jest.fn();
+    announce.mockReset().mockImplementation(() => {
+      tables.statements.push('announce');
+      return Promise.resolve();
+    });
     const moduleRef = await Test.createTestingModule({
       providers: [
         PushService,
         { provide: Db, useValue: db },
-        { provide: StreamService, useValue: { notify } },
+        { provide: Metrics, useValue: testMetrics() },
         { provide: Clock, useValue: { now: () => NOW } },
         {
           provide: AccessService,
@@ -214,7 +223,7 @@ describe('PushService', () => {
         [[NORTH], 2, NOW],
       ]);
       expect(db.tx).toHaveBeenCalledTimes(2);
-      expect(notify.mock.calls).toEqual([[[NORTH]], [[NORTH]]]);
+      expect(announced()).toEqual([[NORTH], [NORTH]]);
     });
 
     it('locks the client first, runs the mutator, and finishes with one statement that records it', async () => {
@@ -227,9 +236,12 @@ describe('PushService', () => {
         'INSERT INTO clients',
         'SELECT last_mutation_id, user_id,',
         'mutator',
+        // Announced in the transaction, before the change log's lock is taken by the last statement.
+        'announce',
         'finish mutation',
         'SELECT last_mutation_id, user_id',
       ]);
+      expect(announce).toHaveBeenCalledWith(db.inTx, [NORTH], expect.any(Number));
       expect(finish).toHaveBeenCalledWith(db.inTx, {
         clientId: CLIENT,
         mutationId: 1,
@@ -276,7 +288,7 @@ describe('PushService', () => {
         results: [{ id: 1, status: 'applied', version: 1 }, rejection, { id: 3, status: 'applied', version: 2 }],
         lastMutationId: 3,
       });
-      expect(notify.mock.calls).toEqual([[[NORTH]], [[NORTH]]]);
+      expect(announced()).toEqual([[NORTH], [NORTH]]);
 
       // A copy of the rejected mutation gets the same rejection back, without running the mutator.
       apply.mockClear();
@@ -332,7 +344,7 @@ describe('PushService', () => {
       apply.mockResolvedValueOnce([]);
       const res = await push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(1)] });
       expect(res.results).toEqual([{ id: 1, status: 'applied' }]);
-      expect(notify).not.toHaveBeenCalled();
+      expect(announced()).toEqual([]);
     });
 
     it("refuses a push under another user's client id before it applies anything", async () => {
@@ -355,7 +367,7 @@ describe('PushService', () => {
       ).rejects.toBeInstanceOf(UnauthorizedException);
       expect(apply).not.toHaveBeenCalled();
       expect(tables.last).toBe(1);
-      expect(notify).not.toHaveBeenCalled();
+      expect(announced()).toEqual([]);
     });
 
     it('answers a copy whose result has expired as a duplicate', async () => {
@@ -405,7 +417,7 @@ describe('PushService', () => {
       expect(JSON.stringify(res)).not.toContain('not a function');
     });
 
-    it('stops at a mutation whose transaction fails, keeping the earlier ones, and notifies nobody for it', async () => {
+    it('stops at a mutation whose transaction fails, keeping the earlier ones; its announcement is rolled back with it', async () => {
       // An error outside the mutator (here: the database answer of the last statement) fails the push.
       finish
         .mockImplementationOnce((_c, r: MutationRecord) => Promise.resolve(tables.finish(r)))
@@ -413,7 +425,9 @@ describe('PushService', () => {
       await expect(
         push.push(SIGNED_IN, { clientId: CLIENT, mutations: [mutation(1), mutation(2), mutation(3)] }),
       ).rejects.toThrow('server bug');
-      expect(notify).toHaveBeenCalledTimes(1);
+      // The second announcement was made in the transaction that failed, which Postgres never delivers.
+      expect(announced()).toEqual([[NORTH], [NORTH]]);
+      expect(db.tx).toHaveBeenCalledTimes(2);
       expect(apply).toHaveBeenCalledTimes(2);
     });
   });

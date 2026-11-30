@@ -1,3 +1,6 @@
+import { DataSource } from 'typeorm';
+import { Metrics } from '../../src/metrics';
+import { Clock } from '../../src/clock';
 import { asClientId } from '@fieldsync/sync-core';
 import { Test } from '@nestjs/testing';
 import { AccessService } from '../../src/access';
@@ -19,6 +22,7 @@ function logRow(version: number) {
     entity_id: `t${version}`,
     op: 'put' as const,
     data: { title: `T${version}` },
+    created_at: new Date('2026-11-30T12:00:00.000Z'),
   };
 }
 
@@ -59,7 +63,14 @@ describe('PullService', () => {
       return Promise.reject(new Error(`unexpected query: ${sql}`));
     });
     const moduleRef = await Test.createTestingModule({
-      providers: [PullService, AccessService, { provide: Db, useValue: db }],
+      providers: [
+        PullService,
+        AccessService,
+        Metrics,
+        { provide: Db, useValue: db },
+        { provide: Clock, useValue: { now: () => new Date() } },
+        { provide: DataSource, useValue: {} },
+      ],
     }).compile();
     pull = moduleRef.get(PullService);
   });

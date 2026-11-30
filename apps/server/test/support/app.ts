@@ -1,6 +1,7 @@
-import type { INestApplication, LoggerService } from '@nestjs/common';
+import type { INestApplication } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
+import type { DestinationStream } from 'pino';
 import { APP_OPTIONS, configureApp } from '../../src/app.factory';
 import { AppModule } from '../../src/app.module';
 
@@ -22,6 +23,10 @@ export const RATE_LIMITS_OFF: Record<string, string> = {
 /** Settings every test app gets unless a test overrides them. */
 const TEST_ENV: Record<string, string> = {
   SEED_DEMO: 'false',
+  // Quiet unless a test reads the log (it passes a destination and its own level).
+  LOG_LEVEL: 'silent',
+  // A free port for each application's metrics endpoint, so test applications never collide.
+  METRICS_PORT: '0',
   GC_INTERVAL_MS: '3600000',
   CHANGELOG_RETENTION_SECONDS: '604800',
   // Stress tests send bursts far above what one user's client does; the limits have tests of their own.
@@ -37,15 +42,16 @@ const TEST_ENV: Record<string, string> = {
 export async function startApp(
   databaseUrl: string,
   env: Record<string, string> = {},
-  /** Where the application's log goes; nowhere unless a test reads it. */
-  logger: LoggerService | false = false,
+  /** Where the application's JSON log goes (with LOG_LEVEL in `env`); stdout otherwise, at LOG_LEVEL silent. */
+  logDestination?: DestinationStream,
 ): Promise<RunningApp> {
   const moduleRef = await Test.createTestingModule({
-    imports: [await AppModule.forRoot({ ...TEST_ENV, ...env, DATABASE_URL: databaseUrl })],
+    imports: [await AppModule.forRoot({ ...TEST_ENV, ...env, DATABASE_URL: databaseUrl }, logDestination)],
   }).compile();
   // abortOnError: false makes Nest reject instead of aborting the Jest worker on a bootstrap error.
+  // bufferLogs: Nest's messages wait for the JSON logger, as in production.
   const app = configureApp(
-    moduleRef.createNestApplication<NestExpressApplication>({ ...APP_OPTIONS, logger, abortOnError: false }),
+    moduleRef.createNestApplication<NestExpressApplication>({ ...APP_OPTIONS, bufferLogs: true, abortOnError: false }),
   );
   try {
     await app.init();

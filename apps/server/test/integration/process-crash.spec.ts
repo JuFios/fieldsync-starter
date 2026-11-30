@@ -67,6 +67,8 @@ describeWithDb('a server process killed in the middle of a mutation', () => {
         SEED_DEMO: 'false',
         // Long enough that the transaction is still waiting when the process is killed.
         DB_LOCK_TIMEOUT_MS: '60000',
+        // A free port for the metrics, which no other process may hold.
+        METRICS_PORT: '0',
         ...env,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -76,7 +78,8 @@ describeWithDb('a server process killed in the middle of a mutation', () => {
       let output = '';
       const onData = (chunk: Buffer) => {
         output += chunk.toString();
-        if (output.includes('listening on')) resolve();
+        // The JSON record of the entry point (event server.listening).
+        if (output.includes('"event":"server.listening"')) resolve();
       };
       server.stdout?.on('data', onData);
       server.stderr?.on('data', onData);

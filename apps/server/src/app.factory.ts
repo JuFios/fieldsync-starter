@@ -5,9 +5,12 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { NextFunction, Request, Response } from 'express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
+import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module';
 import type { ServerConfig } from './config';
 import type { EnvOverride } from './config.module';
+import { REQUEST_ID_HEADER } from './logging';
+import { Metrics } from './metrics';
 
 /** Where the OpenAPI description and Swagger UI are served when API_DOCS_ENABLED is true. */
 export const API_DOCS_PATH = 'docs';
@@ -22,10 +25,16 @@ export const APP_OPTIONS = { bodyParser: false } as const satisfies NestApplicat
 /** Application settings shared by the entry point, the tests and the simulation's server binding. */
 export function configureApp(app: NestExpressApplication): NestExpressApplication {
   const config = app.get<ServerConfig>(ConfigService);
+  // Nest's own messages and every `Logger` of the application go to pino as JSON (nestjs-pino,
+  // "Usage as NestJS app logger"); messages buffered while the application was built are flushed.
+  app.useLogger(app.get(Logger));
   // Query strings are flat (`a[b]=c` is the key "a[b]"): the API takes no nested parameters, and a
   // nested object with a `constructor` key made class-transformer throw, a 500 instead of a 400.
   // Set before the first middleware: Express fixes its query parser when its router is created.
   app.set('query parser', 'simple');
+  // The first middleware (after the setting above, which the first one fixes), so every request is
+  // timed, refusals by later middleware included.
+  app.use(app.get(Metrics).httpMiddleware());
   // Security headers on every answer, registered before any other middleware so that none of them
   // answers without (NestJS "Helmet"). The API serves JSON only, so its policy allows nothing to load
   // or frame it (OWASP REST Security Cheat Sheet, "Security Headers"); Swagger UI keeps Helmet's
@@ -48,8 +57,12 @@ export function configureApp(app: NestExpressApplication): NestExpressApplicatio
   app.set('trust proxy', config.get('TRUST_PROXY', { infer: true }));
   // Only the configured origins (NestJS "CORS"; without `origin` every origin gets `*`). The API
   // authenticates with a bearer header, never cookies, so no credentials are allowed. `Retry-After`
-  // is not a CORS-safelisted response header: without exposing it the web app cannot read it.
-  app.enableCors({ origin: config.get('CORS_ORIGINS', { infer: true }), exposedHeaders: ['Retry-After'] });
+  // and `X-Request-Id` are not CORS-safelisted response headers: without exposing them the web app
+  // cannot read them.
+  app.enableCors({
+    origin: config.get('CORS_ORIGINS', { infer: true }),
+    exposedHeaders: ['Retry-After', REQUEST_ID_HEADER],
+  });
   app.enableShutdownHooks();
   if (config.get('API_DOCS_ENABLED', { infer: true })) {
     const document = new DocumentBuilder()
@@ -67,7 +80,12 @@ export async function createApp(
   options: NestApplicationOptions = {},
   env?: EnvOverride,
 ): Promise<NestExpressApplication> {
+  // bufferLogs: Nest's start-up messages wait for the JSON logger instead of going out as plain text.
   return configureApp(
-    await NestFactory.create<NestExpressApplication>(await AppModule.forRoot(env), { ...APP_OPTIONS, ...options }),
+    await NestFactory.create<NestExpressApplication>(await AppModule.forRoot(env), {
+      ...APP_OPTIONS,
+      bufferLogs: true,
+      ...options,
+    }),
   );
 }

@@ -1,6 +1,7 @@
 import { test as base, type Page } from '@playwright/test';
 import { Pool } from 'pg';
 import { Fixtures } from '../../apps/server/test/support/fixtures';
+import { goto } from './navigation';
 
 /**
  * `world` creates fresh sites and users for each test directly in the e2e database, so parallel
@@ -24,7 +25,7 @@ export const test = base.extend<{ world: Fixtures }, { db: Pool }>({
 export { expect } from '@playwright/test';
 
 export async function signIn(page: Page, token: string): Promise<void> {
-  await page.goto('/');
+  await goto(page, '/');
   await page.getByPlaceholder('token').fill(token);
   await page.getByRole('button', { name: 'Sign in' }).click();
 }

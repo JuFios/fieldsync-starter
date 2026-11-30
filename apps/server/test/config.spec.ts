@@ -45,6 +45,10 @@ describe('validate', () => {
       TRUST_PROXY: false,
       CORS_ORIGINS: ['http://localhost:3000'],
       API_DOCS_ENABLED: false,
+      LOG_LEVEL: 'info',
+      METRICS_PORT: 9464,
+      METRICS_HOST: '127.0.0.1',
+      LISTEN_HEALTHCHECK_MS: 10_000,
     });
   });
 
@@ -142,6 +146,12 @@ describe('validate', () => {
     ['MUTATION_RESULT_RETENTION_SECONDS', '3599'],
     ['GC_BATCH_SIZE', '99'],
     ['GC_BATCH_SIZE', '100001'],
+    ['METRICS_PORT', '65536'],
+    ['METRICS_PORT', '-1'],
+    // A check more often than every second costs queries; one rarer than a minute leaves a dead
+    // connection unnoticed for too long.
+    ['LISTEN_HEALTHCHECK_MS', '999'],
+    ['LISTEN_HEALTHCHECK_MS', '60001'],
   ])('rejects %s=%s with a readable message', (name, value) => {
     const problems = problemsOf({ [name]: value });
     expect(problems).toHaveLength(1);
@@ -160,6 +170,31 @@ describe('validate', () => {
   it('rejects a result retention shorter than the change-log retention', () => {
     expect(problemsOf({ CHANGELOG_RETENTION_SECONDS: '7200', MUTATION_RESULT_RETENTION_SECONDS: '3600' })).toEqual([
       'MUTATION_RESULT_RETENTION_SECONDS must not be shorter than CHANGELOG_RETENTION_SECONDS (got 3600 and 7200)',
+    ]);
+  });
+
+  it('reads the log level in any case and rejects an unknown one', () => {
+    expect(validate({ DATABASE_URL: SECRET_URL, LOG_LEVEL: 'DEBUG' })).toMatchObject({ LOG_LEVEL: 'debug' });
+    expect(problemsOf({ LOG_LEVEL: 'verbose' })).toEqual([
+      'LOG_LEVEL must be one of fatal, error, warn, info, debug, trace, silent (got "verbose")',
+    ]);
+  });
+
+  it('serves the metrics on a port of their own', () => {
+    expect(problemsOf({ PORT: '9000', METRICS_PORT: '9000' })).toEqual([
+      "METRICS_PORT must differ from PORT, so the API's port never serves the metrics (got 9000)",
+    ]);
+    // 0 takes a free port, which can never be the API's.
+    expect(validate({ DATABASE_URL: SECRET_URL, METRICS_PORT: '0' })).toMatchObject({ METRICS_PORT: 0 });
+  });
+
+  it.each(['0.0.0.0', '::', 'metrics.internal'])('takes METRICS_HOST %p', (host) => {
+    expect(validate({ DATABASE_URL: SECRET_URL, METRICS_HOST: host })).toMatchObject({ METRICS_HOST: host });
+  });
+
+  it('rejects a METRICS_HOST with anything but an address or a name', () => {
+    expect(problemsOf({ METRICS_HOST: 'http://0.0.0.0/' })).toEqual([
+      'METRICS_HOST must be an IPv4 or IPv6 address or a host name (got "http://0.0.0.0/")',
     ]);
   });
 

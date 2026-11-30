@@ -4,6 +4,7 @@ import { SchedulerRegistry } from '@nestjs/schedule';
 import { Clock } from './clock';
 import type { EnvironmentVariables } from './config';
 import { Db, onlyRow, type TxSql } from './db';
+import { withLogContext } from './logging';
 
 /** Name of the change-log GC interval in the SchedulerRegistry. */
 export const GC_INTERVAL_NAME = 'changelog-gc';
@@ -72,7 +73,10 @@ export class GcService implements OnModuleInit, OnModuleDestroy {
       () => {
         // A run that takes longer than the interval is not started twice, and none starts on shutdown.
         if (this.running || this.stopping) return;
-        void this.collect().catch((e: Error) => this.logger.error(e.message));
+        // Every record of the run says it is the GC's.
+        void withLogContext({ task: 'gc' }, () =>
+          this.collect().catch((err: unknown) => this.logger.error({ event: 'gc.failed', err }, 'A GC run failed')),
+        );
       },
       this.config.get('GC_INTERVAL_MS', { infer: true }),
     );
@@ -135,7 +139,8 @@ export class GcService implements OnModuleInit, OnModuleDestroy {
     }
     if (total.log + total.results > 0) {
       this.logger.log(
-        `Removed ${total.log} change-log entries and ${total.results} mutation results; the log now starts after version ${total.floor}`,
+        { event: 'gc.collected', entries: total.log, results: total.results, floor: total.floor },
+        'The GC removed change-log entries and mutation results',
       );
     }
     return total;

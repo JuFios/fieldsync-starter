@@ -55,8 +55,8 @@ export class RequestValidationPipe extends ValidationPipe {
       // Logged, without the request's values: the same error from a defect of a DTO would otherwise
       // pass for invalid requests.
       this.log.warn(
-        `A request could not be copied into ${metadata.metatype?.name ?? metadata.type}`,
-        err instanceof Error ? err.stack : String(err),
+        { event: 'request.unconvertible', target: metadata.metatype?.name ?? metadata.type, err },
+        'A request could not be copied into its DTO',
       );
       throw new BadRequestException('The request is not valid', { cause: err });
     }

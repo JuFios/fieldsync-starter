@@ -1,4 +1,4 @@
-import { Injectable, type BeforeApplicationShutdown, type OnModuleInit } from '@nestjs/common';
+import { Injectable, type BeforeApplicationShutdown, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
 import type { Server } from 'node:http';
 import stoppable from 'stoppable';
@@ -15,8 +15,19 @@ import stoppable from 'stoppable';
  * (SIGKILL) bounds the shutdown.
  */
 @Injectable()
-export class HttpShutdownService implements OnModuleInit, BeforeApplicationShutdown {
+export class HttpShutdownService implements OnModuleInit, OnModuleDestroy, BeforeApplicationShutdown {
   private server: (Server & stoppable.WithStop) | undefined;
+  private shuttingDown = false;
+
+  /** Whether the application is shutting down: readiness turns down at once, before connections close. */
+  get stopping(): boolean {
+    return this.shuttingDown;
+  }
+
+  /** The first shutdown hook (NestJS lifecycle events): from here on the server is not ready. */
+  onModuleDestroy(): void {
+    this.shuttingDown = true;
+  }
 
   constructor(private readonly adapterHost: HttpAdapterHost) {}
 

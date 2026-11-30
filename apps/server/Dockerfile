@@ -28,7 +28,10 @@ COPY --from=prod-deps /app ./
 COPY --from=build /app/packages/sync-core/dist packages/sync-core/dist
 COPY --from=build /app/apps/server/dist apps/server/dist
 USER node
-EXPOSE 3001
+# The API, and the Prometheus endpoint (METRICS_PORT; it listens on METRICS_HOST, loopback by default).
+EXPOSE 3001 9464
+# Healthy means ready (database, migrations, change listener; see README, Observability), so a service
+# that waits for the server to be healthy waits until it can serve.
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 \
-  CMD wget -q -O /dev/null "http://127.0.0.1:${PORT}/health" || exit 1
+  CMD wget -q -O /dev/null "http://127.0.0.1:${PORT}/health/ready" || exit 1
 CMD ["node", "apps/server/dist/main.js"]
