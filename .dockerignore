@@ -5,9 +5,17 @@
 **/dist
 **/dist-sim
 **/.next
+**/next-env.d.ts
+# Outputs of a local web build (the export, its CSP hashes, the generated service worker).
+apps/web/out
+apps/web/build
+apps/web/public/sw.js*
+apps/web/public/swe-worker-*
+e2e/.web-root
 **/coverage
 **/*.tsbuildinfo
 **/*.log
+**/.DS_Store
 **/.env
 **/.env.*
 !**/.env.example
