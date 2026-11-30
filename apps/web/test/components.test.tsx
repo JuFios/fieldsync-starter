@@ -104,6 +104,25 @@ describe('the ticket list', () => {
     view.unmount();
   });
 
+  it('says why tickets are not loading when the server refuses the sign-in or needs a newer app', async () => {
+    for (const [status, code, why] of [
+      [401, 'UNAUTHORIZED', /once the server accepts your sign-in/],
+      [426, 'CLIENT_UPDATE_REQUIRED', /once FieldSync is updated/],
+    ] as const) {
+      const server = new FakeServer();
+      jest.spyOn(server, 'snapshot').mockRejectedValue(new TransportError(status, code, 'refused'));
+      jest.spyOn(server, 'pull').mockRejectedValue(new TransportError(status, code, 'refused'));
+      const client = clientOf(server);
+      await client.ready;
+      const view = render(<TicketList client={client} />);
+      await act(() => client.sync());
+      expect(client.loaded).toBe(false);
+      expect(screen.queryByText('Loading tickets…')).not.toBeInTheDocument();
+      expect(screen.getByText(/No tickets on this device yet/)).toHaveTextContent(why);
+      view.unmount();
+    }
+  });
+
   it('says that there are none yet once loaded, and lists them by title with their site and status', async () => {
     const server = new FakeServer();
     const client = clientOf(server);
@@ -165,6 +184,26 @@ describe('the ticket card', () => {
     expect(screen.getByText('Loading the ticket…')).toBeInTheDocument();
     await act(() => client.sync());
     expect(screen.getByText(/This ticket is not on this device/)).toBeInTheDocument();
+  });
+
+  it('says why the ticket is not loading while offline or when the server refuses the sign-in', async () => {
+    const server = new FakeServer();
+    const client = clientOf(server);
+    await client.ready;
+    render(<TicketCard client={client} id={T} />);
+    server.online = false;
+    await act(() => client.sync());
+    expect(screen.queryByText('Loading the ticket…')).not.toBeInTheDocument();
+    expect(screen.getByText(/This ticket is not on this device yet/)).toHaveTextContent(
+      /once FieldSync reaches the server/,
+    );
+    server.online = true;
+    jest.spyOn(server, 'snapshot').mockRejectedValue(new TransportError(401, 'UNAUTHORIZED', 'refused'));
+    jest.spyOn(server, 'pull').mockRejectedValue(new TransportError(401, 'UNAUTHORIZED', 'refused'));
+    await act(() => client.sync());
+    expect(screen.getByText(/This ticket is not on this device yet/)).toHaveTextContent(
+      /once the server accepts your sign-in/,
+    );
   });
 
   it('bases what the user types while an edit is stored on that edit, so it does not conflict with it', async () => {

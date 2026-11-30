@@ -39,6 +39,26 @@ export const INDICATOR_TEXT: Readonly<Record<SyncIndicator, { label: string; hin
   },
 };
 
+/**
+ * Before the data of the user's sites was first loaded: what loading waits for, when it is not under
+ * way (a refused sign-in or a required update stops it until the user acts; offline, or while this
+ * device refuses to store data, it is tried again later). Null while it loads.
+ */
+export function loadingWaitsFor(indicator: SyncIndicator): string | null {
+  return LOADING_WAITS_FOR[indicator];
+}
+
+const LOADING_WAITS_FOR: Readonly<Record<SyncIndicator, string | null>> = {
+  offline: 'once FieldSync reaches the server',
+  unauthorized: 'once the server accepts your sign-in',
+  'update-required': 'once FieldSync is updated',
+  error: 'once this device lets FieldSync store data',
+  loading: null,
+  synced: null,
+  pending: null,
+  rejected: null,
+};
+
 /** How each indicator looks: an icon and a colour that tell the state before the words do. */
 const INDICATOR_LOOK: Readonly<Record<SyncIndicator, { icon: LucideIcon; tone: string; spin?: boolean }>> = {
   synced: { icon: CloudCheck, tone: 'bg-emerald-50 text-emerald-700 ring-emerald-600/15' },

@@ -19,7 +19,7 @@ import {
 import { RejectionsPanel } from '../rejections-panel';
 import { isStatus, statusWord } from '../rejections';
 import { StatusBadge } from '../status-badge';
-import { StatusBar } from '../status-bar';
+import { loadingWaitsFor, StatusBar } from '../status-bar';
 import { useSyncClient, useSyncState } from '../sync-context';
 import { Waiting } from '../ui';
 
@@ -325,6 +325,7 @@ export function TicketCard({ client, id }: { client: SyncClient; id: string | nu
   }
   const ticket = client.view().get(`ticket/${id}`);
   if (!ticket) {
+    const waitsFor = loadingWaitsFor(client.indicator);
     return (
       <>
         <div className="mb-5">{back}</div>
@@ -333,6 +334,10 @@ export function TicketCard({ client, id }: { client: SyncClient; id: string | nu
           <p className="card mb-6 px-5 py-4 text-sm leading-relaxed text-zinc-600">
             This ticket is not on this device: it was deleted, moved to a site you cannot access, or your access to its
             site was revoked.
+          </p>
+        ) : waitsFor ? (
+          <p aria-live="polite" className="card mb-6 px-5 py-4 text-sm leading-relaxed text-zinc-600">
+            This ticket is not on this device yet: it loads {waitsFor}.
           </p>
         ) : (
           <Waiting>Loading the ticket…</Waiting>

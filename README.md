@@ -1148,8 +1148,9 @@ line, ticket statuses and rejections carry colour and an icon, never colour alon
 **States.** Before anyone is signed in: "Starting", then the sign-in form. The app: the storage
 cannot be used (private mode), another tab keeps an older local schema open, the data is newer than
 the app, a newer app is open in another tab, each with what to do. The list: loading, not on this
-device yet (offline before the first snapshot), empty, the tickets. The card: no ticket chosen,
-loading, not on this device (deleted, moved to another site, or access revoked), the ticket. A page
+device yet (before the first snapshot, with what loading waits for: the network, a sign-in the
+server accepts, an update, or storage), empty, the tickets. The card: no ticket chosen, loading, not
+on this device yet (the same reasons), not on this device (deleted, moved to another site, or access revoked), the ticket. A page
 that fails to render shows an error boundary (`error.tsx`, `global-error.tsx`) that says the changes
 are kept. The status line shows the indicator (3.3.3) and the number of queued changes, with what
 the state means; `update-required` comes with a button that takes the new version.

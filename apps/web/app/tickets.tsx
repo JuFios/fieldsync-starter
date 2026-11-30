@@ -6,7 +6,7 @@ import { useState, type FormEvent } from 'react';
 import { MAX_TITLE_LENGTH, type Row, type SyncClient } from '@fieldsync/sync-core';
 import { RejectionsPanel } from './rejections-panel';
 import { StatusBadge } from './status-badge';
-import { StatusBar } from './status-bar';
+import { loadingWaitsFor, StatusBar } from './status-bar';
 import { useSyncClient, useSyncState } from './sync-context';
 import { EmptyNote, Waiting } from './ui';
 
@@ -92,11 +92,12 @@ export function TicketList({ client }: { client: SyncClient }) {
   const siteNames = new Map((client.profile?.sites ?? []).map((s) => [s.id, s.name]));
   if (tickets.length === 0) {
     if (!client.loaded) {
+      const waitsFor = loadingWaitsFor(client.indicator);
       return (
         <div className="card px-5">
-          {client.indicator === 'offline' ? (
+          {waitsFor ? (
             <p aria-live="polite" className="py-10 text-center text-sm text-zinc-500">
-              No tickets on this device yet: they load once FieldSync reaches the server.
+              No tickets on this device yet: they load {waitsFor}.
             </p>
           ) : (
             <Waiting>Loading tickets…</Waiting>
