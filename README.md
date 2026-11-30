@@ -2168,37 +2168,37 @@ Postgres 16.16 in Docker; clients on 4 threads, both servers and the database on
 | What | Run 1 | Run 2 | Run 3 |
 |---|---|---|---|
 | Clients, users, sites, instances, client threads | 250, 50, 10, 2, 4 | same | same |
-| Mutations queued by clients (in about 120 s) | 9681 (80/s) | 9754 (81/s) | 9732 (81/s) |
-| Server outcomes: applied, rejected, copies | 9589, 89, 38 | 9644, 101, 106 | 9569, 148, 147 |
-| Rejections by code: `NOT_FOUND` (deleted or moved meanwhile), `NEGATIVE_QUANTITY`, `STATUS_CONFLICT` | 39, 38, 12 | 72, 22, 7 | 87, 48, 13 |
-| Delivery to another client, steady: p50, p95, p99 | 283, 1286, 3261 ms | 728, 1822, 4013 ms | 892, 1936, 3976 ms |
-| Delivery to another client, online readers: p50, p95, p99 | 308, 3963, 8124 ms | 824, 4975, 9206 ms | 978, 5269, 8810 ms |
-| Delivery to another client, all: p50, p95, p99 | 352, 6074, 11129 ms | 900, 7340, 13563 ms | 1063, 7492, 13787 ms |
-| Server: commit to poke, p50, p95, p99 (about 92 000 pokes) | 169, 430, 488 ms | 199, 468, 499 ms | 220, 476, 569 ms |
-| Server: write to pull, p50, p95, p99 (about 316 000 changes pulled, offline readers included) | 195, 4051, 8622 ms | 331, 4932, 9668 ms | 392, 5143, 9647 ms |
-| Change log at the end | 9909 entries, 4.4 MB | 9966, 4.5 MB | 9858, 4.4 MB |
-| Full reloads | 250 snapshots | 250 | 251 |
-| Failures injected: offline periods, listening sessions terminated, instances killed | 544, 2, 1 | 544, 2, 1 | 544, 2, 1 |
-| Errors outside the kill window; failed requests inside it (refused by the dead instance, all retried) | none; 962 | none; 1190 | none; 1239 |
-| Convergence after the actions stopped | 3.3 s | 4.1 s | 3.9 s |
-| Busiest client thread: busy; event-loop delay p99, max | 29 %; 14, 126 ms | 28 %; 14, 815 ms | 28 %; 15, 69 ms |
+| Mutations queued by clients (in about 120 s) | 9787 (81/s) | 9771 (81/s) | 9755 (81/s) |
+| Server outcomes: applied, rejected, copies | 9686, 92, 49 | 9647, 119, 45 | 9622, 126, 69 |
+| Rejections by code: `NOT_FOUND` (deleted or moved meanwhile), `NEGATIVE_QUANTITY`, `STATUS_CONFLICT` | 53, 30, 9 | 74, 33, 12 | 90, 27, 9 |
+| Delivery to another client, steady: p50, p95, p99 | 395, 1158, 3779 ms | 438, 1229, 3819 ms | 577, 1630, 3801 ms |
+| Delivery to another client, online readers: p50, p95, p99 | 449, 4511, 8104 ms | 493, 4039, 8012 ms | 626, 4464, 8322 ms |
+| Delivery to another client, all: p50, p95, p99 | 498, 6312, 11060 ms | 543, 6365, 11284 ms | 686, 6596, 11476 ms |
+| Server: commit to poke, p50, p95, p99 (about 93 000 pokes) | 173, 437, 487 ms | 176, 442, 489 ms | 187, 456, 492 ms |
+| Server: write to pull by another client, p50, p95, p99 (about 308 000 changes pulled, offline readers included) | 212, 4322, 8900 ms | 221, 4411, 8950 ms | 247, 4573, 9090 ms |
+| Change log at the end | 10009 entries, 4.4 MB | 9984, 4.5 MB | 9960, 4.4 MB |
+| Full reloads | 251 snapshots | 250 | 250 |
+| Failures injected: offline periods, listening sessions terminated, instances killed | 546, 2, 1 | 546, 2, 1 | 544, 2, 1 |
+| Errors outside the kill window; failed requests inside it (refused by the dead instance, all retried) | none; 1016 | none; 1035 | none; 1091 |
+| Convergence after the actions stopped | 3.0 s | 2.9 s | 3.3 s |
+| Busiest client thread: busy; event-loop delay p99, max | 28 %; 13, 40 ms | 28 %; 13, 31 ms | 28 %; 13, 191 ms |
 
 Full reloads are the snapshots of the clients' first starts, no 410: a run is shorter than the
 retention (resets are exercised by the simulation and `log-compaction.spec.ts`). The server counts
 each first page of a snapshot it serves, so a client that loses the answer (offline, or its instance
-killed) and asks again counts twice, and the count can exceed the clients (251 in run 3).
+killed) and asks again counts twice, and the count can exceed the clients (251 in run 1).
 
 **Reading the latency.** The client threads are not what the figures measure: the busiest one was
-busy 28 to 29 % of the time, with an event-loop delay p99 of 15 ms, so a client acts and reads as
-soon as the system lets it. 95 % of the pokes go out within 430 to 476 ms of the commit. The
-end-to-end figures add the writer's push (a mutation waits for a running sync of its client), the
-reader's pull and its storing; they rose from run to run (steady p50 283, 728, 892 ms), and the
-server's own write-to-pull figures rose with them (p50 195, 331, 392 ms), so the spread is the
-system's on this machine, where both servers, Postgres in Docker and the clients share eight cores,
-not the harness's. Failures and convergence do not vary: every run converges with no error outside
-the kill window. The run reports latency instead of asserting it: a threshold here would judge the
-machine as much as the system; an objective needs the servers and the database on hardware of their
-own.
+busy 28 % of the time, with an event-loop delay p99 of 13 ms, so a client acts and reads as soon as
+the system lets it. 95 % of the pokes go out within 437 to 456 ms of the commit. The end-to-end
+figures add the writer's push (a mutation waits for a running sync of its client), the reader's pull
+and its storing. They rose from run to run (steady p50 395, 438, 577 ms), each run on a database of
+its own, and the server's own write-to-pull figures rose with them (p50 212, 221, 247 ms), so the
+spread is the system's on this machine, where both servers, Postgres in Docker and the clients share
+eight cores, not the harness's. Failures and convergence do not vary: every run converges with no
+error outside the kill window. The run reports latency instead of asserting it: a threshold here
+would judge the machine as much as the system; an objective needs the servers and the database on
+hardware of their own.
 
 ## Indexes
 
