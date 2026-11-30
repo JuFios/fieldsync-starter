@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 import { TicketsPage } from './support/tickets-page';
 import { expect, test } from './support/world';
+import { reload } from './support/navigation';
 
 /**
  * Deploys a new build: changes the service worker script the server serves, and waits until the
@@ -48,14 +49,14 @@ test('offers a new version once it is installed, and keeps the queue across the 
 
     await deploy(script, app.page);
     // A navigation looks for a new service worker (the script is served without caching).
-    await app.page.reload();
+    await reload(app.page);
     const notice = app.page.getByText('A new version of FieldSync is ready.');
     await expect(notice).toBeVisible();
     // Until the user takes it, the page keeps the version it runs, across a reload too.
     const waitingState = () =>
       app.page.evaluate(async () => (await navigator.serviceWorker.getRegistration())?.waiting?.state);
     expect(await waitingState()).toBe('installed');
-    await app.page.reload();
+    await reload(app.page);
     await expect(notice).toBeVisible();
     expect(await waitingState()).toBe('installed');
     await expect(app.status).toContainText('1 pending');

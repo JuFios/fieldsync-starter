@@ -3,6 +3,7 @@ import type { BrowserContext, Page } from '@playwright/test';
 import { LOCAL_SCHEMA_VERSION } from '@fieldsync/sync-core';
 import { expect, test } from './support/world';
 import { TicketsPage } from './support/tickets-page';
+import { goto, reload } from './support/navigation';
 
 const API = new URL(process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001').origin;
 const unique = (label: string) => `${label} ${randomUUID().slice(0, 8)}`;
@@ -40,7 +41,7 @@ test.describe('the offline-first client', () => {
       for (const title of titles) await app.create(title, site);
       await expect(app.status).toContainText('2 pending');
 
-      await app.page.reload();
+      await reload(app.page);
       await expect(app.page.getByRole('heading', { name: 'Tickets' })).toBeVisible();
       for (const title of titles) await expect(app.ticket(title)).toBeVisible();
       await expect(app.status).toContainText('2 pending');
@@ -176,7 +177,7 @@ test.describe('the offline-first client', () => {
       // an empty page of the same origin.
       const holder = await context.newPage();
       await holder.route('**/older-app', (route) => route.fulfill({ contentType: 'text/html', body: '<p></p>' }));
-      await holder.goto('/older-app');
+      await goto(holder, '/older-app');
       await holder.evaluate(
         (name) =>
           new Promise<void>((resolve, reject) => {
@@ -195,7 +196,7 @@ test.describe('the offline-first client', () => {
       // will. Everything else is the app and the browser as they are.
       const next = new TicketsPage(await context.newPage());
       await next.page.addInitScript(raiseLocalSchemaVersion);
-      await next.page.goto('/');
+      await goto(next.page, '/');
       // Next.js has an alert of its own (its route announcer), so the notice is found by its text.
       const notice = next.page.getByRole('alert').filter({ hasText: 'FieldSync' });
       await expect(notice).toHaveText(
@@ -267,7 +268,7 @@ test.describe('the offline-first client', () => {
 
       // This app predates it (a page loaded before the update, or a cached copy).
       const older = new TicketsPage(await context.newPage());
-      await older.page.goto('/');
+      await goto(older.page, '/');
       await expect(older.page.getByRole('alert').filter({ hasText: 'FieldSync' })).toContainText(
         'This device has data from a newer version of FieldSync. Reload to get that version',
       );
@@ -365,7 +366,7 @@ test.describe('the offline-first client', () => {
         };
       }, tech.token);
       const page = await context.newPage();
-      await page.goto('/');
+      await goto(page, '/');
       const signOut = page.getByRole('button', { name: 'Sign out' });
       await expect(signOut).toBeDisabled();
       await page.evaluate(() => (window as unknown as { releaseLocks(): void }).releaseLocks());

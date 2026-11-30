@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test';
+import { goto } from './navigation';
 
 /** The ticket list of the web app, as a user sees it. */
 export class TicketsPage {
@@ -9,7 +10,7 @@ export class TicketsPage {
   }
 
   async signIn(token: string): Promise<void> {
-    await this.page.goto('/');
+    await goto(this.page, '/');
     await this.page.getByPlaceholder('token').fill(token);
     await this.page.getByRole('button', { name: 'Sign in' }).click();
     await expect(this.page.getByRole('heading', { name: 'Tickets' })).toBeVisible();
@@ -17,7 +18,7 @@ export class TicketsPage {
 
   /** Opens the app of a user who is signed in already (the token is in the browser). */
   async open(): Promise<void> {
-    await this.page.goto('/');
+    await goto(this.page, '/');
     await expect(this.page.getByRole('heading', { name: 'Tickets' })).toBeVisible();
   }
 

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { TicketsPage } from './support/tickets-page';
 import { expect, signIn, test } from './support/world';
+import { goto, reload } from './support/navigation';
 
 /**
  * Data of one user must not reach another user of the same browser: after the first user's
@@ -28,7 +29,7 @@ test("a user who signs in after another in the same browser sees none of the oth
 
     // Alice's session ends: her token is gone, as after signing out.
     await page.evaluate(() => localStorage.removeItem('fs_token'));
-    await page.reload();
+    await reload(page);
     await signIn(page, bob.token);
 
     await expect(page.getByRole('heading', { name: 'Tickets' })).toBeVisible();
@@ -105,7 +106,7 @@ test('signing out counts the changes another tab stored before this tab was told
     await other.addInitScript(() => {
       BroadcastChannel.prototype.postMessage = () => undefined;
     });
-    await other.goto('/');
+    await goto(other, '/');
     // The sites to create a ticket in come with the first sync: known before going offline.
     await expect(other.getByLabel('Site')).toBeVisible();
     await context.setOffline(true);
@@ -141,7 +142,7 @@ test('signing out asks again when another tab queued a change while the question
     const here = await context.newPage();
     await signIn(here, tech.token);
     const other = await context.newPage();
-    await other.goto('/');
+    await goto(other, '/');
     await expect(other.getByRole('heading', { name: 'Tickets' })).toBeVisible();
     // The sites to create a ticket in come with the first sync: known before going offline.
     await expect(other.getByLabel('Site')).toBeVisible();
@@ -196,8 +197,8 @@ test('a tab showing the sign-in form takes up a session signed in in another tab
     // Both tabs were open on the sign-in form before anyone signed in.
     const first = await context.newPage();
     const second = await context.newPage();
-    await first.goto('/');
-    await second.goto('/');
+    await goto(first, '/');
+    await goto(second, '/');
     await expect(second.getByRole('button', { name: 'Sign in' })).toBeVisible();
 
     await first.getByPlaceholder('token').fill(alice.token);
@@ -247,7 +248,7 @@ test('a sign-in sent while another tab holds a session takes that session up ins
         if (type !== 'storage') add(type, listener, options as AddEventListenerOptions | undefined);
       }) as typeof window.addEventListener;
     });
-    await second.goto('/');
+    await goto(second, '/');
     await signIn(first, alice.token);
     await expect(first.getByRole('heading', { name: 'Tickets' })).toBeVisible();
     await expect(second.getByRole('button', { name: 'Sign in' })).toBeVisible();
@@ -274,7 +275,7 @@ for (const who of ['another user', 'the same user'] as const) {
       await signIn(here, first.token);
       await expect(here.getByRole('heading', { name: 'Tickets' })).toBeVisible();
       const late = await context.newPage();
-      await late.goto('/');
+      await goto(late, '/');
       await expect(late.getByRole('heading', { name: 'Tickets' })).toBeVisible();
 
       // The change below must stay only in the queue. The same user goes offline (set now: the
@@ -354,7 +355,7 @@ test('a tab that still reads the old token when it learns of a sign-out signs ou
         setTimeout(() => seen.delete(key), 2_000);
       });
     });
-    await lagging.goto('/');
+    await goto(lagging, '/');
     await expect(lagging.getByRole('heading', { name: 'Tickets' })).toBeVisible();
 
     await here.getByRole('button', { name: 'Sign out' }).click();
