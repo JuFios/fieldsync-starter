@@ -2007,19 +2007,22 @@ The `sim-cli` job checks the command itself on Linux, macOS and Windows without 
 ### Results
 
 A local search of 1000 runs per profile from seed 20261129
-(`npm run sim -- --profile <name> --seed 20261129 --runs 1000`, the five profiles in parallel, about
-7 minutes) finds no violation at all: no data of a site the user could not access in any answer or
+(`npm run sim -- --profile <name> --seed 20261129 --runs 1000`, the six profiles in parallel, about
+10 minutes) finds no violation at all: no data of a site the user could not access in any answer or
 on any client, no divergence, lost edit, lost mutation, unexpected rejection or stuck request.
 
 | Profile | Runs without violations | Revocations per run | Grants per run | Moves per run | Server rejections per run | Resets (410) per run | Time per run |
 |---|---|---|---|---|---|---|---|
-| `baseline` | 1000 / 1000 | — | — | — | 0.54 | 0.30 | 426 ms |
-| `rejections` | 1000 / 1000 | — | — | — | 2.50 | 0.29 | 425 ms |
-| `multi-site` | 1000 / 1000 | — | — | — | 0.41 | 0.30 | 428 ms |
-| `access` | 1000 / 1000 | 1.69 | 1.91 | 3.02 | 3.95 | 0.26 | 436 ms |
-| `full` | 1000 / 1000 | 0.66 | 0.45 | 0.73 | 3.52 | 0.28 | 415 ms |
+| `baseline` | 1000 / 1000 | — | — | — | 0.54 | 0.30 | 581 ms |
+| `rejections` | 1000 / 1000 | — | — | — | 2.50 | 0.29 | 580 ms |
+| `multi-site` | 1000 / 1000 | — | — | — | 0.41 | 0.30 | 583 ms |
+| `access` | 1000 / 1000 | 1.69 | 1.91 | 3.02 | 3.95 | 0.26 | 584 ms |
+| `full` | 1000 / 1000 | 0.66 | 0.45 | 0.73 | 3.52 | 0.28 | 565 ms |
+| `two-instances` | 1000 / 1000 | 0.66 | 0.45 | 0.73 | 3.52 | 0.28 | 569 ms |
 
-Times are with five processes at once; one profile alone runs at about 250 ms per run. Per run of
+`two-instances` generates the same scenarios as `full` from a seed (only the server differs), so its
+statistics match; each of its requests and GC runs went to the other instance than the one before.
+Times are with six processes at once; one profile alone runs at about 250 ms per run. Per run of
 `full` on average: about 90 fault-phase steps, 5.7 dropped requests, 1.3 duplicates, 1.3 held copies
 redelivered later, 0.4 hung requests, 0.9 cut requests, 2.4 dropped answers, 0.7 bad gateways, 0.7
 truncated bodies, 1.6 links down, 0.5 one-way partitions, 0.7 reloads, 0.7 tab changes, 1.1 pokes,
