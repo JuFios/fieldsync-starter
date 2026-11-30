@@ -19,8 +19,15 @@ import { Clock } from './clock';
 import { Db, onlyRow, type TxSql } from './db';
 import { isTransient } from './db-errors';
 import { withLogContext } from './logging';
+import { Metrics } from './metrics';
 import { ProblemException, retryLater } from './problem';
 import { applyMutation, finishMutation, type LogEntry, type MutationRecord } from './server-tx';
+
+/** A mutation's result, and whether it answers a copy of a mutation handled before. */
+interface Handled {
+  result: MutationResult;
+  copy: boolean;
+}
 
 interface StoredResult {
   status: 'applied' | 'rejected';
@@ -53,6 +60,7 @@ export class PushService {
   constructor(
     private readonly db: Db,
     private readonly clock: Clock,
+    private readonly metrics: Metrics,
     private readonly access: AccessService,
   ) {}
 
@@ -77,8 +85,8 @@ export class PushService {
             throw isTransient(err) ? retryLater() : err;
           })
           .then((outcome) => {
-            this.logOutcome(outcome);
-            return outcome;
+            this.recordOutcome(outcome);
+            return outcome.result;
           }),
       );
       results.push(result);
@@ -143,12 +151,7 @@ export class PushService {
    * Locks are always taken in this order: client row, entity rows (tickets, then parts, by id),
    * `log_head` last.
    */
-  private async applyOne(
-    c: TxSql,
-    signedIn: SignedIn,
-    clientId: ClientId,
-    m: ReceivedMutation,
-  ): Promise<MutationResult> {
+  private async applyOne(c: TxSql, signedIn: SignedIn, clientId: ClientId, m: ReceivedMutation): Promise<Handled> {
     const { user } = signedIn;
     const { last, ownerId, retired } = await this.lockClient(c, clientId, user.id);
     if (ownerId !== user.id) throw this.refuse(user, clientId);
@@ -157,7 +160,7 @@ export class PushService {
     // mutations before this one stay applied, and the client's retry gets them as copies).
     const sites = await this.access.sitesIfStillSignedIn(c, user, signedIn.tokenHash);
     if (sites === null) throw new UnauthorizedException();
-    if (m.id <= last) return this.previousResult(c, sites, clientId, m.id);
+    if (m.id <= last) return { result: await this.previousResult(c, sites, clientId, m.id), copy: true };
     if (retired) {
       // Its owner continues under another id: nothing new is applied under this one, so a late copy
       // of an old request cannot apply a mutation the client has since sent again under the new id.
@@ -214,7 +217,7 @@ export class PushService {
       at,
     });
     if (result.status === 'applied' && version !== undefined) result = { ...result, version: asVersion(version) };
-    return result;
+    return { result, copy: false };
   }
 
   /** A request under another user's client id: logged as a security event (without any secret), refused. */
@@ -226,15 +229,21 @@ export class PushService {
     return clientForbidden(clientId);
   }
 
-  /** One record per handled mutation: rejections at info, the rest at debug (the client and id come from the context). */
-  private logOutcome(result: MutationResult): void {
-    if (result.status === 'rejected') {
+  /**
+   * Counts the outcome and writes one record per handled mutation: first rejections at info, the rest
+   * at debug (the client and the mutation come from the log context). A copy counts as a copy,
+   * whatever its original outcome, so each rejection is counted once.
+   */
+  private recordOutcome({ result, copy }: Handled): void {
+    if (copy) {
+      this.metrics.mutationHandled('duplicate');
+      this.logger.debug({ event: 'mutation.duplicate' }, 'A copy of a handled mutation was answered');
+    } else if (result.status === 'rejected') {
+      this.metrics.mutationHandled('rejected', result.code);
       this.logger.log({ event: 'mutation.rejected', code: result.code }, 'A mutation was rejected');
     } else {
-      this.logger.debug(
-        { event: `mutation.${result.status}` },
-        `A mutation was ${result.status === 'applied' ? 'applied' : 'answered as a copy'}`,
-      );
+      this.metrics.mutationHandled('applied');
+      this.logger.debug({ event: 'mutation.applied' }, 'A mutation was applied');
     }
   }
 

@@ -1,3 +1,6 @@
+import type { DataSource } from 'typeorm';
+import type { Db } from '../../src/db';
+import { Metrics } from '../../src/metrics';
 import type { SqlResult, TxOptions } from '../../src/db';
 
 /** A `Db` double: `query` and `tx` are Jest mocks; `tx` runs its callback with `inTx` as the handle. */
@@ -23,4 +26,9 @@ export function result<T>(rows: T[], rowCount = rows.length): SqlResult<T> {
 /** A ConfigService double that serves the given settings. */
 export function mockConfig(values: Record<string, unknown>) {
   return { get: jest.fn((key: string) => values[key]) };
+}
+
+/** Metrics for a service under test: real counters, no database behind the database figures. */
+export function testMetrics(): Metrics {
+  return new Metrics({} as Db, { isInitialized: false } as DataSource);
 }

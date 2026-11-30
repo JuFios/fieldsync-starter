@@ -4,6 +4,7 @@ import { Client, type Notification } from 'pg';
 import { CHANGES_CHANNEL, decodeNotice } from './change-notifications';
 import type { EnvironmentVariables } from './config';
 import { withLogContext } from './logging';
+import { Metrics } from './metrics';
 import { StreamService } from './stream.service';
 
 /** Shown in pg_stat_activity, so the listening session can be told apart from the pool's. */
@@ -42,11 +43,15 @@ export class ChangeListener implements OnModuleInit, OnModuleDestroy {
   private failures = 0;
   private reconnectTimer: NodeJS.Timeout | undefined;
   private checkTimer: NodeJS.Timeout | undefined;
+  /** Whether a connection listened before: the next one is a reconnection. */
+  private listenedBefore = false;
 
   constructor(
     config: ConfigService<EnvironmentVariables, true>,
     private readonly streams: StreamService,
+    private readonly metrics: Metrics,
   ) {
+    metrics.watchListener(() => this.connected);
     this.url = config.get('DATABASE_URL', { infer: true });
     this.checkMs = config.get('LISTEN_HEALTHCHECK_MS', { infer: true });
   }
@@ -109,6 +114,8 @@ export class ChangeListener implements OnModuleInit, OnModuleDestroy {
     }
     this.connected = true;
     this.failures = 0;
+    if (this.listenedBefore) this.metrics.listenReconnects.inc();
+    this.listenedBefore = true;
     this.checkTimer = setInterval(() => this.check(client), this.checkMs);
     const poked = this.streams.pokeAll();
     this.logger.log({ event: 'listen.connected', poked }, 'Listening for changes; every stream was poked');
@@ -153,6 +160,7 @@ export class ChangeListener implements OnModuleInit, OnModuleDestroy {
       this.logger.warn({ event: 'listen.unknown_notice' }, 'A notification this server cannot read was ignored');
       return;
     }
-    this.streams.notify([notice.siteId]);
+    this.metrics.notifications.inc();
+    this.streams.notify([notice.siteId], notice.at);
   }
 }

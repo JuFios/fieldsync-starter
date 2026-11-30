@@ -19,6 +19,7 @@ import { GcService } from './gc.service';
 import { HealthController } from './health.controller';
 import { HttpShutdownService } from './http-shutdown.service';
 import { loggerParams } from './logging';
+import { Metrics, MetricsServer } from './metrics';
 import { ProblemFilter } from './problem';
 import { ProtocolGuard } from './protocol.guard';
 import { RateLimitGuard, rateLimitOptions } from './rate-limit';
@@ -33,6 +34,8 @@ import { RequestValidationPipe } from './validation';
   controllers: [SyncController, HealthController],
   providers: [
     Db,
+    Metrics,
+    MetricsServer,
     AccessService,
     { provide: Clock, useClass: SystemClock },
     PushService,

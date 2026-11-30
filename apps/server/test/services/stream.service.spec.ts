@@ -1,3 +1,5 @@
+import { Metrics } from '../../src/metrics';
+import { testMetrics } from './support';
 import { Logger, type MessageEvent } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
@@ -58,6 +60,7 @@ describe('StreamService', () => {
     const moduleRef = await Test.createTestingModule({
       providers: [
         StreamService,
+        { provide: Metrics, useValue: testMetrics() },
         {
           provide: ConfigService,
           useValue: { get: (key: string) => ({ STREAM_HEARTBEAT_MS: HEARTBEAT_MS, STREAMS_PER_USER: 3 })[key] },

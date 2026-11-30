@@ -6,6 +6,7 @@ import { Db, onlyRow, type TxSql } from './db';
 import { isTransient } from './db-errors';
 import { retryLater } from './problem';
 import { aheadOfLog, resetRequired } from './log-floor';
+import { Metrics } from './metrics';
 
 /** The first page of a snapshot of the sites $1, at most $2 rows (index `entities_snapshot_idx`). */
 export const SNAPSHOT_FIRST_PAGE_SQL = `SELECT entity, id, site_id, data FROM entities
@@ -55,6 +56,7 @@ export class SnapshotService {
   constructor(
     private readonly db: Db,
     private readonly access: AccessService,
+    private readonly metrics: Metrics,
   ) {}
 
   /**
@@ -80,8 +82,19 @@ export class SnapshotService {
     const head = Number(logEnds.head);
     const floor = Number(logEnds.floor);
     const watermark = query.watermark ?? head;
-    if (watermark < floor) throw resetRequired(floor);
-    if (watermark > head) throw aheadOfLog(floor, head);
+    if (watermark < floor) {
+      this.metrics.resets.inc({ route: 'snapshot', reason: 'below_floor' });
+      throw resetRequired(floor);
+    }
+    if (watermark > head) {
+      this.metrics.resets.inc({ route: 'snapshot', reason: 'ahead_of_head' });
+      throw aheadOfLog(floor, head);
+    }
+    // A first page of all the user's sites starts a full reload: a new client, or one after a reset
+    // (task 3.3.8). A client loading only sites it was granted asks for those (`sites`).
+    if (query.watermark === undefined && query.after === undefined && query.sites === undefined) {
+      this.metrics.snapshots.inc();
+    }
 
     const sites = await this.access.sites(c, user);
     // Asking for a site the user cannot access returns none of its rows: the filter is the access.

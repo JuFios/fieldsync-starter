@@ -4,6 +4,7 @@ import type { ConfigService } from '@nestjs/config';
 import { ChangeListener } from '../../src/change-listener.service';
 import type { EnvironmentVariables } from '../../src/config';
 import type { StreamService } from '../../src/stream.service';
+import { testMetrics } from './support';
 
 /** A node-postgres Client in memory: each test decides how its connect and queries answer. */
 class FakeClient extends EventEmitter {
@@ -60,7 +61,7 @@ describe('ChangeListener', () => {
       get: (key: keyof EnvironmentVariables) =>
         ({ DATABASE_URL: 'postgres://u:p@db/fieldsync', LISTEN_HEALTHCHECK_MS: CHECK_MS })[key as string],
     } as unknown as ConfigService<EnvironmentVariables, true>;
-    listener = new ChangeListener(config, streams as unknown as StreamService);
+    listener = new ChangeListener(config, streams as unknown as StreamService, testMetrics());
   });
 
   afterEach(async () => {
@@ -87,7 +88,7 @@ describe('ChangeListener', () => {
     latest().emit('notification', { channel: 'fieldsync_changes', payload: `${SITE};1764500000000` });
     latest().emit('notification', { channel: 'fieldsync_changes', payload: 'not ours' });
     latest().emit('notification', { channel: 'another_channel', payload: `${SITE};1764500000000` });
-    expect(streams.notify.mock.calls).toEqual([[[SITE]]]);
+    expect(streams.notify.mock.calls).toEqual([[[SITE], 1764500000000]]);
   });
 
   it('connects again with a new client after an error, and pokes every stream again', async () => {

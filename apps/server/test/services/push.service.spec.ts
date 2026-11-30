@@ -8,7 +8,8 @@ import { ProblemException } from '../../src/problem';
 import { PushService } from '../../src/push.service';
 import { announceChanges } from '../../src/change-notifications';
 import { applyMutation, finishMutation, type LogEntry, type MutationRecord } from '../../src/server-tx';
-import { mockDb, result, type MockDb } from './support';
+import { Metrics } from '../../src/metrics';
+import { mockDb, result, testMetrics, type MockDb } from './support';
 
 // The mutation itself is applied by server-tx (tested on Postgres); here only the push loop matters.
 jest.mock('../../src/server-tx', () => ({ applyMutation: jest.fn(), finishMutation: jest.fn() }));
@@ -131,6 +132,7 @@ describe('PushService', () => {
       providers: [
         PushService,
         { provide: Db, useValue: db },
+        { provide: Metrics, useValue: testMetrics() },
         { provide: Clock, useValue: { now: () => NOW } },
         {
           provide: AccessService,

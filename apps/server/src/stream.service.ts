@@ -15,6 +15,7 @@ import {
   throttleTime,
 } from 'rxjs';
 import type { EnvironmentVariables } from './config';
+import { Metrics } from './metrics';
 import { ProblemException } from './problem';
 
 /**
@@ -47,6 +48,8 @@ interface Subscriber {
   /** The sites as last checked (see {@link StreamClient.sites}); replaced at every heartbeat. */
   sites: ReadonlySet<string>;
   pokes: Subject<void>;
+  /** When the oldest change announced to this stream and not yet poked for was announced (ms). */
+  announcedAt: number | undefined;
 }
 
 function sameSites(a: ReadonlySet<string>, b: readonly string[]): boolean {
@@ -86,7 +89,11 @@ export class StreamService implements OnModuleDestroy {
   /** Open streams of each user. */
   private readonly perUser = new Map<string, number>();
 
-  constructor(config: ConfigService<EnvironmentVariables, true>) {
+  constructor(
+    config: ConfigService<EnvironmentVariables, true>,
+    private readonly metrics: Metrics,
+  ) {
+    metrics.watchStreams(() => this.subscribers.size);
     this.heartbeatMs = config.get('STREAM_HEARTBEAT_MS', { infer: true });
     this.perUserLimit = config.get('STREAMS_PER_USER', { infer: true });
   }
@@ -153,11 +160,15 @@ export class StreamService implements OnModuleDestroy {
     this.perUser.set(user, open + 1);
   }
 
-  /** Pokes every open stream of one of these sites; returns how many were poked. */
-  notify(siteIds: readonly string[]): number {
+  /**
+   * Pokes every open stream of one of these sites; returns how many were poked. `announcedAt` is when
+   * the change was announced (ms), for the delay until each poke is written.
+   */
+  notify(siteIds: readonly string[], announcedAt?: number): number {
     let poked = 0;
     for (const sub of this.subscribers) {
       if (siteIds.some((site) => sub.sites.has(site))) {
+        if (announcedAt !== undefined) sub.announcedAt = Math.min(sub.announcedAt ?? announcedAt, announcedAt);
         sub.pokes.next();
         poked += 1;
       }
@@ -183,12 +194,19 @@ export class StreamService implements OnModuleDestroy {
 
   private subscribe(sites: readonly string[], client: StreamClient): Observable<MessageEvent> {
     return new Observable<MessageEvent>((out) => {
-      const sub: Subscriber = { sites: new Set(sites), pokes: new Subject<void>() };
+      const sub: Subscriber = { sites: new Set(sites), pokes: new Subject<void>(), announcedAt: undefined };
       this.subscribers.add(sub);
       out.next({ type: 'ready', data: { heartbeatMs: this.heartbeatMs } });
       const pokes = sub.pokes
         .pipe(throttleTime(POKE_WINDOW_MS, asyncScheduler, { leading: true, trailing: true }))
-        .subscribe(() => out.next({ type: 'poke', data: {} }));
+        .subscribe(() => {
+          out.next({ type: 'poke', data: {} });
+          // One poke stands for every change announced since the last one: the oldest one's delay.
+          if (sub.announcedAt !== undefined) {
+            this.metrics.pokeDelay.observe(Math.max(0, Date.now() - sub.announcedAt) / 1000);
+            sub.announcedAt = undefined;
+          }
+        });
       // Heartbeat ticks in a row with writes backed up; at two the client has read nothing for a
       // whole interval and is dropped, which closes the connection and so ends the subscription.
       let backedUpTicks = 0;

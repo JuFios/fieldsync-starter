@@ -13,13 +13,15 @@ import { Db, onlyRow, type TxSql } from './db';
 import { isTransient } from './db-errors';
 import { retryLater } from './problem';
 import { aheadOfLog, resetRequired } from './log-floor';
+import { Metrics } from './metrics';
+import { Clock } from './clock';
 
 /**
  * A page of the log for some sites: changes after the cursor ($1) up to the head ($2) of the sites
  * $3, at most $4. Served by the primary key or by `change_log_site_version_idx`, as the planner
  * finds cheaper (README, Indexes; checked by `indexes.spec.ts`).
  */
-export const PULL_PAGE_SQL = `SELECT version, site_id, entity, entity_id, op, data
+export const PULL_PAGE_SQL = `SELECT version, site_id, entity, entity_id, op, data, created_at
   FROM change_log
  WHERE version > $1 AND version <= $2 AND site_id = ANY($3::uuid[])
  ORDER BY version
@@ -32,6 +34,7 @@ interface LogRow {
   entity_id: string;
   op: 'put' | 'del';
   data: Change['data'];
+  created_at: Date;
 }
 
 @Injectable()
@@ -41,6 +44,8 @@ export class PullService {
   constructor(
     private readonly db: Db,
     private readonly access: AccessService,
+    private readonly clock: Clock,
+    private readonly metrics: Metrics,
   ) {}
 
   /**
@@ -78,15 +83,26 @@ export class PullService {
     const logEnds = onlyRow(ends, 'the head and floor of the log');
     const headVersion = Number(logEnds.head);
     const floor = Number(logEnds.floor);
-    if (cursor < floor) throw resetRequired(floor);
-    if (cursor > headVersion) throw aheadOfLog(floor, headVersion);
+    if (cursor < floor) {
+      this.metrics.resets.inc({ route: 'pull', reason: 'below_floor' });
+      throw resetRequired(floor);
+    }
+    if (cursor > headVersion) {
+      this.metrics.resets.inc({ route: 'pull', reason: 'ahead_of_head' });
+      throw aheadOfLog(floor, headVersion);
+    }
     // Every page is filtered, whatever the cursor: the original filtered only the first one (F-07).
     const sites = await this.access.sites(c, user);
 
     // One row more than the page tells whether more changes follow.
     const { rows } = await c.query<LogRow>(PULL_PAGE_SQL, [cursor, headVersion, sites, limit + 1]);
     const hasMore = rows.length > limit;
-    const changes: Change[] = rows.slice(0, limit).map((r) => ({
+    const page = rows.slice(0, limit);
+    // Task 3.3.8: the time from each change being written (the same clock stamped it) to a client
+    // receiving it.
+    const now = this.clock.now().getTime();
+    for (const r of page) this.metrics.changeDelivery.observe(Math.max(0, now - r.created_at.getTime()) / 1000);
+    const changes: Change[] = page.map((r) => ({
       version: asVersion(Number(r.version)),
       entity: r.entity,
       id: r.entity_id,

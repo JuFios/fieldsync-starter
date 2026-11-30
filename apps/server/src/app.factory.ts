@@ -10,6 +10,7 @@ import { AppModule } from './app.module';
 import type { ServerConfig } from './config';
 import type { EnvOverride } from './config.module';
 import { REQUEST_ID_HEADER } from './logging';
+import { Metrics } from './metrics';
 
 /** Where the OpenAPI description and Swagger UI are served when API_DOCS_ENABLED is true. */
 export const API_DOCS_PATH = 'docs';
@@ -27,6 +28,8 @@ export function configureApp(app: NestExpressApplication): NestExpressApplicatio
   // Nest's own messages and every `Logger` of the application go to pino as JSON (nestjs-pino,
   // "Usage as NestJS app logger"); messages buffered while the application was built are flushed.
   app.useLogger(app.get(Logger));
+  // First, so every request is timed, refusals by later middleware included.
+  app.use(app.get(Metrics).httpMiddleware());
   // Query strings are flat (`a[b]=c` is the key "a[b]"): the API takes no nested parameters, and a
   // nested object with a `constructor` key made class-transformer throw, a 500 instead of a 400.
   // Set before the first middleware: Express fixes its query parser when its router is created.
