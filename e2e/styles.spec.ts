@@ -71,3 +71,31 @@ test.describe('the look of the app', () => {
     }
   });
 });
+
+test.describe('the ticket card on a phone', () => {
+  test('keeps the quantity of a part with a long name in view', async ({ browser, world }) => {
+    const site = await world.site('Phone');
+    const tech = await world.technician(site);
+    const context = await browser.newContext({ viewport: { width: 375, height: 812 } });
+    try {
+      const app = new TicketsPage(await context.newPage());
+      await app.signIn(tech.token);
+      const title = `Parts ${randomUUID().slice(0, 8)}`;
+      await app.create(title, site);
+      await app.ticket(title).click();
+      // 91 characters: within the 100 a part name may have.
+      const name = 'Thermostatic radiator valve with remote sensor and capillary tube, 2 m, for boiler room A12';
+      expect(name).toHaveLength(91);
+      await app.page.getByPlaceholder('Part name').fill(name);
+      await app.page.getByRole('button', { name: 'Add part' }).click();
+      const row = app.page.getByRole('listitem').filter({ hasText: name });
+      await row.scrollIntoViewIfNeeded();
+      // The quantity and the whole name are on screen, not cut off by the row: an element an
+      // ancestor's overflow clips is not in the viewport (IntersectionObserver).
+      await expect(row.getByText('1', { exact: true })).toBeInViewport({ ratio: 1 });
+      await expect(row.getByText(name, { exact: true })).toBeInViewport({ ratio: 1 });
+    } finally {
+      await context.close();
+    }
+  });
+});

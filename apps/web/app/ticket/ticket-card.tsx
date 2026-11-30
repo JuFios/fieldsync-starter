@@ -150,9 +150,10 @@ function Parts({ client, ticket }: { client: SyncClient; ticket: Row }) {
             return (
               <li key={text(p.id)} className="flex items-center gap-3 px-5 py-2.5">
                 <Package aria-hidden="true" className="size-4 shrink-0 text-zinc-400" />
-                <span className="min-w-0 flex-1 truncate text-sm text-zinc-800">
-                  {label} <span className="text-zinc-400">×</span>{' '}
-                  <span className="font-medium tabular-nums">{quantity}</span>
+                {/* The name wraps, however long, and the quantity keeps its own place next to it. */}
+                <span className="min-w-0 flex-1 text-sm text-zinc-800 wrap-anywhere">{label}</span>{' '}
+                <span className="shrink-0 text-sm whitespace-nowrap text-zinc-800">
+                  <span className="text-zinc-400">×</span> <span className="font-medium tabular-nums">{quantity}</span>
                 </span>{' '}
                 <span className="flex items-center gap-1">
                   <button
