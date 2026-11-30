@@ -68,7 +68,7 @@ export function StatusBar({ client }: { client: SyncClient }) {
         data-indicator={indicator}
         className={`inline-flex w-fit max-w-full items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ring-1 ring-inset ${tone}`}
       >
-        <Icon aria-hidden="true" className={`size-3.5 shrink-0${spin ? ' animate-spin' : ''}`} />
+        <Icon aria-hidden="true" className={`size-3.5 shrink-0${spin ? ' motion-safe:animate-spin' : ''}`} />
         {label} · {client.pendingCount} pending
       </div>
       <p className="text-xs leading-relaxed text-zinc-500">{hint}</p>

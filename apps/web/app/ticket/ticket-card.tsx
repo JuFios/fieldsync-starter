@@ -213,7 +213,7 @@ export function TicketCard({ client, id }: { client: SyncClient; id: string | nu
   const back = (
     <Link
       href="/"
-      className="inline-flex items-center gap-1 rounded-md text-sm font-medium text-zinc-500 transition hover:text-zinc-900"
+      className="inline-flex items-center gap-1 rounded-md text-sm font-medium text-zinc-500 hover:text-zinc-900 motion-safe:transition"
     >
       ← All tickets
     </Link>

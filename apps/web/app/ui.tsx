@@ -11,8 +11,8 @@ export function Brand({ large = false }: { large?: boolean }) {
   return (
     <span
       aria-hidden="true"
-      className={`inline-grid place-items-center rounded-xl bg-indigo-600 text-white shadow-sm shadow-indigo-600/30 ${
-        large ? 'size-12' : 'size-8 rounded-lg'
+      className={`inline-grid place-items-center bg-indigo-600 text-white shadow-sm shadow-indigo-600/30 ${
+        large ? 'size-12 rounded-xl' : 'size-8 rounded-lg'
       }`}
     >
       <RadioTower className={large ? 'size-6' : 'size-4'} strokeWidth={2.25} />
@@ -33,7 +33,7 @@ export function CenteredCard({ children }: { children: ReactNode }) {
 export function Waiting({ children }: { children: ReactNode }) {
   return (
     <p aria-live="polite" className="flex items-center gap-2 py-6 text-sm text-zinc-500">
-      <LoaderCircle aria-hidden="true" className="size-4 animate-spin text-indigo-500" />
+      <LoaderCircle aria-hidden="true" className="size-4 text-indigo-500 motion-safe:animate-spin" />
       {children}
     </p>
   );

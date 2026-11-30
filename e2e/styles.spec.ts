@@ -19,8 +19,10 @@ async function recordViolations(page: Page): Promise<() => Promise<string[]>> {
 /** Whether the app's stylesheet and its own copy of the Inter font are applied to the page. */
 async function expectStyled(page: Page): Promise<void> {
   const createButton = page.getByRole('button', { name: 'Create' });
-  // The accent of the primary button comes from the stylesheet (Tailwind's indigo-600).
-  await expect(createButton).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  // Only the stylesheet gives the primary button its accent (Tailwind's indigo, an oklch colour, a
+  // lighter one while hovered) and its corners: an unstyled button has the browser's grey and square ones.
+  await expect(createButton).toHaveCSS('background-color', /^oklch\(/);
+  await expect(createButton).toHaveCSS('border-radius', '8px');
   await expect(page.locator('body')).toHaveCSS('font-family', /Inter/);
   // next/font serves the font with the app's files (its fallback is a local font): Inter itself is loaded.
   const interLoaded = await page.evaluate(async () => {

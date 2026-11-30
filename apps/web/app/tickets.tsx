@@ -116,7 +116,7 @@ export function TicketList({ client }: { client: SyncClient }) {
       {tickets.map((t) => (
         <li
           key={String(t.id)}
-          className="group relative grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 px-4 py-3.5 transition hover:bg-zinc-50/80 sm:px-5"
+          className="group relative grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 px-4 py-3.5 hover:bg-zinc-50/80 motion-safe:transition sm:px-5"
         >
           <Link
             href={`/ticket?id=${encodeURIComponent(String(t.id))}`}
@@ -136,7 +136,7 @@ export function TicketList({ client }: { client: SyncClient }) {
           )}
           <ChevronRight
             aria-hidden="true"
-            className="col-start-3 row-span-2 row-start-1 size-4 text-zinc-300 transition group-hover:translate-x-0.5 group-hover:text-zinc-400"
+            className="col-start-3 row-span-2 row-start-1 size-4 text-zinc-300 group-hover:text-zinc-400 motion-safe:transition motion-safe:group-hover:translate-x-0.5"
           />
         </li>
       ))}
