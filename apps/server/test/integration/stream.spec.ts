@@ -51,6 +51,9 @@ describeWithDb('GET /sync/stream', () => {
   beforeAll(async () => {
     database = await createTestDatabase();
     pool = new Pool({ connectionString: database.url, max: 2 });
+    // The forced drop in afterAll can end a connection `pool.end()` has not closed yet; without a
+    // listener the pool's 'error' would crash the test process (node-postgres, Pool: events).
+    pool.on('error', () => undefined);
     const fixtures = new Fixtures(pool);
     site = await fixtures.site();
     user = await fixtures.user('technician', [site]);

@@ -140,6 +140,14 @@ export async function runLoad(options: LoadOptions, say: (line: string) => void)
   say(`database ${database}, logs in ${workDir}`);
 
   const pool = new Pool({ connectionString: databaseUrl, max: 4, application_name: 'fieldsync-load' });
+  // An idle pooled connection that the server ends emits 'error' on the pool, which crashes the
+  // process without a listener (node-postgres, Pool: events). `pool.end()` resolves before its
+  // connections are closed, so the forced DROP DATABASE at the end can still end one: expected then,
+  // reported otherwise.
+  let closing = false;
+  pool.on('error', (err) => {
+    if (!closing) say(`a pooled database connection failed: ${err.message}`);
+  });
   const servers: ServerProcess[] = [];
   const clients: LoadClient[] = [];
   try {
@@ -475,6 +483,7 @@ export async function runLoad(options: LoadOptions, say: (line: string) => void)
       await server.stop().catch(() => undefined);
       server.close();
     }
+    closing = true;
     await pool.end();
     runLog.end();
     if (!options.keepDatabase) await maintenance.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
