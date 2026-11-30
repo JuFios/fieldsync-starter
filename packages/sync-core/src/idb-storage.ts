@@ -236,13 +236,16 @@ function cursorOf(value: unknown): Version | null {
  * so the newer app is not kept waiting, and reports `superseded`. The same happens when another tab
  * deletes the database (signing out).
  */
-/** What the opens of one database tell each other while they wait (see {@link upgradePeers}). */
-type UpgradeMessage = { type: 'ask' } | { type: 'blocked' };
+/**
+ * What the opens of one database tell each other while they wait (see {@link upgradePeers}), with
+ * the local schema version each asks for.
+ */
+type UpgradeMessage = { type: 'ask' | 'blocked'; version: number };
 
 function isUpgradeMessage(data: unknown): data is UpgradeMessage {
   if (typeof data !== 'object' || data === null) return false;
-  const type = (data as { type?: unknown }).type;
-  return type === 'ask' || type === 'blocked';
+  const { type, version } = data as { type?: unknown; version?: unknown };
+  return (type === 'ask' || type === 'blocked') && typeof version === 'number';
 }
 
 /**
@@ -250,23 +253,29 @@ function isUpgradeMessage(data: unknown): data is UpgradeMessage {
  * `blocked` only to the open first in line; an open of another tab waits behind it without any
  * event (W3C IndexedDB, "open a database connection": requests wait in a queue per database). So an
  * open that is blocked says so on a channel of the database, and answers an open that starts later
- * and asks. Without BroadcastChannel only the first open is told, as before.
+ * and asks. Only opens of that version or a newer one are told: an older app waiting behind the
+ * upgrade is the outdated one, and learns so once it is through (`LocalSchemaTooNew`). Without
+ * BroadcastChannel only the first open is told.
  */
-function upgradePeers(name: string, onBlocked: () => void): { blocked(): void; close(): void } {
+function upgradePeers(name: string, version: number, onBlocked: () => void): { blocked(): void; close(): void } {
   if (typeof BroadcastChannel !== 'function') return { blocked: onBlocked, close: () => undefined };
   const channel = new BroadcastChannel(`${name}:upgrade`);
   let blockedHere = false;
   channel.onmessage = (event: MessageEvent<unknown>) => {
     if (!isUpgradeMessage(event.data)) return;
-    if (event.data.type === 'blocked') onBlocked();
-    else if (blockedHere) channel.postMessage({ type: 'blocked' } satisfies UpgradeMessage);
+    const { type, version: theirs } = event.data;
+    if (type === 'blocked') {
+      if (theirs <= version) onBlocked();
+    } else if (blockedHere && version <= theirs) {
+      channel.postMessage({ type: 'blocked', version } satisfies UpgradeMessage);
+    }
   };
-  channel.postMessage({ type: 'ask' } satisfies UpgradeMessage);
+  channel.postMessage({ type: 'ask', version } satisfies UpgradeMessage);
   return {
     blocked() {
       blockedHere = true;
       onBlocked();
-      channel.postMessage({ type: 'blocked' } satisfies UpgradeMessage);
+      channel.postMessage({ type: 'blocked', version } satisfies UpgradeMessage);
     },
     close: () => channel.close(),
   };
@@ -285,7 +294,7 @@ export class IdbSyncStorage implements SyncStorage {
     const legacy = options.legacy?.exists() ?? false;
     let closedBy: StorageClosedReason | undefined;
     let told = false;
-    const peers = upgradePeers(name, () => {
+    const peers = upgradePeers(name, target, () => {
       if (told) return;
       told = true;
       options.onBlocked?.();

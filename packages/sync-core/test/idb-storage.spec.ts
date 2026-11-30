@@ -416,6 +416,30 @@ describe('IdbSyncStorage', () => {
       }
       expect(told).toEqual({ first: 1, second: 1 });
     });
+    it('does not tell an older app waiting behind a blocked upgrade to close the older tab: it is the older one', async () => {
+      const name = fresh();
+      (await open(name, { version: 1 })).close();
+      const stubborn = await openDB(name, 1);
+      let olderTold = 0;
+      let newer: Promise<IdbSyncStorage> | undefined;
+      let older: Promise<unknown> | undefined;
+      try {
+        newer = IdbSyncStorage.open(name, { version: 2 });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        older = IdbSyncStorage.open(name, { version: 1, onBlocked: () => (olderTold += 1) }).then(
+          (storage) => storage,
+          (err: unknown) => err,
+        );
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(olderTold).toBe(0);
+      } finally {
+        stubborn.close();
+        (await newer)?.close();
+      }
+      // Once the upgrade is through, the older app learns that it is out of date.
+      expect(await older).toBeInstanceOf(LocalSchemaTooNew);
+      expect(olderTold).toBe(0);
+    });
   });
 
   describe('a pull page with several changes of one row', () => {
