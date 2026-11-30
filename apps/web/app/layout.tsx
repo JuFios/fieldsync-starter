@@ -11,6 +11,9 @@ const inter = Inter({ subsets: ['latin'], display: 'swap', variable: '--font-int
 export const metadata: Metadata = {
   title: 'FieldSync',
   description: 'Field service tickets that work offline.',
+  // A file of `public/` under a fixed URL, so the service worker can precache it (next.config.mjs); the
+  // `app/icon` file convention adds a build hash to the URL, which a precached copy would not match.
+  icons: { icon: { url: '/icon.svg', type: 'image/svg+xml' } },
 };
 
 export const viewport: Viewport = {

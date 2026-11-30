@@ -112,4 +112,40 @@ test.describe('the app offline (task 3.3.9)', () => {
       await bobContext.close();
     }
   });
+
+  test('names an icon that loads, also offline, and asks for no file the export lacks', async ({ browser, world }) => {
+    const site = await world.site('Icon');
+    const tech = await world.technician(site);
+    const context = await browser.newContext();
+    try {
+      const missing: string[] = [];
+      context.on('response', (res) => {
+        if (res.status() === 404) missing.push(res.url());
+      });
+      const app = await signedIn(context, tech.token);
+      await shellCached(app.page);
+      const href = await app.page.locator('link[rel="icon"]').getAttribute('href');
+      expect(href).toBe('/icon.svg');
+      const served = await context.request.get(href ?? '');
+      expect(served.status()).toBe(200);
+      expect(served.headers()['content-type']).toBe('image/svg+xml');
+
+      // From the service worker's cache once the device is offline, in a page it controls (it does not
+      // claim the page that installed it).
+      await app.page.close();
+      await context.setOffline(true);
+      const cold = new TicketsPage(await context.newPage());
+      await cold.open();
+      await expect(cold.page.locator('link[rel="icon"]')).toHaveAttribute('href', '/icon.svg');
+      const offline = await cold.page.evaluate(async (url) => {
+        const res = await fetch(url);
+        return { ok: res.ok, type: res.headers.get('content-type') };
+      }, href ?? '');
+      expect(offline).toEqual({ ok: true, type: 'image/svg+xml' });
+      // Nothing the pages ask for is missing (a page that names no icon makes browsers ask for /favicon.ico).
+      expect(missing).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
 });

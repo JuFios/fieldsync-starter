@@ -4,10 +4,13 @@ import { writeFile } from 'node:fs/promises';
 import { Command, InvalidArgumentError, Option } from '@commander-js/extra-typings';
 import type { LoadReport } from './run';
 
-/** Profiles: `full` for the numbers of the README, `smoke` for CI (convergence and errors only). */
+/**
+ * Profiles: `full` for the numbers of the README, `smoke` for CI. Both fail only on what is wrong
+ * whatever the machine (divergence, 5xx, failed connections); latency is reported.
+ */
 const PROFILES = {
-  full: { clients: 250, durationMs: 120_000, sloP95Ms: 1_000 },
-  smoke: { clients: 200, durationMs: 20_000, sloP95Ms: undefined },
+  full: { clients: 250, durationMs: 120_000 },
+  smoke: { clients: 200, durationMs: 20_000 },
 } as const;
 
 function integer(min: number, what: string): (value: string) => number {
@@ -51,6 +54,7 @@ function print(report: LoadReport): void {
       `full reloads: resets ${JSON.stringify(report.reloads.resets)}, snapshots started ${report.reloads.snapshots}`,
       `failures injected: ${report.failures.offlinePeriods} offline periods, ${report.failures.listenerTerminated} listening sessions terminated, one instance killed`,
       `errors: ${report.errors.serverErrors} 5xx and ${report.errors.network} failed connections outside the kill window, ${report.errors.inKillWindow} inside it; statuses ${JSON.stringify(report.errors.statuses)}`,
+      `harness (this process, while the clients acted): ${report.harness.cpuPercentOfCore} % of one core; event-loop delay p50 ${report.harness.eventLoopDelayMs.p50} ms, p95 ${report.harness.eventLoopDelayMs.p95} ms, p99 ${report.harness.eventLoopDelayMs.p99} ms, max ${report.harness.eventLoopDelayMs.max} ms`,
       `convergence: ${report.convergence.divergent === 0 ? 'every client holds the server state' : `${report.convergence.divergent} clients diverge`} after ${report.convergence.ms} ms`,
       report.passed ? 'PASSED' : `FAILED:\n  - ${report.problems.join('\n  - ')}`,
     ].join('\n'),
@@ -78,7 +82,6 @@ async function main(): Promise<number> {
       seed: opts.seed,
       databaseUrl,
       convergeTimeoutMs: 120_000,
-      sloP95Ms: profile.sloP95Ms,
       keepDatabase: opts.keepDatabase,
     },
     (line) => console.error(`load: ${line}`),
