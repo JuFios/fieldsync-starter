@@ -530,8 +530,8 @@ test with 16 clients on three tickets sees none. Cost, measured by `npm run test
 890/s for the original server (76 %), p95 latency about 49 ms against about 25 ms; 99 % of the
 head's updates are HOT. The accepted threshold for this benchmark is at least 70 % of the
 original throughput and a p95 of at most 50 ms on the same machine; CI runs it for correctness only,
-since timings on shared runners vary too much to assert. The load test of the observability work
-measures it with 200 clients.
+since timings on shared runners vary too much to assert. The [Load test](#load-test) puts 80
+mutations/s from 250 clients through two instances on it.
 
 **Idempotency.** Each mutation is its own transaction. It locks the client's row (`SELECT … FOR
 UPDATE`, after an `INSERT … ON CONFLICT DO NOTHING` for a new client), so parallel copies of one
