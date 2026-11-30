@@ -7,7 +7,7 @@ import { DataSource, type MigrationInterface, type QueryRunner } from 'typeorm';
 import { createDataSource, MIGRATIONS_TABLE } from '../../src/database/data-source';
 import { MIGRATIONS } from '../../src/database/migrations';
 import { InitialSchema1795564800000 } from '../../src/database/migrations/1795564800000-initial-schema';
-import { MIGRATION_LOCK_KEY, pendingMigrations, runMigrations } from '../../src/database/migrator';
+import { MIGRATION_LOCK_KEY, pendingMigrations, revertLastMigration, runMigrations } from '../../src/database/migrator';
 import { createTestDatabase, type TestDatabase } from '../support/database';
 import { describeWithDb } from '../support/integration';
 import { firstOf } from '@fieldsync/test-kit';
@@ -50,6 +50,18 @@ class ConcurrentIndex9999999999999 implements MigrationInterface {
   }
   async down(q: QueryRunner): Promise<void> {
     await q.query('DROP INDEX CONCURRENTLY change_log_site_test_idx');
+  }
+}
+
+/** Reverting it fails after its first statement. */
+class FailingDown9999999999996 implements MigrationInterface {
+  name = 'FailingDown9999999999996';
+  async up(q: QueryRunner): Promise<void> {
+    await q.query('CREATE TABLE failing_marker (id int)');
+  }
+  async down(q: QueryRunner): Promise<void> {
+    await q.query('DROP TABLE failing_marker');
+    await q.query('SELECT 1 / 0');
   }
 }
 
@@ -296,6 +308,72 @@ describeWithDb('database migrations', () => {
     expect(warnings).toEqual([expect.stringContaining('The migration lock was lost during the run')]);
   });
 
+  describe('reverting', () => {
+    const tableExists = (db: TestDatabase, table: string) =>
+      sql(db, async (c) => (await c.query<{ t: string | null }>(`SELECT to_regclass($1) AS t`, [table])).rows[0]?.t);
+
+    it('reverts the migration applied last, one per run, and nothing once none is applied', async () => {
+      const db = await emptyDatabase();
+      expect(await revertLastMigration(await dataSource(db))).toBeNull();
+      await runMigrations(await dataSource(db, [...BASELINE, SlowTable9999999999998]));
+      // Applied after SlowTable although its name sorts first: the order applied is what counts.
+      const ds = await dataSource(db, [...BASELINE, LongTable9999999999997, SlowTable9999999999998]);
+      await runMigrations(ds);
+
+      expect(await revertLastMigration(ds)).toBe('LongTable9999999999997');
+      expect(await tableExists(db, 'long_marker')).toBeNull();
+      expect(await tableExists(db, 'slow_marker')).toBe('slow_marker');
+      expect(await revertLastMigration(ds)).toBe('SlowTable9999999999998');
+      expect(await revertLastMigration(ds)).toBe(INITIAL);
+      expect(await pendingMigrations(ds)).toEqual([INITIAL, 'LongTable9999999999997', 'SlowTable9999999999998']);
+      expect(await revertLastMigration(ds)).toBeNull();
+    });
+
+    it('reverts a migration that must not run inside a transaction', async () => {
+      const db = await emptyDatabase();
+      const ds = await dataSource(db, [...BASELINE, ConcurrentIndex9999999999999]);
+      await runMigrations(ds);
+
+      expect(await revertLastMigration(ds)).toBe('ConcurrentIndex9999999999999');
+      expect(await tableExists(db, 'change_log_site_test_idx')).toBeNull();
+      expect(await pendingMigrations(ds)).toEqual(['ConcurrentIndex9999999999999']);
+    });
+
+    it('reverts any other migration in one transaction, so a failed revert leaves it applied', async () => {
+      const db = await emptyDatabase();
+      const ds = await dataSource(db, [...BASELINE, FailingDown9999999999996]);
+      await runMigrations(ds);
+
+      await expect(revertLastMigration(ds)).rejects.toThrow('division by zero');
+      expect(await tableExists(db, 'failing_marker')).toBe('failing_marker');
+      expect(await pendingMigrations(ds)).toEqual([]);
+    });
+
+    it('refuses, changing nothing, when the migration applied last is not in this build', async () => {
+      const db = await emptyDatabase();
+      await runMigrations(await dataSource(db, [...BASELINE, SlowTable9999999999998]));
+      const older = await dataSource(db);
+
+      await expect(revertLastMigration(older)).rejects.toThrow(
+        'The last applied migration, SlowTable9999999999998, is not part of this build',
+      );
+      expect(await tableExists(db, 'slow_marker')).toBe('slow_marker');
+    });
+
+    it('waits for a migration run that holds the lock, up to its timeout', async () => {
+      const db = await emptyDatabase();
+      const ds = await dataSource(db, [...BASELINE, SlowTable9999999999998], 1);
+      await runMigrations(ds);
+      await sql(db, async (holder) => {
+        await holder.query('SELECT pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
+        await expect(revertLastMigration(ds, { lockTimeoutMs: 300 })).rejects.toThrow(
+          'Another migration run has held the migration lock for more than 300 ms',
+        );
+      });
+      expect(await tableExists(db, 'slow_marker')).toBe('slow_marker');
+    });
+  });
+
   describe('later migrations', () => {
     const ALL = MIGRATIONS.map((m) => m.name);
 
@@ -482,9 +560,7 @@ describeWithDb('database migrations', () => {
       const db = await emptyDatabase();
       const ds = await dataSource(db, MIGRATIONS);
       await runMigrations(ds);
-      // TypeORM 0.3 reverts with the transaction mode it is given and ignores a migration's own
-      // `transaction = false`, which DROP INDEX CONCURRENTLY needs: revert without transactions.
-      for (let i = 1; i < MIGRATIONS.length; i += 1) await ds.undoLastMigration({ transaction: 'none' });
+      for (let i = 1; i < MIGRATIONS.length; i += 1) await revertLastMigration(ds);
       const reference = await starterDatabase();
       expect(await snapshot(db)).toEqual(await snapshot(reference));
     });

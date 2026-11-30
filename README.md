@@ -84,7 +84,13 @@ The development server has no service worker (it is built for production only), 
 not open offline there; the e2e tests and the Docker image serve the production export.
 
 The server refuses to start while migrations are pending; run `npm run migrate` after pulling
-changes that add migrations.
+changes that add migrations. `npm run migrate -- --revert` reverts the last applied migration (one
+per run; `--help` lists the options). To roll back a release: stop its servers, revert its
+migrations with its own build (only that build has their `down` steps), then start the previous
+release, which finds nothing pending. What reverting a
+migration costs is in its decision record (for example, reverting the change-log floor needs every
+client to reload, [3.3.6](#change-log-lifecycle-336); reverting the token hashes signs every user
+out, [Token storage](#token-storage)).
 
 With `API_DOCS_ENABLED=true` the server describes its API at <http://localhost:3001/docs>
 (Swagger UI) and `/docs-json` (OpenAPI). Every route except `/health` needs
@@ -359,7 +365,12 @@ handful of trivial reads.
   protect nothing. A run waits at most
   10 minutes for another one and then fails with a message naming the lock, so a stuck run cannot
   hang later deploys silently. If the lock connection is lost anyway, the run still reports what it
-  applied and warns that another run may have run at the same time.
+  applied and warns that another run may have run at the same time. `--revert` takes the same lock
+  and reverts the migration applied last (TypeORM's choice, by the order applied), in a transaction,
+  or without one for a migration marked `transaction = false`: TypeORM's `undoLastMigration` uses
+  the mode it is given and ignores the migration's own, and `DROP INDEX CONCURRENTLY` cannot run in
+  a transaction. A migration missing from the build (the database is newer than the code) is
+  refused, changing nothing (`migrations.spec.ts`, "reverting").
 - `migrationsTransactionMode: 'each'`: in the default `all` mode TypeORM refuses any migration
   that sets `transaction = false`.
 - A TypeORM logger that never writes query parameters (they carry tokens and user data).
@@ -2355,7 +2366,4 @@ here; it becomes worth it once requests cross several services.
   so the migration cannot reset the clients they affect.
 - A session waiting for a lock does not notice that its client process died; it ends when it gets
   the lock or its `lock_timeout` expires, so a crash leaves no trace either way.
-- There is no revert command. TypeORM's `undoLastMigration` ignores a migration's
-  `transaction = false` and reverts in a transaction, which `DROP INDEX CONCURRENTLY` cannot run in;
-  reverting by hand (as the migration tests do) needs `{ transaction: 'none' }`.
 - The OpenAPI document is 3.0 (`@nestjs/swagger` 8, the last version for NestJS 10).
