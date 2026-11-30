@@ -1,6 +1,12 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryStorage, TransportError } from '@fieldsync/sync-core';
+import {
+  MAX_DESCRIPTION_LENGTH,
+  MAX_PART_NAME_LENGTH,
+  MAX_TITLE_LENGTH,
+  MemoryStorage,
+  TransportError,
+} from '@fieldsync/sync-core';
 import { RejectionsPanel } from '../app/rejections-panel';
 import { TicketCard } from '../app/ticket/ticket-card';
 import { NewTicketForm, TicketList } from '../app/tickets';
@@ -138,6 +144,14 @@ describe('the new ticket form', () => {
     });
     expect(screen.getByLabelText('Title')).toHaveValue('');
   });
+
+  it('lets the title take no more than the server stores', async () => {
+    const server = new FakeServer();
+    const client = clientOf(server);
+    await client.sync();
+    render(<NewTicketForm client={client} />);
+    expect(await screen.findByLabelText('Title')).toHaveAttribute('maxLength', String(MAX_TITLE_LENGTH));
+  });
 });
 
 describe('the ticket card', () => {
@@ -188,6 +202,51 @@ describe('the ticket card', () => {
       description: 'Leaks again',
       base: { description: 'Leaks' },
     });
+  });
+
+  it('keeps what the user typed when the title is left empty, and says why nothing was stored', async () => {
+    const server = new FakeServer();
+    server.put('ticket', ticket(T, 'Pump', { description: 'Leaks' }));
+    const storage = new MemoryStorage();
+    const client = clientOf(server, storage);
+    await client.sync();
+    const user = userEvent.setup();
+    render(<TicketCard client={client} id={T} />);
+    await user.clear(screen.getByLabelText('Description'));
+    await user.type(screen.getByLabelText('Description'), 'Valve replaced');
+    await user.clear(screen.getByLabelText('Title'));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    // Nothing is queued (the server would refuse it, and the form would show the stored ticket again).
+    expect(screen.getByRole('alert')).toHaveTextContent('A ticket needs a title');
+    expect(screen.getByLabelText('Title')).toHaveAttribute('aria-invalid', 'true');
+    expect((await storage.loadQueue()).pending).toHaveLength(0);
+    expect(screen.getByLabelText('Description')).toHaveValue('Valve replaced');
+
+    await user.type(screen.getByLabelText('Title'), 'Pump room');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    // Offline: the queued edit stays in the queue to be read.
+    server.online = false;
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(async () => expect((await storage.loadQueue()).pending).toHaveLength(1));
+    const [queued] = (await storage.loadQueue()).pending;
+    expect(queued?.mutation.args).toEqual({
+      id: T,
+      siteId: NORTH,
+      title: 'Pump room',
+      description: 'Valve replaced',
+      base: { title: 'Pump', description: 'Leaks' },
+    });
+  });
+
+  it('lets no text field take more than the server stores', async () => {
+    const server = new FakeServer();
+    server.put('ticket', ticket(T, 'Pump'));
+    const client = clientOf(server);
+    await client.sync();
+    render(<TicketCard client={client} id={T} />);
+    expect(screen.getByLabelText('Title')).toHaveAttribute('maxLength', String(MAX_TITLE_LENGTH));
+    expect(screen.getByLabelText('Description')).toHaveAttribute('maxLength', String(MAX_DESCRIPTION_LENGTH));
+    expect(screen.getByLabelText('Part name')).toHaveAttribute('maxLength', String(MAX_PART_NAME_LENGTH));
   });
 
   it('sends only the fields the user changed, based on what they saw', async () => {

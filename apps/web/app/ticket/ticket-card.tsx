@@ -6,7 +6,10 @@ import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
 import {
   ALLOWED_TRANSITIONS,
+  MAX_DESCRIPTION_LENGTH,
+  MAX_PART_NAME_LENGTH,
   MAX_PART_QUANTITY,
+  MAX_TITLE_LENGTH,
   ticketEdit,
   type MutatorName,
   type Row,
@@ -26,13 +29,20 @@ const text = (value: unknown) => (typeof value === 'string' ? value : '');
  * from the first change on, what they saw then is the base of their edit, so a field someone else
  * changed meanwhile is refused with both values (FIELD_CONFLICT) instead of being overwritten, and
  * only the fields the user changed are sent. The draft is kept until the edit is stored.
+ *
+ * An edit the server would refuse for its values is not queued: an empty title is pointed out and the
+ * draft stays (queued, it would be refused, and the form would show the stored ticket again, losing
+ * what was typed). The fields take no more than the server stores.
  */
 function EditForm({ client, ticket }: { client: SyncClient; ticket: Row }) {
   const stored = { title: text(ticket.title), description: text(ticket.description) };
   const [draft, setDraft] = useState<{ base: typeof stored; typed: typeof stored } | null>(null);
   const [saving, setSaving] = useState(false);
   const [refused, setRefused] = useState(false);
+  // Whether the user tried to save: from then on an empty title is pointed out, until it is filled.
+  const [tried, setTried] = useState(false);
   const shown = draft?.typed ?? stored;
+  const titleMissing = tried && shown.title === '';
 
   const change = (field: keyof typeof stored, value: string) =>
     setDraft((current) => {
@@ -42,6 +52,10 @@ function EditForm({ client, ticket }: { client: SyncClient; ticket: Row }) {
 
   const save = () => {
     if (!draft) return;
+    if (draft.typed.title === '') {
+      setTried(true);
+      return;
+    }
     const args = ticketEdit({ id: text(ticket.id), siteId: text(ticket.siteId) }, draft.base, draft.typed);
     if (!args) {
       setDraft(null);
@@ -63,16 +77,32 @@ function EditForm({ client, ticket }: { client: SyncClient; ticket: Row }) {
     <section aria-label="Edit ticket" className="card p-5">
       <h2 className="mb-4 text-sm font-semibold text-zinc-900">Details</h2>
       <div className="space-y-4">
-        <label className="block">
-          <span className="field-label">Title</span>
-          <input value={shown.title} onChange={(e) => change('title', e.target.value)} className="field" />
-        </label>
+        <div>
+          <label className="block">
+            <span className="field-label">Title</span>
+            <input
+              value={shown.title}
+              onChange={(e) => change('title', e.target.value)}
+              maxLength={MAX_TITLE_LENGTH}
+              required
+              aria-invalid={titleMissing}
+              aria-describedby={titleMissing ? 'title-missing' : undefined}
+              className="field aria-invalid:border-rose-400 aria-invalid:focus:ring-rose-500"
+            />
+          </label>
+          {titleMissing && (
+            <p id="title-missing" role="alert" className="mt-1.5 text-sm text-rose-600">
+              A ticket needs a title: nothing was saved, and what you typed is kept.
+            </p>
+          )}
+        </div>
         <label className="block">
           <span className="field-label">Description</span>
           <textarea
             value={shown.description}
             onChange={(e) => change('description', e.target.value)}
             rows={4}
+            maxLength={MAX_DESCRIPTION_LENGTH}
             className="field resize-y"
           />
         </label>
@@ -163,7 +193,13 @@ function Parts({ client, ticket }: { client: SyncClient; ticket: Row }) {
       >
         <label className="min-w-0 flex-1">
           <span className="sr-only">Part name</span>
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Part name" className="field" />
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Part name"
+            maxLength={MAX_PART_NAME_LENGTH}
+            className="field"
+          />
         </label>
         <button type="submit" className="btn btn-secondary">
           <Plus aria-hidden="true" />

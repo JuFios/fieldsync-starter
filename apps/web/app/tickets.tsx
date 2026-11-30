@@ -3,7 +3,7 @@
 import { ChevronRight, Plus } from 'lucide-react';
 import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
-import type { Row, SyncClient } from '@fieldsync/sync-core';
+import { MAX_TITLE_LENGTH, type Row, type SyncClient } from '@fieldsync/sync-core';
 import { RejectionsPanel } from './rejections-panel';
 import { StatusBadge } from './status-badge';
 import { StatusBar } from './status-bar';
@@ -53,6 +53,7 @@ export function NewTicketForm({ client }: { client: SyncClient }) {
             onChange={(e) => setTitle(e.target.value)}
             placeholder="New ticket title"
             required
+            maxLength={MAX_TITLE_LENGTH}
             className="field"
           />
         </label>

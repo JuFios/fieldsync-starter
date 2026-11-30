@@ -7,7 +7,7 @@ import type {
   Row,
   TicketStatus,
 } from './types';
-import { MAX_PART_QUANTITY } from './types';
+import { MAX_DESCRIPTION_LENGTH, MAX_PART_NAME_LENGTH, MAX_PART_QUANTITY, MAX_TITLE_LENGTH } from './types';
 
 /** A mutator refuses the mutation; the server records it, the client shows it. */
 export class MutationRejected extends Error {
@@ -223,8 +223,8 @@ export const MUTATORS: Record<MutatorName, MutatorDef> = {
       tx.insert('ticket', id, {
         id,
         siteId,
-        title: text(a.title, 200, 'title'),
-        description: optionalText(a.description, 5000, 'description'),
+        title: text(a.title, MAX_TITLE_LENGTH, 'title'),
+        description: optionalText(a.description, MAX_DESCRIPTION_LENGTH, 'description'),
         status: 'open',
         assigneeId: null,
         createdAt: ts,
@@ -240,10 +240,10 @@ export const MUTATORS: Record<MutatorName, MutatorDef> = {
       const ticket = tx.get('ticket', a.id);
       if (!ticket) throw new MutationRejected('NOT_FOUND', 'Ticket no longer exists');
       const changes: Partial<Record<EditableTicketField, string>> = {};
-      if (a.title !== undefined) changes.title = text(a.title, 200, 'title');
+      if (a.title !== undefined) changes.title = text(a.title, MAX_TITLE_LENGTH, 'title');
       if (a.description !== undefined) {
         if (typeof a.description !== 'string') throw new MutationRejected('BAD_ARGS', 'description must be a string');
-        changes.description = optionalText(a.description, 5000, 'description');
+        changes.description = optionalText(a.description, MAX_DESCRIPTION_LENGTH, 'description');
       }
       const fields = EDITABLE_FIELDS.filter((f) => changes[f] !== undefined);
       if (fields.length === 0)
@@ -335,7 +335,7 @@ export const MUTATORS: Record<MutatorName, MutatorDef> = {
         id: a.id,
         ticketId: a.ticketId,
         siteId: ticket.siteId,
-        name: text(a.name, 100, 'name'),
+        name: text(a.name, MAX_PART_NAME_LENGTH, 'name'),
         quantity: a.quantity,
       });
     },
