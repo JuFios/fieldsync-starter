@@ -172,6 +172,17 @@ function signalOf(init: RequestOptions): { signal?: AbortSignal } {
   return init.signal === undefined ? {} : { signal: init.signal };
 }
 
+/**
+ * The server does not accept the user's credentials: 401 (an unknown, replaced or revoked token), or
+ * a 403 other than for a client id of another user (which the client handles by taking a new id).
+ * Retrying cannot help, so the client stops instead of showing "offline" and trying for ever.
+ */
+export function isUnauthorized(err: unknown): boolean {
+  return (
+    err instanceof TransportError && (err.status === 401 || (err.status === 403 && err.code !== 'CLIENT_FORBIDDEN'))
+  );
+}
+
 export class HttpTransport implements Transport {
   constructor(
     private readonly baseUrl: string,

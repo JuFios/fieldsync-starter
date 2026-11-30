@@ -1,6 +1,23 @@
 import { backoffDelay, DEFAULT_BACKOFF, type BackoffPolicy } from './backoff';
+import { replaceClientId, retireClientId, type RecoveryPort, type Restarted } from './client-id-recovery';
 import { systemClock, type SyncClock, type TimerHandle } from './clock';
+import { ClientDisposed, RequestTimeout, StorageFailure } from './errors';
 import { MUTATORS, MutationRejected, partsInState, type MutatorTx } from './mutators';
+import { RejectionBook, type RejectedMutation } from './rejection-book';
+import {
+  applyEffect,
+  applySiteChanges,
+  intersect,
+  keepSites,
+  lostSites,
+  pageEffect,
+  siteOfRow,
+  sorted,
+  storageChangeOf,
+  type RowEffect,
+} from './replication';
+import { readSitePages, readSnapshot, type SnapshotSource } from './snapshot-loader';
+import { StreamSupervisor } from './stream-supervisor';
 import { soloTab, type TabCoordinator, type TabMessage } from './tabs';
 import {
   MUTATION_FORMAT_VERSION,
@@ -10,7 +27,7 @@ import {
   type SyncStorage,
   type UpdateRequired,
 } from './storage';
-import { RESET_REQUIRED, TransportError, type RequestOptions, type Transport } from './transport';
+import { isUnauthorized, RESET_REQUIRED, TransportError, type RequestOptions, type Transport } from './transport';
 import {
   asClientId,
   asLastMutationId,
@@ -28,11 +45,12 @@ import {
   type Profile,
   type PullResponse,
   type PushResponse,
-  type Rejection,
   type Row,
   type Version,
-  WITHHELD_REJECTION_MESSAGE,
 } from './types';
+
+export { ClientDisposed, RequestTimeout, StorageFailure } from './errors';
+export type { RejectedMutation } from './rejection-book';
 
 /**
  * `error`: the client's storage refused a write, so what it shows may not survive a reload; it keeps
@@ -48,7 +66,7 @@ export type SyncStatus = 'idle' | 'syncing' | 'loading' | 'offline' | 'error' | 
  * local storage refuses writes), `update-required` (the server no longer speaks this app's
  * protocol: the app has to be updated; the queue is kept for the updated app) and `unauthorized`
  * (the server does not accept the user's token: nothing syncs until the user signs in again; the
- * queue is kept, and signing out says how much of it is lost).
+ * queue is kept and sent then).
  */
 export type SyncIndicator =
   'synced' | 'pending' | 'offline' | 'rejected' | 'loading' | 'error' | 'update-required' | 'unauthorized';
@@ -62,34 +80,8 @@ const PAGE_SIZE = 500;
  */
 const MAX_SNAPSHOT_ATTEMPTS = 3;
 
-/** The client's storage refused a write (full, or unavailable); `cause` is the storage's error. */
-export class StorageFailure extends Error {
-  constructor(cause: unknown) {
-    super(`The client's storage refused a write: ${cause instanceof Error ? cause.message : String(cause)}`, {
-      cause,
-    });
-    this.name = 'StorageFailure';
-  }
-}
-
-/** A request that got no answer within the client's request timeout. */
-export class RequestTimeout extends Error {
-  constructor(readonly ms: number) {
-    super(`No answer within ${ms} ms`);
-    this.name = 'RequestTimeout';
-  }
-}
-
 /** How long a request may take before the client gives up on it and retries later. */
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
-
-/** What a step of a disposed client rejects with: it stops without storing or reporting anything. */
-export class ClientDisposed extends Error {
-  constructor() {
-    super('The sync client was disposed');
-    this.name = 'ClientDisposed';
-  }
-}
 
 /** What the client reports for a failed sync. */
 function syncErrorOf(err: unknown): SyncError {
@@ -112,17 +104,6 @@ const STATUSES: readonly SyncStatus[] = [
 
 function isSyncStatus(value: string): value is SyncStatus {
   return (STATUSES as readonly string[]).includes(value);
-}
-
-/**
- * The server does not accept the user's credentials: 401 (an unknown, replaced or revoked token), or
- * a 403 other than for a client id of another user (which the client handles by taking a new id).
- * Retrying cannot help, so the client stops instead of showing "offline" and trying for ever.
- */
-function isUnauthorized(err: unknown): boolean {
-  return (
-    err instanceof TransportError && (err.status === 401 || (err.status === 403 && err.code !== 'CLIENT_FORBIDDEN'))
-  );
 }
 
 /** The server will not apply this client id's next mutation: a gap in its ids, or a retired id. */
@@ -150,117 +131,6 @@ function isClientForbidden(err: unknown): boolean {
   return err instanceof TransportError && err.code === 'CLIENT_FORBIDDEN';
 }
 
-/** The site of a stored row (every ticket and part names its own). */
-function siteOfRow(row: Row): string | undefined {
-  return typeof row.siteId === 'string' ? row.siteId : undefined;
-}
-
-/** What a page does to the rows it touches: the row each key ends as, or null when it is deleted. */
-type RowEffect = Map<string, Row | null>;
-
-/**
- * What a pull page leaves of the client's rows (partial replication, task 3.3.4). First every row of
- * a site the page no longer lists (its access was revoked, or it is a row of a site the client
- * should never have had), then the page's changes in the log's order, for the sites whose rows the
- * client holds (`loaded`): a site granted but not loaded yet comes with a snapshot of its own (see
- * `SyncClient.loadSites`). One map, so that a row the purge removes and the page writes again (a
- * ticket moved to another site of the user) ends as the page says; the storages refuse a change that
- * puts and deletes one row, and a map cannot have both.
- */
-function pageEffect(
-  base: ReadonlyMap<string, Row>,
-  page: Pick<PullResponse, 'changes' | 'sites'>,
-  loaded: ReadonlySet<string>,
-): RowEffect {
-  const live = new Set(page.sites);
-  const effect: RowEffect = new Map();
-  for (const [key, row] of base) {
-    const site = siteOfRow(row);
-    if (site === undefined || !live.has(site)) effect.set(key, null);
-  }
-  for (const change of page.changes) {
-    if (!loaded.has(change.siteId) || !live.has(change.siteId)) continue;
-    effect.set(`${change.entity}/${change.id}`, change.op === 'put' && change.data ? change.data : null);
-  }
-  return effect;
-}
-
-/** An effect as the storage takes it: rows to put and keys to delete, never one key in both. */
-function stored(effect: RowEffect): { put: Array<[string, Row]>; delete: string[] } {
-  const put: Array<[string, Row]> = [];
-  const removed: string[] = [];
-  for (const [key, row] of effect) {
-    if (row) put.push([key, row]);
-    else removed.push(key);
-  }
-  return { put, delete: removed };
-}
-
-function applyEffect(state: Map<string, Row>, effect: RowEffect): void {
-  for (const [key, row] of effect) {
-    if (row) state.set(key, row);
-    else state.delete(key);
-  }
-}
-
-/** Applies a page's changes of the given sites to rows being loaded, in the log's order. */
-function applySiteChanges(state: Map<string, Row>, changes: PullResponse['changes'], sites: ReadonlySet<string>): void {
-  for (const change of changes) {
-    if (!sites.has(change.siteId)) continue;
-    const key = `${change.entity}/${change.id}`;
-    if (change.op === 'put' && change.data) state.set(key, change.data);
-    else state.delete(key);
-  }
-}
-
-/** Removes the rows whose site is not in `sites`. */
-function keepSites(state: Map<string, Row>, sites: ReadonlySet<string>): void {
-  for (const [key, row] of state) {
-    const site = siteOfRow(row);
-    if (site === undefined || !sites.has(site)) state.delete(key);
-  }
-}
-
-const ENTITIES: readonly EntityName[] = ['ticket', 'part'];
-
-/**
- * Whether a rejection concerns one of the `lost` sites: an argument names one, or names a row of
- * `base` in one (a part's adjustment names the part only, a moved ticket's arguments an old site).
- */
-function concernsSites(
-  r: Pick<RejectedMutation, 'mutation'>,
-  base: ReadonlyMap<string, Row>,
-  lost: ReadonlySet<string>,
-) {
-  return Object.values(r.mutation.args).some((value) => {
-    if (typeof value !== 'string') return false;
-    if (lost.has(value)) return true;
-    return ENTITIES.some((entity) => {
-      const row = base.get(`${entity}/${value}`);
-      const site = row === undefined ? undefined : siteOfRow(row);
-      return site !== undefined && lost.has(site);
-    });
-  });
-}
-
-/** A rejection with the server's reason withheld: see {@link WITHHELD_REJECTION_MESSAGE}. */
-function withheld<R extends RejectedMutation>({ details: _details, ...r }: R): Omit<R, 'details'> {
-  return { ...r, message: WITHHELD_REJECTION_MESSAGE };
-}
-
-function isWithheld(r: RejectedMutation): boolean {
-  return r.message === WITHHELD_REJECTION_MESSAGE && r.details === undefined;
-}
-
-function intersect(a: ReadonlySet<string>, b: readonly string[]): Set<string> {
-  const keep = new Set(b);
-  return new Set([...a].filter((s) => keep.has(s)));
-}
-
-function sorted(sites: Iterable<string>): string[] {
-  return [...sites].sort();
-}
-
 /**
  * Why the last sync failed: the server's problem code, NETWORK when the request failed without an
  * answer, TIMEOUT when no answer came within the request timeout, STORAGE when the client's storage
@@ -271,17 +141,6 @@ export interface SyncError {
   status: number;
   code: string;
   details?: Readonly<Record<string, unknown>>;
-}
-
-/**
- * A mutation the server refused, with its reason; the client keeps it for the user to see and act on.
- * `seq` is its place among the kept rejections: unique and never reused (mutation ids start again
- * from 1 under a new client id), so it keys it in a list and names it to {@link SyncClient.dismissRejection}
- * and to `mutate`'s `resolves`.
- */
-export interface RejectedMutation extends Rejection {
-  seq: number;
-  mutation: Mutation;
 }
 
 const utf8 = new TextEncoder();
@@ -332,17 +191,6 @@ export interface SyncClientOptions {
    */
   live?: boolean;
 }
-
-/** The stream was silent for three heartbeat intervals: the connection is taken for dead. */
-class StreamSilent extends Error {
-  constructor() {
-    super('The notification stream went silent');
-    this.name = 'StreamSilent';
-  }
-}
-
-/** Heartbeat intervals of silence after which the stream is taken for dead and reopened. */
-const SILENT_HEARTBEATS = 3;
 
 class MapTx implements MutatorTx {
   constructor(
@@ -431,11 +279,21 @@ export class SyncClient {
    */
   private leader = false;
   private unsubscribeTabs: () => void = () => undefined;
-  /** The stream's watchdog and reconnect delay, cleared on dispose. */
-  private readonly streamTimers = new Set<TimerHandle>();
+  /** Keeps the notification stream open while this tab leads (when the transport has one and `live`). */
+  private readonly stream: StreamSupervisor | undefined;
   /** '' until the stored state is loaded. */
   private id: ClientId | '' = '';
+  /** Set when the storage could not be read: the client cannot work. */
+  private broken: StorageFailure | undefined;
+  /** Set when the server refused this protocol version: no request is made until the app is updated. */
+  private updateRequired: UpdateRequired | null = null;
+  /** A client id being given up after a 409 (stored, so a restart finishes the recovery). */
+  private retiring: ClientId | null = null;
   private base = new Map<string, Row>();
+  /** Counts the changes made to `base` in place, for the cached view (see `view`). */
+  private baseEdits = 0;
+  private cachedView:
+    { base: Map<string, Row>; baseEdits: number; pending: StoredMutation[]; state: Map<string, Row> } | undefined;
   private cursor: Version = asVersion(0);
   private lastMutationId: LastMutationId = 0;
   private pending: StoredMutation[] = [];
@@ -455,11 +313,7 @@ export class SyncClient {
   private sites: ReadonlySet<string> = new Set();
   private listeners = new Set<() => void>();
   private currentStatus: SyncStatus = 'idle';
-  /** What waits for the server to accept the credentials again (see untilCredentialsAccepted). */
-  private readonly credentialWaiters = new Set<() => void>();
-  /** Syncs the server accepted, counted so the stream can tell whether one came after its request. */
-  private acceptedSyncs = 0;
-  private rejected: RejectedMutation[] = [];
+  private readonly rejected = new RejectionBook();
   private me: Profile | null = null;
   /** The last failed read of the profile: for which sites, and when to ask again (see refreshProfile). */
   private profileFailed: { sites: string; retryAt: number } | undefined;
@@ -502,6 +356,31 @@ export class SyncClient {
     this.live = opts.live ?? true;
     this.newClientId = opts.newClientId ?? randomClientId;
     this.tabs = opts.tabs ?? soloTab();
+    const stream = this.transport.stream?.bind(this.transport);
+    this.stream =
+      stream && this.live
+        ? new StreamSupervisor(
+            {
+              stream,
+              clock: this.clock,
+              backoff: this.backoff,
+              random: this.random,
+              openTimeoutMs: this.requestTimeoutMs,
+              signal: this.leadership.signal,
+            },
+            {
+              sync: () => void this.sync(),
+              updateRequired: (err) => {
+                this.lastError = syncErrorOf(err);
+                return this.requireUpdate(err);
+              },
+              unauthorized: (err) => {
+                this.lastError = syncErrorOf(err);
+                this.setStatus('unauthorized');
+              },
+            },
+          )
+        : undefined;
     this.ready = this.load().then(() => {
       if (this.leader) this.startStream();
     });
@@ -518,7 +397,7 @@ export class SyncClient {
       this.id = state.meta.clientId ?? (await this.storage.ensureClientId(this.initialClientId ?? this.newClientId()));
       this.lastMutationId = state.meta.lastMutationId;
       this.pending = state.pending;
-      this.rejected = state.rejections;
+      this.rejected.replace(state.rejections);
       if (state.meta.cursor !== null && state.meta.sites !== null) {
         this.cursor = state.meta.cursor;
         this.sites = new Set(state.meta.sites);
@@ -553,7 +432,7 @@ export class SyncClient {
   }
 
   private startStream(): void {
-    if (this.live && this.leader && !this.broken && !this.disposed && this.transport.stream) void this.runStream();
+    if (this.stream && this.leader && !this.broken && !this.disposed) void this.stream.run();
   }
 
   /** The tab that led went away: this one leads now, from what is stored, and sends what waits. */
@@ -587,14 +466,14 @@ export class SyncClient {
       }
     }
     this.pending = state.pending;
-    this.rejected = state.rejections;
+    this.rejected.replace(state.rejections);
     const refused = state.meta?.updateRequired ?? null;
     const required = refusesThisApp(refused) ? refused : requiredByQueue(this.pending);
     if (required) this.stopForUpdate(required);
     this.emit();
   }
 
-  /** Reads the queue and the rejections as stored (other tabs add to them). */
+  /** The queue and the rejections as stored (other tabs add to them). */
   private async readQueue(): Promise<Awaited<ReturnType<SyncStorage['loadQueue']>>> {
     let stored: Awaited<ReturnType<SyncStorage['loadQueue']>>;
     try {
@@ -625,13 +504,6 @@ export class SyncClient {
         return;
     }
   }
-
-  /** Set when the storage could not be read: the client cannot work. */
-  private broken: StorageFailure | undefined;
-  /** Set when the server refused this protocol version: no request is made until the app is updated. */
-  private updateRequired: UpdateRequired | null = null;
-  /** A client id being given up after a 409 (stored, so a restart finishes the recovery). */
-  private retiring: ClientId | null = null;
 
   get status(): SyncStatus {
     return this.currentStatus;
@@ -673,7 +545,7 @@ export class SyncClient {
         return this.currentStatus;
       case 'idle':
       case 'syncing':
-        if (this.rejected.length > 0) return 'rejected';
+        if (this.rejected.all.length > 0) return 'rejected';
         return this.pending.length > 0 ? 'pending' : 'synced';
     }
   }
@@ -684,7 +556,7 @@ export class SyncClient {
   }
 
   get rejections(): readonly RejectedMutation[] {
-    return this.rejected;
+    return this.rejected.all;
   }
 
   /**
@@ -745,8 +617,8 @@ export class SyncClient {
     }
     if (this.disposed) return;
     // A read of the queue since may already hold it.
-    if (!this.pending.some((q) => q.seq === queued.seq)) this.pending.push(queued);
-    if (options.resolves !== undefined) this.rejected = this.rejected.filter((r) => r.seq !== options.resolves);
+    if (!this.pending.some((q) => q.seq === queued.seq)) this.pending = [...this.pending, queued];
+    if (options.resolves !== undefined) this.rejected.remove(options.resolves);
     this.emit();
     if (this.leader) void this.start();
     else this.tabs.post({ kind: 'enqueued' });
@@ -755,9 +627,9 @@ export class SyncClient {
   /** Removes every kept rejection (the user has seen them). */
   async dismissRejections(): Promise<void> {
     await this.ready;
-    if (this.rejected.length === 0) return;
+    if (this.rejected.all.length === 0) return;
     await this.commit({ rejections: { clear: true } });
-    this.rejected = [];
+    this.rejected.clear();
     this.emit();
   }
 
@@ -766,14 +638,22 @@ export class SyncClient {
     await this.ready;
     if (this.broken) throw this.broken;
     await this.commit({ rejections: { delete: [seq] } });
-    this.rejected = this.rejected.filter((r) => r.seq !== seq);
+    this.rejected.remove(seq);
     this.emit();
   }
 
-  /** Server state with all unacknowledged local mutations applied on top. */
-  view(): Map<string, Row> {
+  /**
+   * Server state with all unacknowledged local mutations applied on top. Computed again only once the
+   * rows or the queue changed: every render of a page asks for it, often several times.
+   */
+  view(): ReadonlyMap<string, Row> {
+    const cached = this.cachedView;
+    if (cached?.base === this.base && cached.baseEdits === this.baseEdits && cached.pending === this.pending) {
+      return cached.state;
+    }
     const state = new Map(this.base);
     for (const q of this.pending) applyLocally(state, q.mutation, q.queuedAt);
+    this.cachedView = { base: this.base, baseEdits: this.baseEdits, pending: this.pending, state };
     return state;
   }
 
@@ -840,8 +720,7 @@ export class SyncClient {
     this.disposed = true;
     this.leadership.abort();
     if (this.retryTimer) this.clock.clearTimeout(this.retryTimer);
-    for (const timer of this.streamTimers) this.clock.clearTimeout(timer);
-    this.streamTimers.clear();
+    this.stream?.dispose();
     this.listeners.clear();
     // Aborting `leadership` gave it up (or the place in line); another tab takes over.
     this.unsubscribeTabs();
@@ -882,127 +761,15 @@ export class SyncClient {
     }
   }
 
-  /**
-   * Keeps the notification stream open while the client lives. Every time it opens (`ready`) the
-   * client syncs, which fetches what it missed while it was closed; every poke syncs again. A stream
-   * silent for {@link SILENT_HEARTBEATS} heartbeat intervals (a dead connection a proxy keeps) is
-   * aborted. Whatever ends it, it is reopened after a backoff delay, which restarts once a stream
-   * opens. An answer telling the client to update stops it: retrying cannot help.
-   */
-  private async runStream(): Promise<void> {
-    const stream = this.transport.stream?.bind(this.transport);
-    if (!stream) return;
-    let failures = 0;
-    while (!this.leadership.signal.aborted) {
-      const controller = new AbortController();
-      const onDispose = () => controller.abort();
-      this.leadership.signal.addEventListener('abort', onDispose, { once: true });
-      // Until `ready` says how often heartbeats come, the stream gets a request's time to open.
-      let silenceMs = this.requestTimeoutMs;
-      let watchdog: TimerHandle | undefined;
-      let silent = false;
-      const arm = () => {
-        if (watchdog) this.untrack(watchdog);
-        if (!Number.isFinite(silenceMs)) return;
-        watchdog = this.track(() => {
-          silent = true;
-          controller.abort();
-        }, silenceMs);
-      };
-      arm();
-      const acceptedBefore = this.acceptedSyncs;
-      let failure: unknown;
-      try {
-        await stream(
-          (event) => {
-            if (event.type === 'ready') {
-              silenceMs = SILENT_HEARTBEATS * event.heartbeatMs;
-              failures = 0;
-              void this.sync();
-            } else if (event.type === 'poke') {
-              void this.sync();
-            }
-            arm();
-          },
-          { signal: controller.signal },
-        );
-      } catch (err) {
-        // An answer of the server says more than the silence that may have aborted the stream meanwhile.
-        failure = silent && !(err instanceof TransportError) ? new StreamSilent() : err;
-      } finally {
-        if (watchdog) this.untrack(watchdog);
-        this.leadership.signal.removeEventListener('abort', onDispose);
-      }
-      if (this.leadership.signal.aborted) return;
-      if (failure instanceof TransportError && failure.code === 'CLIENT_UPDATE_REQUIRED') {
-        // An idle client may make no other request: this answer is how it learns of it.
-        this.lastError = syncErrorOf(failure);
-        await this.requireUpdate(failure);
-        return;
-      }
-      // A sync the server accepted after this stream's request was sent says the token is taken now:
-      // the refusal is older than that, so the stream reconnects with its backoff like after any failure.
-      if (isUnauthorized(failure) && this.acceptedSyncs === acceptedBefore) {
-        // Reconnecting cannot help: the stream opens again once a sync is accepted (the user signed in
-        // again with a token the server takes), without a backoff delay.
-        this.lastError = syncErrorOf(failure);
-        this.setStatus('unauthorized');
-        await this.untilCredentialsAccepted();
-        failures = 0;
-        continue;
-      }
-      // The server answers but holds no stream for this client (the user has as many open as it
-      // allows): no poke will say when to pull, so every attempt to reopen pulls, until one opens.
-      if (failure instanceof TransportError && failure.status === 429) void this.sync();
-      const retryAfterMs = failure instanceof TransportError ? (failure.retryAfterSeconds ?? 0) * 1000 : 0;
-      const delay = backoffDelay(failures, this.backoff, this.random, retryAfterMs);
-      failures += 1;
-      // The listener goes with the wait: one per reconnection would pile up on the client's signal.
-      await new Promise<void>((resolve) => {
-        const done = () => {
-          this.leadership.signal.removeEventListener('abort', done);
-          resolve();
-        };
-        this.track(done, delay);
-        this.leadership.signal.addEventListener('abort', done, { once: true });
-      });
-    }
-  }
-
-  /**
-   * Resolves once a sync succeeds after the server refused the credentials, or the client stops
-   * syncing (the loop that waits then ends at its next check).
-   */
-  private untilCredentialsAccepted(): Promise<void> {
-    return new Promise<void>((resolve) => {
-      const done = () => {
-        this.leadership.signal.removeEventListener('abort', done);
-        this.credentialWaiters.delete(done);
-        resolve();
-      };
-      this.credentialWaiters.add(done);
-      this.leadership.signal.addEventListener('abort', done, { once: true });
-    });
-  }
-
-  private credentialsAccepted(): void {
-    this.acceptedSyncs += 1;
-    for (const done of [...this.credentialWaiters]) done();
-  }
-
-  /** A timer of the stream, cleared on dispose. */
-  private track(callback: () => void, ms: number): TimerHandle {
-    const handle = this.clock.setTimeout(() => {
-      this.streamTimers.delete(handle);
-      callback();
-    }, ms);
-    this.streamTimers.add(handle);
-    return handle;
-  }
-
-  private untrack(handle: TimerHandle): void {
-    this.clock.clearTimeout(handle);
-    this.streamTimers.delete(handle);
+  /** The snapshot and log requests of a load, under this client's id, signal and timeout. */
+  private snapshotSource(): SnapshotSource {
+    return {
+      snapshot: (request) => this.request((init) => this.transport.snapshot({ ...request, limit: PAGE_SIZE }, init)),
+      pull: (from) => {
+        const clientId = this.loadedClientId();
+        return this.request((init) => this.transport.pull(from, clientId, PAGE_SIZE, init));
+      },
+    };
   }
 
   /**
@@ -1066,7 +833,7 @@ export class SyncClient {
       this.lastError = undefined;
       this.failures = 0;
       this.setStatus('idle');
-      this.credentialsAccepted();
+      this.stream?.credentialsAccepted();
     } catch (err) {
       // A disposed client has nobody to report to and nothing to retry; neither has one that stopped
       // syncing while this sync ran.
@@ -1078,7 +845,7 @@ export class SyncClient {
       }
       if (isUnauthorized(err)) {
         // No retry: the next sync is the user's (a change, a reload) and gets the same answer until the
-        // token is accepted again. The stream waits for that too (see runStream).
+        // token is accepted again. The stream waits for that too (see StreamSupervisor).
         if (this.retryTimer) this.clock.clearTimeout(this.retryTimer);
         this.retryTimer = undefined;
         this.setStatus('unauthorized');
@@ -1121,10 +888,8 @@ export class SyncClient {
   }
 
   /**
-   * Starts the recovery from a 409 MUTATION_OUT_OF_ORDER (or a retired id): the server misses
-   * mutations of this client id that the client no longer has, and renumbering them under the same id
-   * could let a late copy of an old request apply one twice. The id is given up instead: the intent
-   * is stored first (a restart finishes the recovery), then {@link recover}.
+   * Starts the recovery from a 409 MUTATION_OUT_OF_ORDER or a retired id (see `retireClientId`): the
+   * intent is stored first, so a restart finishes the recovery.
    */
   private async giveUpClientId(): Promise<void> {
     const old = this.loadedClientId();
@@ -1133,72 +898,36 @@ export class SyncClient {
     await this.recover();
   }
 
-  /**
-   * Retires the old id on the server (nothing new is applied under it from then on, so no late copy
-   * can apply), learns what became of the mutations the server handled under it (see
-   * {@link collectOutcomes}), then continues under a new id: the others are renumbered from 1.
-   */
   private async recover(): Promise<void> {
-    const old = this.retiring;
-    const retire = this.transport.retire?.bind(this.transport);
-    if (old === null || !retire) return;
-    const { lastMutationId } = await this.request((init) => retire(old, init));
-    if (this.updateRequired) throw new ClientDisposed();
-    await this.collectOutcomes(old, lastMutationId);
-    const fresh = this.newClientId();
-    try {
-      await this.storage.restartClient(fresh, lastMutationId);
-    } catch (err) {
-      throw new StorageFailure(err);
-    }
-    const state = await this.storage.load();
-    this.id = fresh;
-    this.retiring = null;
-    this.pending = state.pending;
-    this.lastMutationId = 0;
-    this.emit();
+    if (this.retiring === null) return;
+    const restarted = await retireClientId(this.recoveryPort(), this.retiring);
+    if (restarted) this.continueAs(restarted);
   }
 
-  /**
-   * The mutations of the queue the server handled under the retired id `old`, up to `handled`, whose
-   * answer the client never got (it was lost, or the push carrying it ended in the 409): applied or
-   * rejected, nobody knows. Sent again under the old id, they are answered with the stored outcome,
-   * since the server answers copies of handled mutations even under a retired id; so a rejection
-   * reaches the user instead of vanishing. A copy whose outcome the server no longer keeps (older than
-   * its retention) is taken as applied and waits for a pull, as before; nothing is applied again.
-   */
-  private async collectOutcomes(old: ClientId, handled: LastMutationId): Promise<void> {
-    for (;;) {
-      const unknown = this.unsent().filter((q) => q.mutation.id <= handled);
-      if (unknown.length === 0) return;
-      const batch = this.nextBatch(unknown);
-      if (batch.length === 0) return;
-      const resp = await this.request((init) =>
-        this.transport.push({ clientId: old, mutations: batch.map((q) => q.mutation) }, init),
-      );
-      await this.acknowledge(batch, resp, 'assume-applied');
-    }
-  }
-
-  /**
-   * The server refused this client id: another user owns it (403 CLIENT_FORBIDDEN). Nothing of this
-   * client was ever applied under it (the refusal comes before anything is applied), so the client
-   * continues under a new id with its whole queue renumbered from 1; it cannot retire an id it does not
-   * own, and needs not to.
-   */
+  /** Another user owns this client id (403 CLIENT_FORBIDDEN): see `replaceClientId`. */
   private async takeNewClientId(): Promise<void> {
-    const fresh = this.newClientId();
-    try {
-      await this.storage.restartClient(fresh, 0);
-    } catch (err) {
-      throw new StorageFailure(err);
-    }
-    const state = await this.storage.load();
-    if (this.disposed) throw new ClientDisposed();
-    this.id = fresh;
-    this.pending = state.pending;
+    this.continueAs(await replaceClientId(this.recoveryPort()));
+  }
+
+  private continueAs({ id, pending }: Restarted): void {
+    this.id = id;
+    this.retiring = null;
+    this.pending = pending;
     this.lastMutationId = 0;
     this.emit();
+  }
+
+  private recoveryPort(): RecoveryPort {
+    return {
+      transport: this.transport,
+      storage: this.storage,
+      request: (send) => this.request(send),
+      newClientId: () => this.newClientId(),
+      unsent: () => this.unsent(),
+      nextBatch: (candidates) => this.nextBatch(candidates),
+      acknowledgeCopies: (batch, answer) => this.acknowledge(batch, answer, 'assume-applied'),
+      stopped: () => this.disposed || this.updateRequired !== null,
+    };
   }
 
   /** The client id, which every sync has: it runs only once the stored state is loaded. */
@@ -1252,7 +981,7 @@ export class SyncClient {
     // step as the read, with no await between, so no mutation queued meanwhile slips into it.
     const stored = await this.readQueue();
     this.pending = stored.pending;
-    this.rejected = stored.rejections;
+    this.rejected.replace(stored.rejections);
     const required = requiredByQueue(this.pending);
     if (required) {
       this.stopForUpdate(required);
@@ -1325,7 +1054,7 @@ export class SyncClient {
     this.emit();
     // Read back for the `seq` the storage gave each (last: the state above is stored and shown).
     if (rejections.length > 0) {
-      this.rejected = (await this.readQueue()).rejections;
+      this.rejected.replace((await this.readQueue()).rejections);
       this.emit();
     }
   }
@@ -1333,7 +1062,7 @@ export class SyncClient {
   /**
    * Pulls the log page by page up to the head of the first page's snapshot, and no further: under
    * writes faster than a page per request `hasMore` stays true for good, and a sync that waited for
-   * it would never end, nor push again (N-1). What came after is the next sync's.
+   * it would never end, nor push again. What came after is the next sync's.
    */
   private async pull(): Promise<void> {
     let first: PullResponse | undefined;
@@ -1368,14 +1097,15 @@ export class SyncClient {
   ): Promise<void> {
     const reasons = await this.withholdRejections(resp.sites);
     await this.commitSynced({
-      base: stored(effect),
+      base: storageChangeOf(effect),
       pending: { delete: settled.dropped },
       ...(reasons.update.length > 0 ? { rejections: { update: reasons.update } } : {}),
       meta: { cursor: resp.nextCursor, sites: sorted(sites), ...settled.meta },
       durability: 'relaxed',
     });
-    this.withholdKept(reasons.lost);
+    this.rejected.withhold(this.base, reasons.lost);
     applyEffect(this.base, effect);
+    this.baseEdits += 1;
     this.cursor = resp.nextCursor;
     this.sites = sites;
     this.apply(settled);
@@ -1383,30 +1113,15 @@ export class SyncClient {
   }
 
   /**
-   * What losing access to sites does to the kept rejections (task 3.3.4): the server's message and
-   * details of one that concerns a site the user can no longer access may show that site's rows, so
-   * they give way to {@link WITHHELD_REJECTION_MESSAGE}; the code, the outcome of the user's own
-   * mutation, stays. Read from the storage, so that a rejection another tab dismissed meanwhile is
-   * not written back. Asked before the page that drops the sites' rows is applied.
+   * The stored rejections that lose their reason with the sites `live` no longer lists (see
+   * `RejectionBook`), and those sites. Read from the storage, so that a rejection another tab
+   * dismissed meanwhile is not written back; asked before the rows of those sites are dropped.
    */
   private async withholdRejections(live: readonly string[]): Promise<{ update: StoredRejection[]; lost: Set<string> }> {
-    const known = new Set(this.sites);
-    for (const row of this.base.values()) {
-      const site = siteOfRow(row);
-      if (site !== undefined) known.add(site);
-    }
-    const stays = new Set(live);
-    const lost = new Set([...known].filter((site) => !stays.has(site)));
+    const lost = lostSites(this.sites, this.base, live);
     if (lost.size === 0) return { update: [], lost };
     const { rejections } = await this.readQueue();
-    const update = rejections.filter((r) => !isWithheld(r) && concernsSites(r, this.base, lost)).map(withheld);
-    return { update, lost };
-  }
-
-  /** The same for the rejections in memory, once the stored ones are written (before the rows change). */
-  private withholdKept(lost: ReadonlySet<string>): void {
-    if (lost.size === 0) return;
-    this.rejected = this.rejected.map((r) => (!isWithheld(r) && concernsSites(r, this.base, lost) ? withheld(r) : r));
+    return { update: RejectionBook.withholding(rejections, this.base, lost), lost };
   }
 
   /**
@@ -1459,27 +1174,12 @@ export class SyncClient {
       await this.reload();
       return;
     }
-    const staged = new Map<string, Row>();
-    let wanted: Set<string> = new Set(sites);
-    let page = await this.request((init) => this.transport.snapshot({ limit: PAGE_SIZE, sites }, init));
-    const { watermark } = page;
-    let consistentAt = page.head;
-    for (;;) {
-      if (page.head > consistentAt) consistentAt = page.head;
-      wanted = intersect(wanted, page.sites);
-      for (const row of page.rows) {
-        if (wanted.has(row.siteId)) staged.set(`${row.entity}/${row.id}`, row.data);
-      }
-      if (page.next === null) break;
-      const after = page.next;
-      page = await this.request((init) => this.transport.snapshot({ watermark, after, limit: PAGE_SIZE, sites }, init));
-    }
-    keepSites(staged, wanted);
+    const source = this.snapshotSource();
+    const { rows: staged, sites: granted, consistentAt } = await readSitePages(source, sites);
+    let wanted = granted;
     let first: PullResponse | undefined;
     for (;;) {
-      const from = this.cursor;
-      const clientId = this.loadedClientId();
-      const resp = await this.request((init) => this.transport.pull(from, clientId, PAGE_SIZE, init));
+      const resp = await source.pull(this.cursor);
       first ??= resp;
       const settled = this.settled(resp, resp.nextCursor, first.head, first);
       wanted = intersect(wanted, resp.sites);
@@ -1561,40 +1261,16 @@ export class SyncClient {
    * top (a rebase). An interruption leaves the previous state in place; the next sync starts over.
    */
   private async loadSnapshot(): Promise<void> {
-    const staged = new Map<string, Row>();
-    let page = await this.request((init) => this.transport.snapshot({ limit: PAGE_SIZE }, init));
-    const { watermark } = page;
-    // The point of consistency: no row read holds a change after it (SnapshotPage.head).
-    let consistentAt = page.head;
-    // Sites every page and every pull of the tail served: only their rows are complete. A site
-    // granted in between is loaded by the next sync (see loadSites), one revoked is dropped.
-    let covered: Set<string> = new Set(page.sites);
-    for (;;) {
-      if (page.head > consistentAt) consistentAt = page.head;
-      covered = intersect(covered, page.sites);
-      for (const row of page.rows) staged.set(`${row.entity}/${row.id}`, row.data);
-      if (page.next === null) break;
-      const after = page.next;
-      page = await this.request((init) => this.transport.snapshot({ watermark, after, limit: PAGE_SIZE }, init));
-    }
-    let cursor = watermark;
-    let first: PullResponse | undefined;
-    let last: PullResponse;
-    do {
-      const from = cursor;
-      const clientId = this.loadedClientId();
-      last = await this.request((init) => this.transport.pull(from, clientId, PAGE_SIZE, init));
-      first ??= last;
-      covered = intersect(covered, last.sites);
-      applySiteChanges(staged, last.changes, covered);
-      cursor = last.nextCursor;
-      // Once the log is read up to the point of consistency the staged rows are one state of the
-      // server: installed now, however fast others write meanwhile (waiting for a page without more
-      // changes never ends under constant writes, №2). The rest comes with the next pulls.
-    } while (last.hasMore && cursor < consistentAt);
+    const {
+      rows: staged,
+      sites: covered,
+      cursor,
+      consistentAt,
+      first,
+      last,
+    } = await readSnapshot(this.snapshotSource());
     // What waited for a pull was handled before the first page of the snapshot was read.
     const settled = this.settled(last, cursor, consistentAt, first);
-    keepSites(staged, covered);
     const reasons = await this.withholdRejections(last.sites);
     await this.commitSynced({
       base: { replace: true, put: [...staged] },
@@ -1603,7 +1279,7 @@ export class SyncClient {
       meta: { cursor, sites: sorted(covered), ...settled.meta },
       durability: 'relaxed',
     });
-    this.withholdKept(reasons.lost);
+    this.rejected.withhold(this.base, reasons.lost);
     this.base = staged;
     this.cursor = cursor;
     this.sites = covered;

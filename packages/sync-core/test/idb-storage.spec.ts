@@ -468,7 +468,7 @@ describe('IdbSyncStorage', () => {
     });
 
     /** Syncs twice (a snapshot, then the page), then reads the rows as a reload finds them. */
-    async function rowsAfterReload(page: () => Change[]): Promise<Map<string, unknown>> {
+    async function rowsAfterReload(page: () => Change[]): Promise<ReadonlyMap<string, unknown>> {
       const name = fresh();
       const client = new SyncClient({ clientId: CLIENT_ID, transport: serverWith(page), storage: await open(name) });
       try {

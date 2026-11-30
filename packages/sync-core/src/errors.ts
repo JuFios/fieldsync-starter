@@ -1,0 +1,25 @@
+/** The client's storage refused a write (full, or unavailable); `cause` is the storage's error. */
+export class StorageFailure extends Error {
+  constructor(cause: unknown) {
+    super(`The client's storage refused a write: ${cause instanceof Error ? cause.message : String(cause)}`, {
+      cause,
+    });
+    this.name = 'StorageFailure';
+  }
+}
+
+/** A request that got no answer within the client's request timeout. */
+export class RequestTimeout extends Error {
+  constructor(readonly ms: number) {
+    super(`No answer within ${ms} ms`);
+    this.name = 'RequestTimeout';
+  }
+}
+
+/** What a step of a disposed client rejects with: it stops without storing or reporting anything. */
+export class ClientDisposed extends Error {
+  constructor() {
+    super('The sync client was disposed');
+    this.name = 'ClientDisposed';
+  }
+}

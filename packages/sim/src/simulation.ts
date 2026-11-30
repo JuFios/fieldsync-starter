@@ -770,7 +770,7 @@ export class SimSystem {
   dispose(): void {
     for (const sim of this.clients) for (const tab of sim.tabs) tab.dispose();
     for (const sim of this.clients) {
-      let state: Map<string, Row>;
+      let state: ReadonlyMap<string, Row>;
       try {
         state = sim.client.view();
       } catch {

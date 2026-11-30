@@ -816,6 +816,14 @@ ignored a refused write, had no request timeout, retried every 5 s, and its web 
 queue that survives reloads, tabs that do not break each other's queue, reconnection with
 exponential backoff and jitter, and a status that tells synced, pending, offline and rejected apart.
 
+**Structure.** `SyncClient` (`packages/sync-core/src/client.ts`) keeps the queue, push and pull and
+coordinates the rest, each in a module of its own: `StreamSupervisor` (the notification stream, its
+watchdog and reconnection), `snapshot-loader` (reading a snapshot and its log tail into a separate
+map), `client-id-recovery` (retiring an id after a 409, or replacing one another user owns),
+`RejectionBook` (the kept rejections, and withholding their reasons when a site is lost) and
+`replication` (what pages do to the rows of the replicated sites). `view()` is computed again only
+once the rows or the queue changed.
+
 **Storage.** IndexedDB through `idb`, one database per user (named after a SHA-256 of the token),
 four stores: `meta` (client id, cursor, the sites its rows cover, last and next mutation ids, an
 update refusal, a client id being retired), `base` (the server's rows), `pending` (the queue, keyed by a generated position) and
