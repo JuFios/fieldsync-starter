@@ -1,0 +1,111 @@
+# Unit tests of the alerting rules: `promtool test rules alerts.test.yml` (from this directory).
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  # The listener is down for 3 minutes on one instance: critical after 2 minutes, not before.
+  - interval: 1m
+    input_series:
+      - series: 'fieldsync_listen_connected{instance="a"}'
+        values: '1 0 0 0 0'
+      - series: 'fieldsync_listen_connected{instance="b"}'
+        values: '1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: FieldSyncNotListening
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: FieldSyncNotListening
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: a
+            exp_annotations:
+              summary: 'a has not listened for changes for 2 minutes: its streams get no pokes'
+              runbook: README.md#alerts
+
+  # Pokes take 2 s (every observation above the 1 s bucket) for 15 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'fieldsync_poke_delay_seconds_bucket{le="1"}'
+        values: '0x20'
+      - series: 'fieldsync_poke_delay_seconds_bucket{le="2.5"}'
+        values: '0+60x20'
+      - series: 'fieldsync_poke_delay_seconds_bucket{le="+Inf"}'
+        values: '0+60x20'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: FieldSyncPokesSlow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: 'Pokes reach clients late: p95 2.425s (objective: 1 s)'
+              runbook: README.md#alerts
+
+  # Pokes within the objective: no alert.
+  - interval: 1m
+    input_series:
+      - series: 'fieldsync_poke_delay_seconds_bucket{le="0.05"}'
+        values: '0+60x20'
+      - series: 'fieldsync_poke_delay_seconds_bucket{le="1"}'
+        values: '0+60x20'
+      - series: 'fieldsync_poke_delay_seconds_bucket{le="+Inf"}'
+        values: '0+60x20'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: FieldSyncPokesSlow
+        exp_alerts: []
+
+  # 2 % of requests fail with 5xx for 15 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'fieldsync_http_request_duration_seconds_count{route="/sync/push",method="POST",status_class="2xx"}'
+        values: '0+98x20'
+      - series: 'fieldsync_http_request_duration_seconds_count{route="/sync/push",method="POST",status_class="5xx"}'
+        values: '0+2x20'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: FieldSyncServerErrors
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: '2% of requests fail with 5xx'
+              runbook: README.md#alerts
+
+  # One INTERNAL rejection is enough.
+  - interval: 1m
+    input_series:
+      - series: 'fieldsync_mutations_rejected_total{code="INTERNAL"}'
+        values: '0 0 1 1 1'
+      - series: 'fieldsync_mutations_rejected_total{code="NOT_FOUND"}'
+        values: '0 5 10 15 20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: FieldSyncInternalRejections
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: 'Mutations were rejected as INTERNAL in the last 15 minutes'
+              runbook: README.md#alerts
+
+  # The notification queue at 60 % for 10 minutes, as two instances report it.
+  - interval: 1m
+    input_series:
+      - series: 'fieldsync_notification_queue_usage_ratio{instance="a"}'
+        values: '0.6x10'
+      - series: 'fieldsync_notification_queue_usage_ratio{instance="b"}'
+        values: '0.6x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: FieldSyncNotificationQueueFilling
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: 'The Postgres notification queue is 60% full'
+              runbook: README.md#alerts

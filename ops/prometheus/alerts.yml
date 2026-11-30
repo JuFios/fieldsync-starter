@@ -1,0 +1,74 @@
+# Alerting rules for the FieldSync server's metrics (README, Observability, "Alerts"; the runbook of
+# each alert is there). Checked in CI with `promtool check rules` and `promtool test rules`
+# (alerts.test.yml).
+groups:
+  - name: fieldsync
+    rules:
+      # SLO: 95 % of pokes are written to their streams within 1 s of the change's commit.
+      - alert: FieldSyncPokesSlow
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(fieldsync_poke_delay_seconds_bucket[5m]))) > 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Pokes reach clients late: p95 {{ $value | humanizeDuration }} (objective: 1 s)'
+          runbook: README.md#alerts
+
+      - alert: FieldSyncNotListening
+        expr: fieldsync_listen_connected == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: '{{ $labels.instance }} has not listened for changes for 2 minutes: its streams get no pokes'
+          runbook: README.md#alerts
+
+      # NOTIFY fails at commit once the queue is full, which would stop every write.
+      - alert: FieldSyncNotificationQueueFilling
+        expr: max(fieldsync_notification_queue_usage_ratio) > 0.5
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'The Postgres notification queue is {{ $value | humanizePercentage }} full'
+          runbook: README.md#alerts
+
+      - alert: FieldSyncServerErrors
+        expr: |
+          sum(rate(fieldsync_http_request_duration_seconds_count{status_class="5xx"}[5m]))
+            / sum(rate(fieldsync_http_request_duration_seconds_count[5m])) > 0.01
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: '{{ $value | humanizePercentage }} of requests fail with 5xx'
+          runbook: README.md#alerts
+
+      # A mutation that fails the same way on every attempt is rejected as INTERNAL: a server defect.
+      - alert: FieldSyncInternalRejections
+        expr: sum(increase(fieldsync_mutations_rejected_total{code="INTERNAL"}[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Mutations were rejected as INTERNAL in the last 15 minutes'
+          runbook: README.md#alerts
+
+      # A long transaction keeps vacuum from removing dead rows of log_head and the change log.
+      - alert: FieldSyncLongTransaction
+        expr: max(fieldsync_db_oldest_xmin_age_seconds) > 600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'A transaction has held back vacuum for {{ $value | humanizeDuration }}'
+          runbook: README.md#alerts
+
+      - alert: FieldSyncDatabasePoolWaiting
+        expr: max by (instance) (fieldsync_db_pool_connections{state="waiting"}) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Requests on {{ $labels.instance }} have waited for a database connection for 5 minutes'
+          runbook: README.md#alerts
