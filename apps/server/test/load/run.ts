@@ -360,6 +360,10 @@ export async function runLoad(options: LoadOptions, say: (line: string) => void)
         }
       }
     })();
+    // A failed client thread rejects this loop long before it is awaited below; handled now, the
+    // failure reaches `await disconnections` instead of ending the process before `finally` stops
+    // the servers and drops the database.
+    disconnections.catch(() => undefined);
 
     // Midway, the database ends both instances' listening sessions; later, instance b dies in the
     // middle of its pushes and is started again.
