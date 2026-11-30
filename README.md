@@ -56,7 +56,9 @@ This starts Postgres, runs the migrations once (`migrate` service), then the API
 <http://localhost:3001> and the web app on <http://localhost:3000>; each service waits for the
 previous one to be healthy (or, for `migrate`, finished). Settings and host ports come from the
 environment or a `.env` file in the repository root (see `.env.example`). Postgres data lives in
-the `postgres-data` volume; `docker compose down -v` removes it.
+the `postgres-data` volume; `docker compose down -v` removes it. To revert the last applied
+migration (see [Locally](#locally) for when and how a rollback uses it):
+`docker compose stop server && docker compose run --rm migrate node apps/server/dist/database/migrate.js --revert`.
 
 The images are multi-stage builds installed with `npm ci`. The server's runtime stage holds its
 production dependencies and runs as `node`; the web app's is the static export of the Next.js app

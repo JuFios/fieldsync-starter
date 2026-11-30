@@ -1,6 +1,7 @@
 import { parseArgs } from 'node:util';
 
 export const MIGRATE_USAGE = `Usage: npm run migrate [-- --revert]
+       node apps/server/dist/database/migrate.js [--revert]   (in the server image)
 
 Applies the pending migrations, or with --revert reverts the last applied one, and exits.
 DATABASE_URL and the other server variables configure the connection (see README, Configuration).
