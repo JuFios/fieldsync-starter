@@ -394,10 +394,11 @@ written against the `pg` implementation and pass unchanged after the switch
 (`git diff a9c598a 291d9bb -- apps/server/test/integration/sync.characterization.spec.ts` is
 empty).
 
-**Remaining limitations.** TypeORM's `QueryFailedError` carries the failed query's parameters:
-anything that serializes whole error objects (structured logging) must drop them. TypeORM is
-pinned to an exact version because `Db.tx` relies on how it releases broken connections, which is
-covered by tests.
+**Remaining limitations.** TypeORM's `QueryFailedError` carries the failed query's parameters,
+so nothing may log whole error objects: the log keeps an allow-list of an error's fields and
+redacts `parameters` as well (see [Logs](#logs)), and the migration command prints messages only.
+TypeORM is pinned to an exact version because `Db.tx` relies on how it releases broken
+connections, which is covered by tests.
 
 ### Request pipeline
 
@@ -666,9 +667,9 @@ rejected with `ID_CONFLICT`; retries are deduplicated by mutation id, so no earl
 taken part id), `client-ids.spec.ts`, `determinism.spec.ts` (adjustments commute), `merge.spec.ts`
 and `delete-ticket.spec.ts` on Postgres, and the simulation's "no lost edits" property.
 
-**Remaining limitations.** The UI shows a rejection's code and message in the existing list;
-acting on it (keeping one of the two values, retrying a status change) is part of the frontend work
-(3.3.9). Two edits of one field always conflict, even when they could be merged as text.
+**Remaining limitations.** Two edits of one field always conflict, even when they could be merged
+as text; the user resolves the conflict in the app, keeping one of the two values (see
+[Frontend](#frontend-339), "Rejected changes").
 
 ### Change-log lifecycle (3.3.6)
 
@@ -2087,14 +2088,18 @@ profile; a found run replays on the commit before the fix with
 ```bash
 npm run load                         # full: 250 clients, 120 s (the numbers below)
 npm run load -- --profile smoke      # 200 clients, 20 s, as CI runs it
-npm run load -- --help               # --clients, --duration, --pause, --seed, --report, --keep-database
+npm run load -- --help               # --clients, --duration, --pause, --seed, --threads, --report, --keep-database
 ```
 
 **Method.** The command builds the server, creates a database of its own next to `DATABASE_URL`,
 migrates it with the real migration command, and starts **two server processes** (`dist/main.js`)
 on it. It seeds 10 sites and one technician per five clients (a third of them on two sites), and
-drives **real `SyncClient`s** in its own process over HTTP and the SSE stream, each with its own
-storage in memory. Half of the clients write through the instance that holds their stream and half
+drives **real `SyncClient`s** over HTTP and the SSE stream, each with its own storage in memory,
+spread over **worker threads** of its own process (half of the machine's cores by default,
+`--threads`; the servers and Postgres need the rest). The main thread plans the failures from the
+seed and checks convergence; each thread acts for its clients and records what they wrote and
+saw, with the time, and the run joins the records at the end. The plan of a seed does not depend on
+the number of threads. Half of the clients write through the instance that holds their stream and half
 through the other one, so every change has readers whose poke crosses instances. Each client acts
 after a pause drawn from an exponential distribution (mean 3 s): creates tickets, edits titles and
 descriptions, changes statuses, adds and adjusts parts, moves tickets between its user's sites,
@@ -2118,46 +2123,47 @@ writer's `mutate` to another client holding it is recorded for every reader. *St
 deliveries with writer and reader online throughout and no injected failure in between; *online
 readers* drops only the reader's own time offline; *all* is every delivery. The server's histograms
 (`fieldsync_poke_delay_seconds`, `fieldsync_change_delivery_seconds`) come from `/metrics` of both
-instances, b's before its death included. The report also says how busy the run's own process was
-while the clients acted (CPU and event-loop delay), since every client runs on its one thread.
+instances, b's before its death included. The report also says how busy the busiest client thread
+was while the clients acted (share of the time its event loop was busy, and its event-loop delay):
+a delivery measured end to end also waits for the other clients' work on its threads.
 
 **Results** (full profile, seed 20261130, three runs in a row; Apple M1, 8 cores, 16 GB; Node.js 20.19,
-Postgres 16.16 in Docker; clients, both servers and the database on the same machine):
+Postgres 16.16 in Docker; clients on 4 threads, both servers and the database on the same machine):
 
 | What | Run 1 | Run 2 | Run 3 |
 |---|---|---|---|
-| Clients, users, sites, instances | 250, 50, 10, 2 | same | same |
-| Mutations queued by clients (in about 120 s) | 9704 (81/s) | 9665 (80/s) | 9661 (80/s) |
-| Server outcomes: applied, rejected, copies | 9620, 84, 20 | 9579, 85, 24 | 9565, 95, 40 |
-| Rejections by code: `NOT_FOUND` (deleted or moved meanwhile), `NEGATIVE_QUANTITY`, `STATUS_CONFLICT` | 50, 29, 5 | 42, 29, 14 | 50, 33, 12 |
-| Delivery to another client, steady: p50, p95, p99 | 220, 893, 3058 ms | 237, 916, 3461 ms | 279, 1953, 3844 ms |
-| Delivery to another client, online readers: p50, p95, p99 | 238, 3753, 7945 ms | 261, 4142, 8006 ms | 318, 4085, 7874 ms |
-| Delivery to another client, all: p50, p95, p99 | 259, 5843, 10388 ms | 286, 6114, 11169 ms | 366, 6015, 10637 ms |
-| Server: commit to poke, p50, p95, p99 (about 92 500 pokes) | 159, 374, 475 ms | 160, 396, 479 ms | 169, 444, 693 ms |
-| Server: write to pull, p50, p95, p99 (about 315 000 changes pulled, offline readers included) | 172, 3862, 8421 ms | 180, 4167, 8768 ms | 199, 4080, 8613 ms |
-| Change log at the end | 9927 entries, 4.5 MB | 9893, 4.4 MB | 9895, 4.5 MB |
-| Full reloads | 251 snapshots | 250 | 250 |
-| Failures injected: offline periods, listening sessions terminated, instances killed | 544, 2, 1 | 544, 2, 1 | 538, 2, 1 |
-| Errors outside the kill window; failed requests inside it (refused by the dead instance, all retried) | none; 994 | none; 1102 | none; 967 |
-| Convergence after the actions stopped | 3.0 s | 2.9 s | 3.4 s |
-| Run's own process: CPU; event-loop delay p99, max | 87 % of a core; 110, 206 ms | 90 %; 121, 328 ms | 89 %; 87, 1036 ms |
+| Clients, users, sites, instances, client threads | 250, 50, 10, 2, 4 | same | same |
+| Mutations queued by clients (in about 120 s) | 9681 (80/s) | 9754 (81/s) | 9732 (81/s) |
+| Server outcomes: applied, rejected, copies | 9589, 89, 38 | 9644, 101, 106 | 9569, 148, 147 |
+| Rejections by code: `NOT_FOUND` (deleted or moved meanwhile), `NEGATIVE_QUANTITY`, `STATUS_CONFLICT` | 39, 38, 12 | 72, 22, 7 | 87, 48, 13 |
+| Delivery to another client, steady: p50, p95, p99 | 283, 1286, 3261 ms | 728, 1822, 4013 ms | 892, 1936, 3976 ms |
+| Delivery to another client, online readers: p50, p95, p99 | 308, 3963, 8124 ms | 824, 4975, 9206 ms | 978, 5269, 8810 ms |
+| Delivery to another client, all: p50, p95, p99 | 352, 6074, 11129 ms | 900, 7340, 13563 ms | 1063, 7492, 13787 ms |
+| Server: commit to poke, p50, p95, p99 (about 92 000 pokes) | 169, 430, 488 ms | 199, 468, 499 ms | 220, 476, 569 ms |
+| Server: write to pull, p50, p95, p99 (about 316 000 changes pulled, offline readers included) | 195, 4051, 8622 ms | 331, 4932, 9668 ms | 392, 5143, 9647 ms |
+| Change log at the end | 9909 entries, 4.4 MB | 9966, 4.5 MB | 9858, 4.4 MB |
+| Full reloads | 250 snapshots | 250 | 251 |
+| Failures injected: offline periods, listening sessions terminated, instances killed | 544, 2, 1 | 544, 2, 1 | 544, 2, 1 |
+| Errors outside the kill window; failed requests inside it (refused by the dead instance, all retried) | none; 962 | none; 1190 | none; 1239 |
+| Convergence after the actions stopped | 3.3 s | 4.1 s | 3.9 s |
+| Busiest client thread: busy; event-loop delay p99, max | 29 %; 14, 126 ms | 28 %; 14, 815 ms | 28 %; 15, 69 ms |
 
 Full reloads are the snapshots of the clients' first starts, no 410: a run is shorter than the
 retention (resets are exercised by the simulation and `log-compaction.spec.ts`). The server counts
 each first page of a snapshot it serves, so a client that loses the answer (offline, or its instance
-killed) and asks again counts twice, and the count can exceed the clients (251 in run 1).
+killed) and asks again counts twice, and the count can exceed the clients (251 in run 3).
 
-**Reading the latency.** The server's part is steady from run to run: 95 % of the pokes go out
-within 374 to 444 ms of the commit. The end-to-end figures add the writer's push (a mutation waits
-for a running sync of its client), the reader's pull and its storing, all done by 250 clients on one
-thread of one process that uses close to a whole core. That thread's queueing is part of every
-end-to-end figure, and it varies with the machine: the steady p95 was 893 and 916 ms in two runs and
-1953 ms in the third, where the run's own event loop once stalled for a second, while the server's
-p95 stayed under 450 ms in all three. This is why the run asserts no latency: a threshold on these figures would
-judge the machine and the harness as much as the system. Spreading the clients over worker threads
-or machines would measure the system alone; the task asks for the numbers, not for an objective, so
-this was not done (see [Limitations](#limitations--what-wed-do-differently)). Failures and
-convergence do not vary: every run converges with no error outside the kill window.
+**Reading the latency.** The client threads are not what the figures measure: the busiest one was
+busy 28 to 29 % of the time, with an event-loop delay p99 of 15 ms, so a client acts and reads as
+soon as the system lets it. 95 % of the pokes go out within 430 to 476 ms of the commit. The
+end-to-end figures add the writer's push (a mutation waits for a running sync of its client), the
+reader's pull and its storing; they rose from run to run (steady p50 283, 728, 892 ms), and the
+server's own write-to-pull figures rose with them (p50 195, 331, 392 ms), so the spread is the
+system's on this machine, where both servers, Postgres in Docker and the clients share eight cores,
+not the harness's. Failures and convergence do not vary: every run converges with no error outside
+the kill window. The run reports latency instead of asserting it: a threshold here would judge the
+machine as much as the system; an objective needs the servers and the database on hardware of their
+own.
 
 ## Indexes
 
@@ -2352,12 +2358,11 @@ here; it becomes worth it once requests cross several services.
   are the platform's (the alerting rules are in `ops/prometheus`, without a Prometheus in the
   compose stack). Metrics of the database are the same on every instance and cost one query per
   scrape and instance. No tracing (see [Observability](#observability)).
-- The load test runs every client on one thread of one Node.js process on the same machine as the
-  servers and the database: its numbers show the behaviour under failures and the shape of the
-  latency, not the capacity of a production deployment. That thread is nearly saturated, so the
-  end-to-end figures include its queueing and vary with the machine; the run reports latency instead
-  of asserting it. With more time: clients in worker threads or on other machines, so the end-to-end
-  latency is the system's alone and could carry an objective.
+- The load test runs the clients, both servers and the database on one machine: its numbers show
+  the behaviour under failures and the shape of the latency, not the capacity of a production
+  deployment, and they vary with what else the machine does. The clients run on worker threads
+  that stay far from busy, so the figures are the system's; latency is still reported rather than
+  asserted, since an objective needs the servers and the database on hardware of their own.
 - Offline client (see [3.3.3](#offline-first-client-333) and [3.3.7](#schema-evolution-337)): it
   needs IndexedDB, Web Locks and BroadcastChannel (secure contexts); signing out with unsynced
   changes discards them after a confirmation; the original client, which sends no protocol version, cannot understand "update
