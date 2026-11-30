@@ -33,6 +33,14 @@ export class TicketsPage {
     return this.page.getByRole('link', { name: title });
   }
 
+  /** The id of a listed ticket, read from its link (`/ticket?id=…`). */
+  async idOf(title: string): Promise<string> {
+    const href = await this.ticket(title).getAttribute('href');
+    const id = href === null ? null : new URL(href, this.page.url()).searchParams.get('id');
+    if (!id) throw new Error(`the link of "${title}" names no ticket: ${href}`);
+    return id;
+  }
+
   async expectSynced(): Promise<void> {
     await expect(this.status).toHaveText('synced · 0 pending', { timeout: 20_000 });
   }
