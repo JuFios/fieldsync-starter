@@ -108,7 +108,10 @@ curl --fail --silent "http://localhost:$SERVER_PORT/health/ready" >/dev/null || 
 # (Read into a variable first: with pipefail, grep -q ending the pipe early would fail it.)
 metrics=$(docker compose exec -T server wget -q -O - "http://127.0.0.1:9464/metrics" || true)
 grep -q '^fieldsync_streams_open ' <<<"$metrics" || fail "the server's metrics did not answer on port 9464 inside its container"
-[ -z "$(docker compose port server 9464 2>/dev/null || true)" ] || fail "the server's metrics port is published on the host"
+# Asked of the engine (`docker port` prints nothing for an unpublished port): `docker compose port`
+# prints a placeholder for a port the image only exposes, depending on the Compose version.
+[ -z "$(docker port "$(docker compose ps --quiet server)" 9464/tcp 2>/dev/null || true)" ] ||
+  fail "the server's metrics port is published on the host"
 # One JSON record per line, the start-up record among them.
 server_log=$(docker compose logs --no-color --no-log-prefix server || true)
 grep -q '"event":"server.listening"' <<<"$server_log" || fail "the server did not log its start as a JSON record"
