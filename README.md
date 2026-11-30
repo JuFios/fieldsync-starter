@@ -136,12 +136,14 @@ tests and the Docker check are separate jobs.
   production validation but come from the test, not from the process environment. With `REQUIRE_DB=1` (set in CI) a missing `DATABASE_URL` fails
   the run instead of skipping the suites.
 - **E2e tests** recreate and migrate a dedicated database (`E2E_DATABASE`, default
-  `fieldsync_e2e`; the name must end with `_e2e`, so no other database can be dropped by mistake)
-  on every run, start the built server, serve a copy of the web export with the nginx configuration of
+  `fieldsync_<API port>_e2e`, so runs on one machine, which need ports of their own, never share
+  one; the name must end with `_e2e`, so no other database can be dropped by mistake) on every run, start the built server, serve a copy of the web export with the nginx configuration of
   the Docker image (in a container, `nginxinc/nginx-unprivileged`), and give every test its own
   sites and users. The test of a new web version runs last (its own Playwright project), since it
-  changes the served service worker the way a deployment does. The web bundle has the API URL compiled in, so build with the default
-  `NEXT_PUBLIC_API_URL` (`http://localhost:3001`); ports 3000 and 3001 must be free.
+  changes the served service worker the way a deployment does. The web bundle has the API URL compiled in: build with the default
+  `NEXT_PUBLIC_API_URL` (`http://localhost:3001`) and keep ports 3000 and 3001 free, or build
+  with another one (for example `http://localhost:3101`) and run with the same
+  `NEXT_PUBLIC_API_URL` and a web port of its own (`E2E_WEB_PORT=3100`).
 - **Known-defect tests.** A defect that is reproduced but fixed by a later change is tracked with
   `knownDefect({ id, owner, reason }, name, body)` (the owner is the area whose change fixes it, e.g. `access-control`) from `@fieldsync/test-kit`. The body asserts the
   correct behaviour. The test passes only while the body fails with an assertion error; any other
@@ -2327,8 +2329,6 @@ here; it becomes worth it once requests cross several services.
 - The web app must be served from a secure context (HTTPS, or `localhost`): like the original
   code, it creates client, ticket and part ids with `crypto.randomUUID`, which browsers expose only
   there.
-- E2e runs on one Postgres share the database name `fieldsync_e2e` unless `E2E_DATABASE` is set;
-  two simultaneous runs against the same server would collide.
 - Access (see [3.3.4](#partial-replication-and-access-334)): an open stream learns of a revocation
   or a replaced token within a heartbeat (its pokes carry no data); every pull and snapshot page
   lists the user's sites; creating a row under an id another site holds is answered `ID_CONFLICT`.
