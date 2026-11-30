@@ -206,10 +206,22 @@ test.describe('the offline-first client', () => {
       // The open waits: the database is still the old one.
       expect(await versionOf(holder)).toBe(LOCAL_SCHEMA_VERSION);
 
+      // Another tab of the next release: its open waits behind the first one's, and the browser
+      // tells only the first that it is blocked. It says the same.
+      const later = new TicketsPage(await context.newPage());
+      await later.page.addInitScript(raiseLocalSchemaVersion);
+      await goto(later.page, '/');
+      const laterNotice = later.page.getByRole('alert').filter({ hasText: 'FieldSync' });
+      await expect(laterNotice).toHaveText(
+        'FieldSync is open in another tab with an older version. Close that tab to continue.',
+      );
+
       await holder.close();
 
       await expect(next.page.getByRole('heading', { name: 'Tickets' })).toBeVisible();
       await expect(notice).toHaveCount(0);
+      await expect(later.page.getByRole('heading', { name: 'Tickets' })).toBeVisible();
+      await expect(laterNotice).toHaveCount(0);
       expect(await versionOf(next.page)).toBe(LOCAL_SCHEMA_VERSION + 1);
       // The queue came through the upgrade and reaches the server once.
       await expect(next.ticket(title)).toBeVisible();

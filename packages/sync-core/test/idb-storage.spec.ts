@@ -1,3 +1,4 @@
+import { precondition } from '@fieldsync/test-kit';
 import 'fake-indexeddb/auto';
 import fc from 'fast-check';
 import { openDB } from 'idb';
@@ -391,6 +392,29 @@ describe('IdbSyncStorage', () => {
       expect(blocked).toBe(true);
       stubborn.close();
       (await newer).close();
+    });
+
+    it('tells every open waiting behind a blocked upgrade that it is blocked, once, and goes on once it is not', async () => {
+      const name = fresh();
+      (await open(name, { version: 1 })).close();
+      // An older app's connection without a versionchange handler.
+      const stubborn = await openDB(name, 1);
+      const told = { first: 0, second: 0 };
+      let waiting: Array<Promise<IdbSyncStorage>> = [];
+      try {
+        waiting = [IdbSyncStorage.open(name, { version: 2, onBlocked: () => (told.first += 1) })];
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        precondition(told.first === 1, `the first open was told ${told.first} times that it is blocked`);
+        // Queued behind the first open: the browser sends it no event of its own.
+        waiting.push(IdbSyncStorage.open(name, { version: 2, onBlocked: () => (told.second += 1) }));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(told).toEqual({ first: 1, second: 1 });
+      } finally {
+        // Also on a failure, so that the waiting opens end.
+        stubborn.close();
+        (await Promise.all(waiting)).forEach((storage) => storage.close());
+      }
+      expect(told).toEqual({ first: 1, second: 1 });
     });
   });
 

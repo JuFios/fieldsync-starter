@@ -995,7 +995,10 @@ database open when another tab opens a newer version closes it at once (`version
 for a reload, so the upgrade is never kept waiting by this app's handler. A connection that does not
 close on `versionchange` blocks the open of the newer version: meanwhile the app says to close the
 other tab, and it goes on once that tab is closed. The browser reports this (`blocked`) only for an
-open that raises the version, so it applies from the second local schema on. An app older than the schema on the device (a page loaded
+open that raises the version, so it applies from the second local schema on, and only to the open
+first in line: the opens of other tabs wait behind it without an event. The blocked open therefore
+says so on a `BroadcastChannel` of the database and answers opens that start later, so every
+waiting tab shows the notice. An app older than the schema on the device (a page loaded
 before an update, or a cached copy) cannot open it (`VersionError`): it leaves the database as it is
 and asks to reload for the current version, which finds its queue intact (`LocalSchemaTooNew`, e2e
 "says that an update is needed when the app loaded is older than the data on the device").
@@ -1013,12 +1016,12 @@ Nest's `enableVersioning`): routes per version, no range, and Nest answers an un
 **Evidence.** `protocol-version.spec.ts` (every route and the stream, below, above, malformed,
 health not checked, `Retry-After` readable across origins), `versioning.spec.ts`,
 `leadership.spec.ts`, `idb-storage.spec.ts` (import, interrupted import, `versionchange`,
-`blocked`, upgrade 1 → 2), e2e "takes nothing of the original client in localStorage, its id
+`blocked`, told to every open waiting behind it, upgrade 1 → 2), e2e "takes nothing of the original client in localStorage, its id
 included, and removes it" and "asks to
 close the tab that keeps an older local schema open, and goes on once it is closed" (in Chromium: a
-connection without a `versionchange` handler, and a tab that acts as the next release because the
-test raises the version it asks for by one; the queued change survives the upgrade and is sent
-once).
+connection without a `versionchange` handler, and two tabs that act as the next release because the
+test raises the version they ask for by one, both with the notice; the queued change survives the
+upgrade and is sent once).
 
 **With the service worker.** The worker can serve a page of an older build than the data on the
 device (the user has not reloaded since an update): that page says that a newer version stored the
@@ -1026,8 +1029,7 @@ data, and its Reload button takes the new version, installed and waiting by then
 first (see [Frontend](#frontend-339)). The queue is not touched on the way.
 
 **Remaining limitations.** The original client, which sends no version, cannot understand the
-answer: it shows offline and retries; only a reload with the new app helps. The browser sends `blocked` only to the open request that is first in line: tabs of the newer app
-opened while one already waits show "Loading…" without the notice until the older tab is closed.
+answer: it shows offline and retries; only a reload with the new app helps.
 
 ### Partial replication and access (3.3.4)
 
