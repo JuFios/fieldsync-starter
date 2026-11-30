@@ -90,7 +90,7 @@ jobs:
         timeout-minutes: 5
       # 200 clients on two server instances for 20 s, with disconnections, lost listening connections
       # and a killed instance: every client must converge and no request may fail outside the kill.
-      # Latency objectives are checked only by the full local run (shared runners would make them flaky).
+      # Latency is reported, not asserted: measured end to end it depends on the machine (README, Load test).
       - name: Load scenario (smoke)
         run: npm run load -- --profile smoke
         timeout-minutes: 5

@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setMaxListeners } from 'node:events';
 import { createWriteStream, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { compareWithServer, type StoredRow } from '@fieldsync/sim';
@@ -33,8 +34,6 @@ export interface LoadOptions {
   databaseUrl: string;
   /** Longest wait for every client to hold the server's state once the actions stop, in ms. */
   convergeTimeoutMs: number;
-  /** When set, the p95 of live delivery must not exceed it (ms); off on shared CI runners. */
-  sloP95Ms: number | undefined;
   keepDatabase: boolean;
 }
 
@@ -98,6 +97,12 @@ export interface LoadReport {
   failures: { offlinePeriods: number; listenerTerminated: number; instanceKilled: boolean };
   errors: { serverErrors: number; inKillWindow: number; network: number; statuses: Record<string, number> };
   convergence: { ms: number; divergent: number };
+  /**
+   * How busy this process was while the clients acted. Every simulated client runs on its one thread,
+   * so a delivery measured end to end also waits for the others' work here: the busier the thread,
+   * the more of the end-to-end figures is the harness's own queueing rather than the system's.
+   */
+  harness: { cpuPercentOfCore: number; eventLoopDelayMs: { p50: number; p95: number; p99: number; max: number } };
 }
 
 interface Quantiles {
@@ -319,6 +324,9 @@ export async function runLoad(options: LoadOptions, say: (line: string) => void)
     // Every client's pause waits on it at once.
     setMaxListeners(options.clients + 10, stopActing.signal);
     const startedAt = Date.now();
+    const loopDelay = monitorEventLoopDelay({ resolution: 10 });
+    loopDelay.enable();
+    const cpuAtStart = process.cpuUsage();
     const loops = clients.map(async (c) => {
       while (acting) {
         const paused = await sleep(-Math.log(1 - c.random()) * options.meanPauseMs, true, {
@@ -381,6 +389,18 @@ export async function runLoad(options: LoadOptions, say: (line: string) => void)
     await Promise.all(loops);
     await disconnections;
     const actedMs = Date.now() - startedAt;
+    loopDelay.disable();
+    const cpu = process.cpuUsage(cpuAtStart);
+    const nsToMs = (ns: number) => Math.round(ns / 1e6);
+    const harness: LoadReport['harness'] = {
+      cpuPercentOfCore: Math.round(((cpu.user + cpu.system) / 1000 / actedMs) * 100),
+      eventLoopDelayMs: {
+        p50: nsToMs(loopDelay.percentile(50)),
+        p95: nsToMs(loopDelay.percentile(95)),
+        p99: nsToMs(loopDelay.percentile(99)),
+        max: nsToMs(loopDelay.max),
+      },
+    };
     for (const c of clients) if (!c.online) reconnect(c);
     say(`actions stopped after ${actedMs} ms; converging`);
 
@@ -465,16 +485,15 @@ export async function runLoad(options: LoadOptions, say: (line: string) => void)
         statuses,
       },
       convergence: { ms: convergenceMs, divergent },
+      harness,
     };
     if (divergent > 0)
       report.problems.push(`${divergent} clients did not converge within ${options.convergeTimeoutMs} ms`);
     if (serverErrors > 0) report.problems.push(`${serverErrors} answers 5xx outside the window of the killed instance`);
     if (network > 0) report.problems.push(`${network} failed connections outside the window of the killed instance`);
     if (steady.length === 0) report.problems.push('no delivery in the steady state was measured');
-    const p95 = report.delivery.endToEnd.steady.p95;
-    if (options.sloP95Ms !== undefined && p95 !== undefined && p95 > options.sloP95Ms) {
-      report.problems.push(`p95 of steady delivery ${p95} ms is over the objective of ${options.sloP95Ms} ms`);
-    }
+    // Latency is reported, not asserted: measured end to end it includes this process's own queueing
+    // (see `harness`), which depends on the machine rather than on the system under test.
     report.passed = report.problems.length === 0;
     return report;
   } finally {
