@@ -125,6 +125,35 @@ const secondsToMs = (q: { count: number; quantiles: Record<string, number | unde
 };
 
 /**
+ * Drops the run's database through `maintenance`, or through a connection of its own when that one is
+ * lost. A failure is reported, not thrown: thrown from `finally`, it would replace the run's report.
+ */
+async function dropDatabase(
+  maintenance: Client | undefined,
+  databaseUrl: string,
+  database: string,
+  say: (line: string) => void,
+): Promise<void> {
+  const drop = `DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`;
+  try {
+    if (maintenance) {
+      await maintenance.query(drop);
+      return;
+    }
+    const fresh = new Client({ connectionString: databaseUrl });
+    fresh.on('error', () => undefined);
+    await fresh.connect();
+    try {
+      await fresh.query(drop);
+    } finally {
+      await fresh.end();
+    }
+  } catch (err) {
+    say(`the database ${database} was not dropped: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/**
  * The load scenario (task 6): `clients` real SyncClients in this process, over HTTP and SSE, against
  * two real server processes on one Postgres database, with random disconnections, the listening
  * connections of both instances terminated by the database midway, and one instance killed with
@@ -138,6 +167,14 @@ export async function runLoad(options: LoadOptions, say: (line: string) => void)
   const database = `fieldsync_load_${Date.now()}_${randomBytes(3).toString('hex')}`;
   const url = new URL(options.databaseUrl);
   const maintenance = new Client({ connectionString: options.databaseUrl });
+  // Connected for the whole run: a session the server ends would emit 'error' and, without a
+  // listener, crash the run before its report (node-postgres, Client: events). Reported instead; the
+  // database is then dropped through a new connection (see `finally`).
+  let maintenanceLost = false;
+  maintenance.on('error', (err) => {
+    maintenanceLost = true;
+    say(`the maintenance connection failed: ${err.message}`);
+  });
   await maintenance.connect();
   await maintenance.query(`CREATE DATABASE "${database}"`);
   url.pathname = `/${database}`;
@@ -155,6 +192,9 @@ export async function runLoad(options: LoadOptions, say: (line: string) => void)
   });
   const servers: ServerProcess[] = [];
   const clients: LoadClient[] = [];
+  // How busy this process is while the clients act (see `LoadReport.harness`); stopped in `finally`
+  // too, so a run that fails leaves no monitor behind.
+  const loopDelay = monitorEventLoopDelay({ resolution: 10 });
   try {
     await migrate(databaseUrl, runLog);
 
@@ -324,7 +364,6 @@ export async function runLoad(options: LoadOptions, say: (line: string) => void)
     // Every client's pause waits on it at once.
     setMaxListeners(options.clients + 10, stopActing.signal);
     const startedAt = Date.now();
-    const loopDelay = monitorEventLoopDelay({ resolution: 10 });
     loopDelay.enable();
     const cpuAtStart = process.cpuUsage();
     const loops = clients.map(async (c) => {
@@ -497,6 +536,7 @@ export async function runLoad(options: LoadOptions, say: (line: string) => void)
     report.passed = report.problems.length === 0;
     return report;
   } finally {
+    loopDelay.disable();
     for (const c of clients) c.client.dispose();
     for (const server of servers) {
       await server.stop().catch(() => undefined);
@@ -505,7 +545,8 @@ export async function runLoad(options: LoadOptions, say: (line: string) => void)
     closing = true;
     await pool.end();
     runLog.end();
-    if (!options.keepDatabase) await maintenance.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
-    await maintenance.end();
+    if (!options.keepDatabase)
+      await dropDatabase(maintenanceLost ? undefined : maintenance, options.databaseUrl, database, say);
+    await maintenance.end().catch(() => undefined);
   }
 }
