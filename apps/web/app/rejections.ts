@@ -1,6 +1,7 @@
 import {
   ALLOWED_TRANSITIONS,
   ticketEdit,
+  EXPIRED_REJECTION_MESSAGE,
   WITHHELD_REJECTION_MESSAGE,
   type EditableTicketField,
   type MutatorName,
@@ -126,6 +127,15 @@ export function describeRejection(r: RejectedMutation, ctx: RejectionContext): R
     return {
       title,
       explanation: 'You no longer have access to the site of this change, so the reason it was refused is not shown.',
+      actions: [dismiss()],
+    };
+  }
+  if (r.message === EXPIRED_REJECTION_MESSAGE && r.details === undefined) {
+    return {
+      title,
+      explanation:
+        'The server refused this change long ago, while this device was offline, and no longer keeps the reason. ' +
+        'What you see is the current state.',
       actions: [dismiss()],
     };
   }

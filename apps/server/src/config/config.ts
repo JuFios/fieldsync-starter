@@ -160,8 +160,9 @@ export class EnvironmentVariables {
   /**
    * Results of rejected mutations, and of applied ones that changed nothing, are kept this long to
    * answer retried copies of them; results of applied mutations go with the log entries of their
-   * changes. Never shorter than the change-log retention, so a client that is reset still learns why
-   * its mutations were rejected. Unset, it is twice the change-log retention, at least 14 days.
+   * changes. After it a rejection keeps only its code. Never shorter than the change-log retention, so
+   * a client that is reset still learns why its mutations were rejected. Unset, it is twice the
+   * change-log retention, at least 14 days.
    */
   @Expose()
   @IsOptional()

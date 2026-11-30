@@ -1,5 +1,6 @@
 import {
   asMutationId,
+  EXPIRED_REJECTION_MESSAGE,
   REJECTION_CODES,
   WITHHELD_REJECTION_MESSAGE,
   type Mutation,
@@ -127,6 +128,16 @@ describe('describeRejection', () => {
     );
     const shown = describeRejection(r, context());
     expect(shown.explanation).toContain('no longer have access');
+    expect(labels(shown.actions)).toEqual(['Dismiss']);
+  });
+
+  it('says that the reason is no longer kept, for a rejection answered after the retention', () => {
+    const r = rejected(
+      { name: 'ticket.update', args: { id: T, siteId: NORTH, title: 'x' } },
+      { code: 'FIELD_CONFLICT', message: EXPIRED_REJECTION_MESSAGE },
+    );
+    const shown = describeRejection(r, context());
+    expect(shown.explanation).toContain('no longer keeps the reason');
     expect(labels(shown.actions)).toEqual(['Dismiss']);
   });
 

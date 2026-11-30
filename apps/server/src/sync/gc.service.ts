@@ -6,6 +6,32 @@ import type { EnvironmentVariables } from '../config/config';
 import { Db, onlyRow, type TxSql } from '../database/db';
 import { withLogContext } from '../common/logging';
 
+/**
+ * Removes up to $2 results of applied mutations that changed nothing (no version) older than $1.
+ * DELETE has no LIMIT (PostgreSQL 16, DELETE); the rows are picked by `ctid` in the same statement,
+ * which the planner reads with a TID scan, where a join on the primary key read the whole table. The
+ * pick reads `mutation_results_expiring_idx` in its own order, oldest first (README, Indexes). A row
+ * updated meanwhile gets another ctid and is left for the next run.
+ */
+export const EXPIRED_RESULTS_SQL = `DELETE FROM mutation_results
+ WHERE ctid = ANY (ARRAY(
+   SELECT ctid FROM mutation_results
+    WHERE version IS NULL AND status = 'applied' AND created_at < $1
+    ORDER BY created_at LIMIT $2
+ ))`;
+
+/**
+ * Clears the reason of up to $2 rejections older than $1, keeping their status and code; picked like
+ * {@link EXPIRED_RESULTS_SQL}. A cleared one has no message, which takes it out of the partial
+ * index, so no run reads it again.
+ */
+export const EXPIRED_REASONS_SQL = `UPDATE mutation_results SET message = NULL, details = NULL, sites = NULL
+ WHERE ctid = ANY (ARRAY(
+   SELECT ctid FROM mutation_results
+    WHERE version IS NULL AND status = 'rejected' AND message IS NOT NULL AND created_at < $1
+    ORDER BY created_at LIMIT $2
+ ))`;
+
 /** Name of the change-log GC interval in the SchedulerRegistry. */
 export const GC_INTERVAL_NAME = 'changelog-gc';
 
@@ -15,6 +41,8 @@ export interface GcRun {
   log: number;
   /** Mutation results removed. */
   results: number;
+  /** Rejections whose reason was cleared: their status and code are kept for good. */
+  pruned: number;
   /** The floor of the log after the run (as read when no batch ran): pulls with a cursor below it are reset. */
   floor: number;
   /**
@@ -43,8 +71,10 @@ interface Batch {
  * GC, in this process or on another instance, finds it taken and stops instead of waiting or
  * removing the same rows. In the same transaction the batch removes the results of applied mutations
  * whose versions it removes (a client that could still need them is behind the floor and is reset),
- * then raises the floor. Results that have no version (rejections, mutations that changed nothing)
- * are removed by age, after `MUTATION_RESULT_RETENTION_SECONDS`.
+ * then raises the floor. Results of applied mutations that changed nothing (no version) are removed
+ * by age, after `MUTATION_RESULT_RETENTION_SECONDS`; rejections then lose their reason (message,
+ * details, sites) but keep their status and code for good, so a copy of a rejected mutation is
+ * answered "rejected" however late it comes, like tombstones keep a deleted id taken.
  *
  * Tombstones (deleted entities: key, site and version, no data) are kept for good: a deleted id is
  * never taken again, so a command a client queued offline for the deleted entity can never reach a
@@ -107,14 +137,14 @@ export class GcService implements OnModuleInit, OnModuleDestroy {
 
   private async run(): Promise<GcRun> {
     // No query once the application shuts down: the pool closes after onModuleDestroy.
-    if (this.stopping) return { log: 0, results: 0, floor: 0, skipped: true };
+    if (this.stopping) return { log: 0, results: 0, pruned: 0, floor: 0, skipped: true };
     // The cutoffs come from the same clock that stamps created_at, see Clock.
     const now = this.clock.now().getTime();
     const logCutoff = new Date(now - this.config.get('CHANGELOG_RETENTION_SECONDS', { infer: true }) * 1000);
     const resultCutoff = new Date(now - this.config.get('MUTATION_RESULT_RETENTION_SECONDS', { infer: true }) * 1000);
     const size = this.config.get('GC_BATCH_SIZE', { infer: true });
 
-    const total: GcRun = { log: 0, results: 0, floor: await this.floor(), skipped: false };
+    const total: GcRun = { log: 0, results: 0, pruned: 0, floor: await this.floor(), skipped: false };
     for (;;) {
       if (this.stopping) return total;
       const batch = await this.db.tx((c) => this.batch(c, logCutoff, size));
@@ -137,9 +167,21 @@ export class GcService implements OnModuleInit, OnModuleDestroy {
       total.results += removed;
       if (removed < size) break;
     }
-    if (total.log + total.results > 0) {
+    for (;;) {
+      if (this.stopping) return total;
+      const pruned = await this.expiredReasons(resultCutoff, size);
+      total.pruned += pruned;
+      if (pruned < size) break;
+    }
+    if (total.log + total.results + total.pruned > 0) {
       this.logger.log(
-        { event: 'gc.collected', entries: total.log, results: total.results, floor: total.floor },
+        {
+          event: 'gc.collected',
+          entries: total.log,
+          results: total.results,
+          pruned: total.pruned,
+          floor: total.floor,
+        },
         'The GC removed change-log entries and mutation results',
       );
     }
@@ -217,20 +259,13 @@ export class GcService implements OnModuleInit, OnModuleDestroy {
     return rowCount;
   }
 
-  /**
-   * Up to `size` results without a version (rejections, mutations that changed nothing) older than
-   * the cutoff. DELETE has no LIMIT (PostgreSQL 16, DELETE); the rows are picked by `ctid` in the same
-   * statement, which the planner reads with a TID scan, where a join on the primary key read the whole
-   * table (README, Indexes). A row updated meanwhile gets another ctid and is left for the next run.
-   */
+  /** See {@link EXPIRED_RESULTS_SQL}. */
   private async expiredResults(cutoff: Date, size: number): Promise<number> {
-    const { rowCount } = await this.db.query(
-      `DELETE FROM mutation_results
-        WHERE ctid = ANY (ARRAY(
-          SELECT ctid FROM mutation_results WHERE version IS NULL AND created_at < $1 LIMIT $2
-        ))`,
-      [cutoff, size],
-    );
-    return rowCount;
+    return (await this.db.query(EXPIRED_RESULTS_SQL, [cutoff, size])).rowCount;
+  }
+
+  /** See {@link EXPIRED_REASONS_SQL}. */
+  private async expiredReasons(cutoff: Date, size: number): Promise<number> {
+    return (await this.db.query(EXPIRED_REASONS_SQL, [cutoff, size])).rowCount;
   }
 }

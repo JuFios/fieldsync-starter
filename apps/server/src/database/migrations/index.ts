@@ -12,6 +12,7 @@ import { TokenHashes1796428800000 } from './1796428800000-token-hashes';
 import { ChangeLogSiteIndex1796515200000 } from './1796515200000-change-log-site-index';
 import { MutationResultSites1796601600000 } from './1796601600000-mutation-result-sites';
 import { ChangeLogAuthor1796688000000 } from './1796688000000-change-log-author';
+import { KeptRejectionCodes1796774400000 } from './1796774400000-kept-rejection-codes';
 
 /** All migrations, oldest first. Listed explicitly so the build output needs no file globbing. */
 export const MIGRATIONS = [
@@ -29,4 +30,5 @@ export const MIGRATIONS = [
   ChangeLogSiteIndex1796515200000,
   MutationResultSites1796601600000,
   ChangeLogAuthor1796688000000,
+  KeptRejectionCodes1796774400000,
 ];

@@ -199,7 +199,7 @@ errors.
 | `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS` | `10000` | 1–3600000 | Postgres ends a server session that idles inside a transaction this long (`idle_in_transaction_session_timeout`), rolling it back and freeing its locks |
 | `SEED_DEMO` | `false` | `true`, `false` | Insert demo sites, users and well-known tokens on startup (development only); the server logs a warning while it is on |
 | `CHANGELOG_RETENTION_SECONDS` | `604800` | 3600–2147483647 | Change-log entries older than this are removed by the GC, oldest first. A client whose cursor falls behind them is reset (410) and reloads from a snapshot. At least an hour: a snapshot must finish within the retention (see [3.3.6](#change-log-lifecycle-336)) |
-| `MUTATION_RESULT_RETENTION_SECONDS` | twice `CHANGELOG_RETENTION_SECONDS`, at least `1209600` | 3600–2147483647, ≥ `CHANGELOG_RETENTION_SECONDS` | Results of rejected mutations (and of applied ones that changed nothing) are kept this long, so a retried copy is answered with the same rejection; results of applied mutations go with the log entries of their changes |
+| `MUTATION_RESULT_RETENTION_SECONDS` | twice `CHANGELOG_RETENTION_SECONDS`, at least `1209600` | 3600–2147483647, ≥ `CHANGELOG_RETENTION_SECONDS` | Results of rejected mutations (and of applied ones that changed nothing) are kept this long, so a retried copy is answered with the same rejection; after it a rejection keeps only its code. Results of applied mutations go with the log entries of their changes |
 | `GC_BATCH_SIZE` | `5000` | 100–100000 | Most change-log entries one GC transaction removes |
 | `STREAM_HEARTBEAT_MS` | `15000` | 1000–60000 | Heartbeat interval of an idle notification stream. Clients treat a stream silent for three intervals as dead and reconnect; the HTML standard suggests a keep-alive "every 15 seconds or so" against proxies that drop idle connections |
 | `STREAMS_PER_USER` | `5` | 1–100 | Most notification streams one user may have open at once on one server instance; one more is answered 429 with `Retry-After` before it opens, and that device pulls at every attempt to open one instead. A browser keeps one stream for all its tabs, so this counts devices |
@@ -326,7 +326,7 @@ What holds, under which conditions, and what proves it.
 | **Order of changes** | Every change gets a version, and versions become visible in commit order without gaps: a reader that has seen version *v* has seen every change up to *v*. A client applies changes in version order | Postgres with READ COMMITTED writers (the server's) | `finishMutation` (`log_head` as the last statement, locked until commit), `PullService` | `commit-order.spec.ts` (concurrent commits in any order), `pull-snapshot.spec.ts` |
 | **Delivery of changes** | **At least once and complete**: every change of a site the user can access reaches the client by pull, after any number of lost or repeated requests; applying a change twice is harmless (rows are replaced by key) | The client's cursor is at or above the log's floor; otherwise it is answered 410 and reloads from a snapshot, which with the log after its watermark gives the same state | `PullService`, `SnapshotService`, `log_floor` | `log-compaction.spec.ts`, `snapshot.spec.ts`, the simulation's convergence property on every profile |
 | **Notifications (pokes)** | **At most once per announcement, best effort**: sent only after the change committed, in commit order, to every instance's streams; merged within 250 ms; may be lost | Lost on a broken stream or a dropped listening connection; covered by `ready` on every (re)connected stream and a poke to every stream once an instance listens again | `announceChanges`, `ChangeListener`, `StreamService` | `two-instances.spec.ts`, `stream.spec.ts`, [Load test](#load-test) |
-| **Application of a mutation** | **Effectively once** = at-least-once sending + deduplication: a mutation is applied at most once however many copies arrive, at once or later, and every copy is answered with the original outcome; it is applied or rejected as a whole, never in part | The client keeps its queue (IndexedDB) and its client id; the outcome of a copy is kept for `MUTATION_RESULT_RETENTION_SECONDS` (after that, an applied copy is answered `duplicate`, and the client was reset long before); a retired client id applies nothing new (410 `CLIENT_RETIRED`) | `PushService.applyOne` (client row `FOR UPDATE`, savepoint, `mutation_results`) | `duplicates.spec.ts` (50 parallel copies), `client-ids.spec.ts`, `rejections.spec.ts`, `process-crash.spec.ts` |
+| **Application of a mutation** | **Effectively once** = at-least-once sending + deduplication: a mutation is applied at most once however many copies arrive, at once or later, and every copy is answered with the original outcome; it is applied or rejected as a whole, never in part | The client keeps its queue (IndexedDB) and its client id; the outcome of a copy is kept for `MUTATION_RESULT_RETENTION_SECONDS` (after that, an applied copy is answered `duplicate`, and the client was reset long before; a rejected one keeps its code for good); a retired client id applies nothing new (410 `CLIENT_RETIRED`) | `PushService.applyOne` (client row `FOR UPDATE`, savepoint, `mutation_results`) | `duplicates.spec.ts` (50 parallel copies), `client-ids.spec.ts`, `rejections.spec.ts`, `process-crash.spec.ts` |
 | **Queue of a client** | No mutation `mutate` resolved for is lost, and they reach the server in the order they were made; a rejected one does not block the ones after it | Persistent storage is not evicted by the browser ([3.3.3](#offline-first-client-333)) | `SyncClient`, `IdbSyncStorage` | sync-core `client.spec.ts`, `tabs.spec.ts`, `reload.spec.ts`; e2e `offline-client.spec.ts` |
 | **Convergence** | Once queues are drained and the network is healed, every client holds exactly the server's rows of the sites its user can access | No mutation stays queued (a client that never comes back holds what it had) | the whole protocol | simulation (6 profiles × 1000 runs), [Load test](#load-test) (250 clients, two instances, failures) |
 | **Access** | No answer, poke or client state carries data of a site the user cannot access; writes are checked against the rows in the database | A revocation reaches an open stream within a heartbeat | [3.3.4](#partial-replication-and-access-334) | `access-matrix.spec.ts`, `stream-access.spec.ts`, simulation `access` |
@@ -621,8 +621,8 @@ mutation applies when sent again), `lock-order.spec.ts`, and the simulation.
 mutation, which bounds write throughput per database. A 409 means the client lost the mutations
 the server misses (a lost local queue); the client then retires its id and continues under a new one
 (see [3.3.3](#offline-first-client-333)). After
-`MUTATION_RESULT_RETENTION_SECONDS` a copy of a rejected mutation is answered `duplicate` without its
-reason.
+`MUTATION_RESULT_RETENTION_SECONDS` a copy of a rejected mutation is still answered `rejected` with
+its code, but without its reason.
 
 ### Merge semantics (3.3.5)
 
@@ -771,9 +771,14 @@ next retry.
 id is never taken again: otherwise an offline client's queued `ticket.delete` of the old ticket would
 delete a new ticket created under the same id. Results of applied mutations go
 with their log entries too (their `version` would point into the collected log). Rejections, and
-mutations that changed nothing, have no version; they are kept for `MUTATION_RESULT_RETENTION_SECONDS`
+mutations that changed nothing, have no version; they are kept whole for `MUTATION_RESULT_RETENTION_SECONDS`
 (by default twice the log retention and at least 14 days, never less than the log retention), so a client reset after a week offline
-still learns why its queued mutations were rejected.
+still learns why its queued mutations were rejected. After that the result of a mutation that changed
+nothing is deleted, and a rejection loses its reason (message, details, sites) but keeps its status and
+code for good: a copy that arrives however late is answered `rejected` with the code and
+`EXPIRED_REJECTION_MESSAGE`, and the user sees that the change was refused, not that it went
+through. Like tombstones, kept rejections grow with what users do (a few dozen bytes each);
+partitioning `mutation_results` by age is the way once that matters.
 
 **Consequences.** The log, the tombstones and the results are bounded by the retention. New clients
 read the live state, not the history. A client away longer than the retention reloads and keeps
@@ -936,8 +941,9 @@ on the server (`DELETE /sync/clients/:clientId`, owner only; from then on the id
 410 `CLIENT_RETIRED`, while copies of handled mutations still get their results), sends the
 mutations up to the last id the server handled under the old id again under that id to learn their
 outcome (a rejection there reaches the user's list), and continues under a new id, the others
-renumbered from 1. A copy whose result
-has expired (`MUTATION_RESULT_RETENTION_SECONDS`) is answered `duplicate` and waits for a pull
+renumbered from 1. A copy of an applied mutation whose result
+has expired (`MUTATION_RESULT_RETENTION_SECONDS`) is answered `duplicate` and waits for a pull; a
+rejected one is answered `rejected` with its code however late
 (`versioning.spec.ts`, `client-retirement.spec.ts` on Postgres).
 
 *Deliberately not hardened.* The last id `DELETE` answers is final only while every instance that
@@ -2211,11 +2217,15 @@ after, on a database of 1 000 000 log entries over 100 sites, 300 000 entities (
 | Snapshot page in the middle of a site of 100 000 rows (`WHERE NOT deleted AND site_id = ANY(…) AND (site_id, entity, id) > (…) ORDER BY site_id, entity, id LIMIT 501`) | 19 ms, 50 101 rows read through `entities_site_idx` and sorted | 2.6 ms, index scan of 501 rows | `entities_snapshot_idx (site_id, entity, id) WHERE NOT deleted` |
 | Results of the applied mutations of one batch | 25 ms (sequential scan) | 2 ms | `mutation_results_applied_version_idx (version) WHERE status = 'applied'` |
 | Next batch of the log (`WHERE version > floor ORDER BY version LIMIT 5000`) | — | 7 ms, primary key | `change_log_pkey` |
-| Expired results without a version, 5000 at a time | 72 ms with `IN (subquery)` (hash join over the whole table) | 8.7 ms with `ctid = ANY(ARRAY(subquery))` (TID scan); a partial index on `created_at` made it slower (17 ms) | none |
+| Expired results without a version, 5000 at a time | 72 ms with `IN (subquery)` (hash join over the whole table) | 8.7 ms with `ctid = ANY(ARRAY(subquery))` (TID scan) | — |
+| Pick of expired results without a version, on 600 000 results of which 400 000 kept rejections (reason cleared) and 6000 expiring (`WHERE version IS NULL AND status = … AND created_at < cutoff ORDER BY created_at LIMIT 5000`) | 9.1 ms (applied, through `mutation_results_applied_version_idx`) and 16.7 ms (rejected, parallel sequential scan); 16.5 ms per run once nothing is left to expire | 1.6 and 1.4 ms, index scans; 0.4 and 0.02 ms once nothing is left | `mutation_results_expiring_idx (created_at) WHERE version IS NULL AND (status = 'applied' OR message IS NOT NULL)` |
 
 On sites of about 2000 rows the planner keeps using `entities_site_idx` with an incremental sort
 (1.3 ms per page); the snapshot index matters for large sites, where the sort would read the whole
-site up to the page and make a snapshot quadratic. `change_log_created_idx` was dropped: since the GC
+site up to the page and make a snapshot quadratic. The expiring index holds only the results that
+are still to expire: kept rejections, which only grow, leave it when their reason is cleared, so a
+run never reads them again; it replaced `mutation_results_created_idx` (every result), which made
+the planner scan the table. `change_log_created_idx` was dropped: since the GC
 removes the log by version, no query filters it by `created_at`, and every write paid for it. The
 plans were checked with `EXPLAIN (ANALYZE, BUFFERS)` on that database; the migration builds and
 drops the indexes concurrently.
@@ -2379,7 +2389,7 @@ here; it becomes worth it once requests cross several services.
   required". Every deletion keeps a tombstone for good.
 - Log lifecycle (see [3.3.6](#change-log-lifecycle-336)): a snapshot must finish within the
   retention; a
-  rejection's reason is lost after `MUTATION_RESULT_RETENTION_SECONDS`; push p95 rises by up to
+  rejection's reason is lost after `MUTATION_RESULT_RETENTION_SECONDS` (its code is kept); push p95 rises by up to
   about 5 ms while the GC collects a large backlog; partitioning the log is the documented way once
   it outgrows the database server's memory; the original server's instances must be stopped before
   the migrations run; holes the original GC left inside the kept log cannot be told apart from versions rolled back under the old sequence,

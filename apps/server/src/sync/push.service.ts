@@ -10,6 +10,7 @@ import {
   type PushResponse,
   type ReceivedMutation,
   type Rejection,
+  EXPIRED_REJECTION_MESSAGE,
   WITHHELD_REJECTION_MESSAGE,
 } from '@fieldsync/sync-core';
 import { AccessService, clientForbidden } from '../access/access';
@@ -32,6 +33,7 @@ interface Handled {
 interface StoredResult {
   status: 'applied' | 'rejected';
   code: Rejection['code'] | null;
+  /** NULL for an applied mutation, and for a rejection whose reason has expired (see GcService). */
   message: string | null;
   details: Rejection['details'] | null;
   /** See {@link MutationRecord.sites}; NULL for an applied mutation, and for results stored before. */
@@ -278,8 +280,9 @@ export class PushService {
 
   /**
    * The answer for a copy of a mutation that was already handled: its rejection, or "duplicate" if
-   * it was applied. Results older than the change-log retention are gone; such a copy is answered as
-   * a duplicate (its client has to reload its state anyway).
+   * it was applied. The result of an applied mutation goes with its changes (or, if it changed
+   * nothing, after `MUTATION_RESULT_RETENTION_SECONDS`); such a copy is answered as a duplicate. A
+   * rejection keeps its code for good, and its reason until that retention ends.
    *
    * A rejection's message and details may show data of the sites the mutator saw (a field's current
    * value, a status, a quantity). They are the user's to see only while the user can still access
@@ -298,6 +301,10 @@ export class PushService {
       [clientId, id],
     );
     const stored = rows[0];
+    if (stored?.status === 'rejected' && stored.code !== null && stored.message === null) {
+      // Past the retention only the outcome and its code are kept (see GcService).
+      return rejected(id, { code: stored.code, message: EXPIRED_REJECTION_MESSAGE });
+    }
     if (stored?.status === 'rejected' && stored.code !== null && stored.message !== null) {
       if (!stillVisible(accessible, stored.sites)) {
         return rejected(id, { code: stored.code, message: WITHHELD_REJECTION_MESSAGE });

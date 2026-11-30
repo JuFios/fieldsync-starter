@@ -385,7 +385,8 @@ describeWithDb('database migrations', () => {
       expect(await snapshot(db)).toEqual(
         expect.arrayContaining([
           'constraint clients clients_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id)',
-          'index CREATE INDEX mutation_results_created_idx ON public.mutation_results USING btree (created_at)',
+          "index CREATE INDEX mutation_results_expiring_idx ON public.mutation_results USING btree (created_at) WHERE ((version IS NULL) AND ((status = 'applied'::text) OR (message IS NOT NULL)))",
+          "constraint mutation_results mutation_results_outcome_check CHECK ((((status = 'rejected'::text) = (code IS NOT NULL)) AND ((status = 'rejected'::text) OR (message IS NULL))))",
           "index CREATE INDEX entities_part_ticket_idx ON public.entities USING btree (((data ->> 'ticketId'::text))) WHERE ((entity = 'part'::text) AND (NOT deleted))",
         ]),
       );

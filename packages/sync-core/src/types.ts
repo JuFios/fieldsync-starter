@@ -146,6 +146,13 @@ export type EditableTicketField = 'title' | 'description';
 export const WITHHELD_REJECTION_MESSAGE =
   'This change was rejected; the reason is not shown because you no longer have access to its site';
 
+/**
+ * The message of a rejection whose reason the server no longer keeps: a copy of the mutation arrived
+ * after `MUTATION_RESULT_RETENTION_SECONDS`, when only the outcome and its code are kept. The code
+ * stays: the mutation was rejected, and the user learns that much however late the copy comes.
+ */
+export const EXPIRED_REJECTION_MESSAGE = 'This change was rejected; its reason is no longer kept on the server';
+
 /** A site the user can access, with its name (`GET /me`). */
 export interface SiteInfo {
   id: string;
