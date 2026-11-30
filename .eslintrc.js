@@ -1,5 +1,5 @@
 /**
- * Lint rules for the whole repository (the web app adds Next.js rules in apps/web/.eslintrc.json).
+ * Lint rules for the whole repository (the web app adds Next.js rules in apps/web/.eslintrc.js).
  * TypeScript files are linted with type information, which the promise rules need: a missed
  * `await` in sync, stream or storage code is a real class of bugs here.
  */
