@@ -56,6 +56,10 @@ services:
       PORT: 3001
       DATABASE_URL: postgres://${POSTGRES_USER:-fieldsync}:${POSTGRES_PASSWORD:-fieldsync}@postgres:5432/${POSTGRES_DB:-fieldsync}
       SEED_DEMO: ${SEED_DEMO:-true}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # The Prometheus endpoint on port 9464, reachable by a scraper in this network and never
+      # published on the host: it shows the server's internals.
+      METRICS_HOST: 0.0.0.0
       # The web app's origin as the browser sees it.
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:${WEB_PORT:-3000}}
     depends_on:

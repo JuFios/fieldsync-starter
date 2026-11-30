@@ -8,7 +8,8 @@
 #   - every service has memory and CPU limits, and each Node service's heap limit is below its memory limit;
 #   - old links to a ticket's page are redirected to the one page for every ticket;
 #   - `docker compose up` brings the stack up in order: postgres -> migrate -> server -> web,
-#     the server and web report healthy, and the API answers.
+#     the server and web report healthy (the server: ready), and the API answers;
+#   - the server logs JSON, serves its metrics inside the compose network and never on the host.
 # Runs in its own compose project with its own volumes and host ports, and removes them on exit.
 #
 # Usage: scripts/docker-smoke.sh   (env: SMOKE_SERVER_PORT, SMOKE_WEB_PORT, SMOKE_POSTGRES_PORT)
@@ -102,6 +103,15 @@ for published in "postgres 5432" "server 3001" "web 8080"; do
 done
 
 curl --fail --silent "http://localhost:$SERVER_PORT/health" >/dev/null || fail "server /health did not answer"
+curl --fail --silent "http://localhost:$SERVER_PORT/health/ready" >/dev/null || fail "server /health/ready is not up"
+# The metrics answer inside the network (from the container itself) and are published nowhere.
+# (Read into a variable first: with pipefail, grep -q ending the pipe early would fail it.)
+metrics=$(docker compose exec -T server wget -q -O - "http://127.0.0.1:9464/metrics" || true)
+grep -q '^fieldsync_streams_open ' <<<"$metrics" || fail "the server's metrics did not answer on port 9464 inside its container"
+[ -z "$(docker compose port server 9464 2>/dev/null || true)" ] || fail "the server's metrics port is published on the host"
+# One JSON record per line, the start-up record among them.
+server_log=$(docker compose logs --no-color --no-log-prefix server || true)
+grep -q '"event":"server.listening"' <<<"$server_log" || fail "the server did not log its start as a JSON record"
 # Every sync route checks the protocol version the client speaks (FieldSync-Protocol, see README 3.3.7);
 # the version the code speaks, read from its source, so this check follows every protocol change.
 protocol=$(sed -n 's/^export const PROTOCOL_VERSION = \([0-9][0-9]*\);$/\1/p' packages/sync-core/src/types.ts)
