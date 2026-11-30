@@ -8,6 +8,7 @@ import { LoggerModule } from 'nestjs-pino';
 import type { DestinationStream } from 'pino';
 import { Reflector } from '@nestjs/core';
 import { AccessService } from './access';
+import { ChangeListener } from './change-listener.service';
 import { AuthGuard } from './auth';
 import { Clock, SystemClock } from './clock';
 import type { ServerConfig } from './config';
@@ -38,6 +39,7 @@ import { RequestValidationPipe } from './validation';
     PullService,
     SnapshotService,
     StreamService,
+    ChangeListener,
     GcService,
     HttpShutdownService,
     // Global guards run in this order: the protocol version first, so an outdated client is told to

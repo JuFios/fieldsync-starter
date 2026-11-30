@@ -85,7 +85,7 @@ describeWithDb('protocol version', () => {
     });
     expect({ status: res.status, exposed: res.headers.get('access-control-expose-headers') }).toEqual({
       status: 503,
-      exposed: 'Retry-After',
+      exposed: 'Retry-After,X-Request-Id',
     });
   });
 

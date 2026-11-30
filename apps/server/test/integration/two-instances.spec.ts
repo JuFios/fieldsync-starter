@@ -8,6 +8,7 @@ import {
   type Transport,
 } from '@fieldsync/sync-core';
 import { Pool } from 'pg';
+import { ChangeListener, LISTENER_APPLICATION_NAME } from '../../src/change-listener.service';
 import { StreamService } from '../../src/stream.service';
 import { startApp, type RunningApp } from '../support/app';
 import { createTestDatabase, type TestDatabase } from '../support/database';
@@ -21,9 +22,10 @@ const HEARTBEAT_MS = 1_000;
 const count = (text: string, event: string) => text.split(`event: ${event}\n`).length - 1;
 
 /**
- * Two server instances on one database. Each notifies only the streams it holds (fanning pokes out
- * across instances is not built, see README 3.3.3): a client whose stream is on another instance than
- * the one that applied a change gets no poke for it, and has the change from its next sync on.
+ * Two server instances on one database. A change is announced in its transaction (NOTIFY) and every
+ * instance listens (see ChangeListener), so a stream gets its poke whichever instance applied the
+ * change; and an instance whose listening connection was lost pokes all of its streams once it
+ * listens again, since it may have missed announcements meanwhile.
  */
 describeWithDb('two server instances on one database', () => {
   let database: TestDatabase;
@@ -92,7 +94,7 @@ describeWithDb('two server instances on one database', () => {
 
   const titles = (of: SyncClient) => of.rows('ticket').map((row) => row.title);
 
-  it('pokes only the streams of the instance that applied a change; the others have it from their next sync', async () => {
+  it('pokes the streams of every instance, whichever instance applied the change', async () => {
     const events: StreamEvent['type'][] = [];
     const a = client(reader, firstPort, { live: true, events });
     // `ready` makes the client sync; a sync asked for after it ends with all of that done.
@@ -100,31 +102,47 @@ describeWithDb('two server instances on one database', () => {
     await a.sync();
     expect(a.status).toBe('idle');
 
-    // The same user's stream on the other instance: the control that the push below does notify.
+    // The same user's raw stream on the other instance: it is poked by both instances' changes too.
     const control = await openStream(secondPort, { authorization: `Bearer ${reader.token}` });
     streams.push(control);
     expect(await eventually(() => second.app.get(StreamService).count === 1, 2_000)).toBe(true);
 
     const before = events.length;
+    const since = () => events.slice(before);
+    // Written through the second instance: A, whose stream is on the first, is poked and syncs on its own.
     await createTicket(client(writer, secondPort, { live: false }), 'Written through the second instance');
+    expect(await eventually(() => titles(a).includes('Written through the second instance'), 5_000)).toBe(true);
+    expect(since()).toContain('poke');
     expect(await eventually(() => count(control.text(), 'poke') === 1, 2_000)).toBe(true);
 
-    // Two heartbeats later A's stream has delivered events for longer than a heartbeat interval,
-    // far longer than a poke takes (it goes out as soon as the change commits): none came.
-    const since = () => events.slice(before);
-    expect(await eventually(() => since().filter((e) => e === 'heartbeat').length >= 2, 5_000)).toBe(true);
-    expect(since()).not.toContain('poke');
-    expect(titles(a)).toEqual([]);
-
-    // Nothing is lost: A's next sync pulls the change from the database both instances share.
-    await a.sync();
-    expect(titles(a)).toEqual(['Written through the second instance']);
-
-    // A change applied by A's own instance pokes A, which syncs without being asked.
+    // And the other way round: a change applied by the first instance pokes the second one's stream.
     await createTicket(client(writer, firstPort, { live: false }), 'Written through the first instance');
     expect(await eventually(() => titles(a).length === 2, 5_000)).toBe(true);
-    expect(since()).toContain('poke');
-    // That poke came from the first instance: the second one's control stream had no second poke.
-    expect(count(control.text(), 'poke')).toBe(1);
+    expect(await eventually(() => count(control.text(), 'poke') === 2, 2_000)).toBe(true);
+  }, 20_000);
+
+  it('pokes every stream of an instance once it listens again after losing its connection', async () => {
+    const stream = await openStream(firstPort, { authorization: `Bearer ${reader.token}` });
+    streams.push(stream);
+    expect(await eventually(() => stream.text().includes('event: ready'), 2_000)).toBe(true);
+    const listener = first.app.get(ChangeListener);
+    expect(listener.listening).toBe(true);
+    const poked = count(stream.text(), 'poke');
+
+    // The first instance's listening session (the older of the two) is ended by the database, as a
+    // failover or an administrator would; whatever is announced until it listens again does not reach it.
+    const ended = await pool.query<{ ended: boolean }>(
+      `SELECT pg_terminate_backend(pid) AS ended FROM pg_stat_activity
+        WHERE datname = current_database() AND application_name = $1
+        ORDER BY backend_start LIMIT 1`,
+      [LISTENER_APPLICATION_NAME],
+    );
+    expect(ended.rows).toEqual([{ ended: true }]);
+    expect(await eventually(() => !listener.listening, 2_000)).toBe(true);
+
+    // Once it listens again, its stream is poked although no change was announced: the client pulls
+    // and learns of anything it missed.
+    expect(await eventually(() => listener.listening, 15_000)).toBe(true);
+    expect(await eventually(() => count(stream.text(), 'poke') === poked + 1, 2_000)).toBe(true);
   }, 20_000);
 });

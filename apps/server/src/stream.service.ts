@@ -153,11 +153,25 @@ export class StreamService implements OnModuleDestroy {
     this.perUser.set(user, open + 1);
   }
 
-  /** Pokes every open stream of one of these sites. */
-  notify(siteIds: readonly string[]): void {
+  /** Pokes every open stream of one of these sites; returns how many were poked. */
+  notify(siteIds: readonly string[]): number {
+    let poked = 0;
     for (const sub of this.subscribers) {
-      if (siteIds.some((site) => sub.sites.has(site))) sub.pokes.next();
+      if (siteIds.some((site) => sub.sites.has(site))) {
+        sub.pokes.next();
+        poked += 1;
+      }
     }
+    return poked;
+  }
+
+  /**
+   * Pokes every open stream, whatever its sites: after notifications may have been missed (see
+   * ChangeListener), each client pulls once and so learns of any change it was not told about.
+   */
+  pokeAll(): number {
+    for (const sub of this.subscribers) sub.pokes.next();
+    return this.subscribers.size;
   }
 
   /** Ends every stream (Nest then ends each response) and refuses new ones. */

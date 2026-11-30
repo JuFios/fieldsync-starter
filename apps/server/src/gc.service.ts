@@ -4,6 +4,7 @@ import { SchedulerRegistry } from '@nestjs/schedule';
 import { Clock } from './clock';
 import type { EnvironmentVariables } from './config';
 import { Db, onlyRow, type TxSql } from './db';
+import { withLogContext } from './logging';
 
 /** Name of the change-log GC interval in the SchedulerRegistry. */
 export const GC_INTERVAL_NAME = 'changelog-gc';
@@ -72,7 +73,10 @@ export class GcService implements OnModuleInit, OnModuleDestroy {
       () => {
         // A run that takes longer than the interval is not started twice, and none starts on shutdown.
         if (this.running || this.stopping) return;
-        void this.collect().catch((err: unknown) => this.logger.error({ event: 'gc.failed', err }, 'A GC run failed'));
+        // Every record of the run says it is the GC's.
+        void withLogContext({ task: 'gc' }, () =>
+          this.collect().catch((err: unknown) => this.logger.error({ event: 'gc.failed', err }, 'A GC run failed')),
+        );
       },
       this.config.get('GC_INTERVAL_MS', { infer: true }),
     );

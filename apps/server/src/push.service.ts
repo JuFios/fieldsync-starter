@@ -13,6 +13,7 @@ import {
   WITHHELD_REJECTION_MESSAGE,
 } from '@fieldsync/sync-core';
 import { AccessService, clientForbidden } from './access';
+import { announceChanges } from './change-notifications';
 import type { AuthUser, SignedIn } from './auth';
 import { Clock } from './clock';
 import { Db, onlyRow, type TxSql } from './db';
@@ -20,13 +21,6 @@ import { isTransient } from './db-errors';
 import { withLogContext } from './logging';
 import { ProblemException, retryLater } from './problem';
 import { applyMutation, finishMutation, type LogEntry, type MutationRecord } from './server-tx';
-import { StreamService } from './stream.service';
-
-interface Outcome {
-  result: MutationResult;
-  /** Sites whose data the mutation changed, to notify after the commit. */
-  touched: string[];
-}
 
 interface StoredResult {
   status: 'applied' | 'rejected';
@@ -58,7 +52,6 @@ export class PushService {
 
   constructor(
     private readonly db: Db,
-    private readonly streams: StreamService,
     private readonly clock: Clock,
     private readonly access: AccessService,
   ) {}
@@ -75,22 +68,19 @@ export class PushService {
     const results: MutationResult[] = [];
     for (const m of req.mutations) {
       // Every record logged while the mutation is handled names it and its client (task 3.3.8).
-      const { result, touched } = await withLogContext(
-        { clientId: req.clientId, mutationId: m.id, mutation: m.name },
-        () =>
-          this.db
-            .tx((c) => this.applyOne(c, signedIn, req.clientId, m))
-            // A transient failure is a 503: this mutation was not applied, the ones before it were, and
-            // the client's retry gets those answered as duplicates.
-            .catch((err: unknown) => {
-              throw isTransient(err) ? retryLater() : err;
-            })
-            .then((outcome) => {
-              this.logOutcome(outcome.result);
-              return outcome;
-            }),
+      const result = await withLogContext({ clientId: req.clientId, mutationId: m.id, mutation: m.name }, () =>
+        this.db
+          .tx((c) => this.applyOne(c, signedIn, req.clientId, m))
+          // A transient failure is a 503: this mutation was not applied, the ones before it were, and
+          // the client's retry gets those answered as duplicates.
+          .catch((err: unknown) => {
+            throw isTransient(err) ? retryLater() : err;
+          })
+          .then((outcome) => {
+            this.logOutcome(outcome);
+            return outcome;
+          }),
       );
-      if (touched.length > 0) this.streams.notify(touched);
       results.push(result);
     }
     // Every mutation of the request is handled by now: a transient failure here must not say that
@@ -153,7 +143,12 @@ export class PushService {
    * Locks are always taken in this order: client row, entity rows (tickets, then parts, by id),
    * `log_head` last.
    */
-  private async applyOne(c: TxSql, signedIn: SignedIn, clientId: ClientId, m: ReceivedMutation): Promise<Outcome> {
+  private async applyOne(
+    c: TxSql,
+    signedIn: SignedIn,
+    clientId: ClientId,
+    m: ReceivedMutation,
+  ): Promise<MutationResult> {
     const { user } = signedIn;
     const { last, ownerId, retired } = await this.lockClient(c, clientId, user.id);
     if (ownerId !== user.id) throw this.refuse(user, clientId);
@@ -162,7 +157,7 @@ export class PushService {
     // mutations before this one stay applied, and the client's retry gets them as copies).
     const sites = await this.access.sitesIfStillSignedIn(c, user, signedIn.tokenHash);
     if (sites === null) throw new UnauthorizedException();
-    if (m.id <= last) return { result: await this.previousResult(c, sites, clientId, m.id), touched: [] };
+    if (m.id <= last) return this.previousResult(c, sites, clientId, m.id);
     if (retired) {
       // Its owner continues under another id: nothing new is applied under this one, so a late copy
       // of an old request cannot apply a mutation the client has since sent again under the new id.
@@ -201,6 +196,10 @@ export class PushService {
         result = rejected(m.id, { code: 'INTERNAL', message: 'The server could not apply this mutation' });
       }
     }
+    // In the transaction, so the streams of every instance hear of the change once it commits, and
+    // before the change log's lock is taken, which this extra statement must not hold up. Wall-clock
+    // time, for the delay until the pokes go out (the mutation's own time comes from the Clock).
+    await announceChanges(c, [...new Set(entries.map((e) => e.siteId))], Date.now());
     // Last: one statement records the outcome and appends the changes; the change log's ordering
     // lock is held from here to the commit only.
     const version = await finishMutation(c, {
@@ -215,7 +214,7 @@ export class PushService {
       at,
     });
     if (result.status === 'applied' && version !== undefined) result = { ...result, version: asVersion(version) };
-    return { result, touched: [...new Set(entries.map((e) => e.siteId))] };
+    return result;
   }
 
   /** A request under another user's client id: logged as a security event (without any secret), refused. */
