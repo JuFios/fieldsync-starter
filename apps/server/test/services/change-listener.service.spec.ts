@@ -1,9 +1,11 @@
 import { EventEmitter } from 'node:events';
 import { Logger } from '@nestjs/common';
-import type { ConfigService } from '@nestjs/config';
+import { ConfigService } from '@nestjs/config';
+import { Test } from '@nestjs/testing';
 import { ChangeListener } from '../../src/change-listener.service';
 import type { EnvironmentVariables } from '../../src/config';
-import type { StreamService } from '../../src/stream.service';
+import { Metrics } from '../../src/metrics';
+import { StreamService } from '../../src/stream.service';
 import { testMetrics } from './support';
 
 /** A node-postgres Client in memory: each test decides how its connect and queries answer. */
@@ -49,7 +51,7 @@ describe('ChangeListener', () => {
     return client;
   };
 
-  beforeEach(() => {
+  beforeEach(async () => {
     jest.useFakeTimers();
     for (const level of ['log', 'warn'] as const)
       jest.spyOn(Logger.prototype, level).mockImplementation(() => undefined);
@@ -57,11 +59,21 @@ describe('ChangeListener', () => {
     FakeClient.connect = () => Promise.resolve();
     FakeClient.query = () => Promise.resolve({});
     streams = { notify: jest.fn(() => 1), pokeAll: jest.fn(() => 2) };
-    const config = {
-      get: (key: keyof EnvironmentVariables) =>
-        ({ DATABASE_URL: 'postgres://u:p@db/fieldsync', LISTEN_HEALTHCHECK_MS: CHECK_MS })[key as string],
-    } as unknown as ConfigService<EnvironmentVariables, true>;
-    listener = new ChangeListener(config, streams as unknown as StreamService, testMetrics());
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        ChangeListener,
+        { provide: StreamService, useValue: streams },
+        { provide: Metrics, useValue: testMetrics() },
+        {
+          provide: ConfigService,
+          useValue: {
+            get: (key: keyof EnvironmentVariables) =>
+              ({ DATABASE_URL: 'postgres://u:p@db/fieldsync', LISTEN_HEALTHCHECK_MS: CHECK_MS })[key as string],
+          },
+        },
+      ],
+    }).compile();
+    listener = moduleRef.get(ChangeListener);
   });
 
   afterEach(async () => {
