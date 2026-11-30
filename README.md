@@ -1207,8 +1207,8 @@ Content-Security-Policy that allows the build's inline scripts by hash only
 `immutable` for the hashed scripts.
 
 **Offline shell.** A service worker built with Serwist (`@serwist/next` 9) precaches the pages
-(`/`, `/ticket`, `/404`), the payloads Next.js fetches between them and the hashed scripts,
-stylesheets and font files of the build, nothing else: no route caches responses at run time, so no answer of the API, and no data of
+(`/`, `/ticket`, `/404`), the payloads Next.js fetches between them, the app icon and the hashed
+scripts, stylesheets and font files of the build, nothing else: no route caches responses at run time, so no answer of the API, and no data of
 any site, is kept outside the user's IndexedDB database. Serwist's default runtime caching is not used
 for that reason. After the first visit the list and every card open without a network, from a cold
 start too (e2e `offline-shell.spec.ts`).
