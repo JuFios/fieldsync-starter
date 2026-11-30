@@ -192,6 +192,10 @@ errors.
 | `GC_INTERVAL_MS` | `3600000` | 1000–2147483647 | How often the GC runs. At least a second, so a millisecond/second mix-up cannot turn the GC into a load test; at most what `setInterval` accepts |
 | `JSON_BODY_LIMIT_BYTES` | `2097152` | 1048576–67108864 | Largest JSON request body. Never below the 1 MiB the client puts in one push (`MAX_PUSH_BODY_BYTES`), so its batches are not refused for their size |
 | `API_DOCS_ENABLED` | `false` | `true`, `false` | Serve the OpenAPI description at `/docs-json` and Swagger UI at `/docs`, without a token. Off by default so the API surface is not published by accident |
+| `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace`, `silent` (any case) | Lowest level written to the JSON log on stdout (see [Observability](#observability)) |
+| `METRICS_PORT` | `9464` | 0–65535, not `PORT` | Port of the Prometheus endpoint `GET /metrics`, apart from the API so that the API's port never serves it; 0 takes a free port |
+| `METRICS_HOST` | `127.0.0.1` | An IPv4 or IPv6 address or a host name | Address the metrics endpoint listens on; the loopback interface unless set, so it is not on the network by accident (compose sets `0.0.0.0` inside its network and publishes nothing) |
+| `LISTEN_HEALTHCHECK_MS` | `10000` | 1000–60000 | How often the connection that listens for change notifications is checked with a query. A connection a network device dropped silently reports no error; the check finds it, the server reconnects and pokes every stream |
 
 In Docker compose every service has a memory and CPU limit (Postgres 2 CPUs and 1 GiB, the Node
 services 1 CPU and 512 MiB), and the Node services set `--max-old-space-size=384` so V8 collects
