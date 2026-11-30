@@ -25,13 +25,42 @@ import { Waiting } from '../ui';
 
 const text = (value: unknown) => (typeof value === 'string' ? value : '');
 
-/** Why an edit would be refused for its values. */
-type EditProblem = 'title' | 'unstorable';
+type Fields = { title: string; description: string };
 
-function problemOf(typed: { title: string; description: string }): EditProblem | null {
-  if (typed.title.trim() === '') return 'title';
-  if (!isStorableText(typed.title) || !isStorableText(typed.description)) return 'unstorable';
-  return null;
+/** Why the server would refuse an edit for a field's value. */
+type FieldProblem = 'missing' | 'unstorable';
+
+/**
+ * What the user means to send: a changed title without surrounding spaces, as a new ticket's is
+ * stored. A title left as it was stays as it is, so it is not sent.
+ */
+function intended(base: Fields, typed: Fields): Fields {
+  return typed.title === base.title ? typed : { ...typed, title: typed.title.trim() };
+}
+
+/**
+ * The problem of each field the user changed (a field left as it was is sent with nothing, so it
+ * cannot be refused): a title that is empty once trimmed, or text Postgres cannot store.
+ */
+function problemsOf(base: Fields, typed: Fields): Partial<Record<keyof Fields, FieldProblem>> {
+  const sent = intended(base, typed);
+  const problems: Partial<Record<keyof Fields, FieldProblem>> = {};
+  if (sent.title !== base.title) {
+    if (sent.title === '') problems.title = 'missing';
+    else if (!isStorableText(sent.title)) problems.title = 'unstorable';
+  }
+  if (sent.description !== base.description && !isStorableText(sent.description)) {
+    problems.description = 'unstorable';
+  }
+  return problems;
+}
+
+/** What the user is told about a field's problem; what they typed is kept either way. */
+function problemText(field: keyof Fields, problem: FieldProblem): string {
+  const kept = 'nothing was saved, and what you typed is kept.';
+  return problem === 'missing'
+    ? `A ticket needs a ${field}: ${kept}`
+    : `The ${field} has characters that cannot be stored: ${kept}`;
 }
 
 /**
@@ -40,24 +69,23 @@ function problemOf(typed: { title: string; description: string }): EditProblem |
  * changed meanwhile is refused with both values (FIELD_CONFLICT) instead of being overwritten, and
  * only the fields the user changed are sent. The draft is kept until the edit is stored.
  *
- * An edit the server would refuse for its values is not queued: a title that is empty (or only spaces,
- * as a new ticket's) and text with characters the server cannot store are pointed out, and the draft
- * stays. Queued, the edit would be refused and the form would show the stored ticket again, losing
- * what was typed. The fields take no more than the server stores.
+ * An edit the server would refuse for its values is not queued: a changed title that is empty once
+ * trimmed (as a new ticket's) and text with characters the server cannot store are pointed out next to
+ * their field, and the draft stays. Queued, the edit would be refused and the form would show the
+ * stored ticket again, losing what was typed. The fields take no more than the server stores.
  */
 function EditForm({ client, ticket }: { client: SyncClient; ticket: Row }) {
-  const stored = { title: text(ticket.title), description: text(ticket.description) };
-  const [draft, setDraft] = useState<{ base: typeof stored; typed: typeof stored } | null>(null);
+  const stored: Fields = { title: text(ticket.title), description: text(ticket.description) };
+  const [draft, setDraft] = useState<{ base: Fields; typed: Fields } | null>(null);
   const [saving, setSaving] = useState(false);
   const [refused, setRefused] = useState(false);
-  // Why the last save was not queued; pointed out while it still holds, until a save is queued or
-  // the draft discarded.
-  const [problem, setProblem] = useState<EditProblem | null>(null);
+  // Whether the last save was held back for the values: from then on each field's problem is pointed
+  // out while it holds, until a save is queued or the draft discarded.
+  const [held, setHeld] = useState(false);
   const shown = draft?.typed ?? stored;
-  const titleMissing = problem === 'title' && problemOf(shown) === 'title';
-  const unstorable = problem === 'unstorable' && problemOf(shown) === 'unstorable';
+  const problems = held && draft ? problemsOf(draft.base, draft.typed) : {};
 
-  const change = (field: keyof typeof stored, value: string) =>
+  const change = (field: keyof Fields, value: string) =>
     setDraft((current) => {
       const start = current ?? { base: stored, typed: stored };
       return { ...start, typed: { ...start.typed, [field]: value } };
@@ -65,10 +93,11 @@ function EditForm({ client, ticket }: { client: SyncClient; ticket: Row }) {
 
   const save = () => {
     if (!draft) return;
-    const found = problemOf(draft.typed);
-    setProblem(found);
-    if (found) return;
-    const args = ticketEdit({ id: text(ticket.id), siteId: text(ticket.siteId) }, draft.base, draft.typed);
+    const hold = Object.keys(problemsOf(draft.base, draft.typed)).length > 0;
+    setHeld(hold);
+    if (hold) return;
+    const sent = intended(draft.base, draft.typed);
+    const args = ticketEdit({ id: text(ticket.id), siteId: text(ticket.siteId) }, draft.base, sent);
     if (!args) {
       setDraft(null);
       return;
@@ -79,11 +108,28 @@ function EditForm({ client, ticket }: { client: SyncClient; ticket: Row }) {
       .mutate('ticket.update', args)
       // Stored: the form shows the ticket again (with the edit applied). Typing went on meanwhile: the
       // values just stored are the base of what follows, as the user sees them now.
-      .then(() => setDraft((current) => (current === draft ? null : current && { ...current, base: draft.typed })))
+      .then(() => setDraft((current) => (current === draft ? null : current && { ...current, base: sent })))
       // Not stored: the draft stays, to be saved again.
       .catch(() => setRefused(true))
       .finally(() => setSaving(false));
   };
+
+  /** The attributes and the message that tie a field to its problem, if it has one. */
+  const flagged = (field: keyof Fields) => {
+    const found = problems[field];
+    const id = `${field}-problem`;
+    return {
+      input: { 'aria-invalid': found !== undefined, 'aria-describedby': found ? id : undefined },
+      message: found && (
+        <p id={id} role="alert" className="mt-1.5 text-sm text-rose-600">
+          {problemText(field, found)}
+        </p>
+      ),
+    };
+  };
+  const title = flagged('title');
+  const description = flagged('description');
+  const invalid = 'aria-invalid:border-rose-400 aria-invalid:focus:ring-rose-500';
 
   return (
     <section aria-label="Edit ticket" className="card p-5">
@@ -97,37 +143,31 @@ function EditForm({ client, ticket }: { client: SyncClient; ticket: Row }) {
               onChange={(e) => change('title', e.target.value)}
               maxLength={MAX_TITLE_LENGTH}
               required
-              aria-invalid={titleMissing}
-              aria-describedby={titleMissing ? 'title-missing' : undefined}
-              className="field aria-invalid:border-rose-400 aria-invalid:focus:ring-rose-500"
+              {...title.input}
+              className={`field ${invalid}`}
             />
           </label>
-          {titleMissing && (
-            <p id="title-missing" role="alert" className="mt-1.5 text-sm text-rose-600">
-              A ticket needs a title: nothing was saved, and what you typed is kept.
-            </p>
-          )}
+          {title.message}
         </div>
-        <label className="block">
-          <span className="field-label">Description</span>
-          <textarea
-            value={shown.description}
-            onChange={(e) => change('description', e.target.value)}
-            rows={4}
-            maxLength={MAX_DESCRIPTION_LENGTH}
-            className="field resize-y"
-          />
-        </label>
+        <div>
+          <label className="block">
+            <span className="field-label">Description</span>
+            <textarea
+              value={shown.description}
+              onChange={(e) => change('description', e.target.value)}
+              rows={4}
+              maxLength={MAX_DESCRIPTION_LENGTH}
+              {...description.input}
+              className={`field resize-y ${invalid}`}
+            />
+          </label>
+          {description.message}
+        </div>
       </div>
       <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
         {refused && (
           <p role="alert" className="mr-auto text-sm text-rose-600">
             The edit could not be stored on this device.
-          </p>
-        )}
-        {unstorable && (
-          <p role="alert" className="mr-auto text-sm text-rose-600">
-            The text has characters that cannot be stored: nothing was saved, and what you typed is kept.
           </p>
         )}
         {draft && (
@@ -136,7 +176,7 @@ function EditForm({ client, ticket }: { client: SyncClient; ticket: Row }) {
             className="btn btn-ghost"
             onClick={() => {
               setDraft(null);
-              setProblem(null);
+              setHeld(false);
             }}
             disabled={saving}
           >

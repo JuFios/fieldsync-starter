@@ -249,6 +249,7 @@ describe('the ticket card', () => {
     render(<TicketCard client={client} id={T} />);
     await user.clear(screen.getByLabelText('Title'));
     await user.type(screen.getByLabelText('Title'), '   ');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Save' }));
     expect(screen.getByRole('alert')).toHaveTextContent('A ticket needs a title');
     expect((await storage.loadQueue()).pending).toHaveLength(0);
@@ -273,9 +274,34 @@ describe('the ticket card', () => {
     await user.type(screen.getByLabelText('Description'), 'Valve');
     fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Valve\u0000 replaced' } });
     await user.click(screen.getByRole('button', { name: 'Save' }));
-    expect(screen.getByRole('alert')).toHaveTextContent('cannot be stored');
+    expect(screen.getByRole('alert')).toHaveTextContent('The description has characters that cannot be stored');
+    expect(screen.getByLabelText('Description')).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByLabelText('Title')).toHaveAttribute('aria-invalid', 'false');
     expect((await storage.loadQueue()).pending).toHaveLength(0);
     expect(screen.getByLabelText('Description')).toHaveValue('Valve\u0000 replaced');
+  });
+
+  it('checks only the fields the user changed, and stores a title without surrounding spaces', async () => {
+    const server = new FakeServer();
+    // A title of only spaces, as the server accepts it (from another client).
+    server.put('ticket', ticket(T, '   ', { description: 'Leaks' }));
+    const storage = new MemoryStorage();
+    const client = clientOf(server, storage);
+    await client.sync();
+    server.online = false;
+    const user = userEvent.setup();
+    render(<TicketCard client={client} id={T} />);
+    await user.clear(screen.getByLabelText('Description'));
+    await user.type(screen.getByLabelText('Description'), 'Fixed');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(async () => expect((await storage.loadQueue()).pending).toHaveLength(1));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('Title'), ' Valve ');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(async () => expect((await storage.loadQueue()).pending).toHaveLength(2));
+    const [, second] = (await storage.loadQueue()).pending;
+    expect(second?.mutation.args).toEqual({ id: T, siteId: NORTH, title: 'Valve', base: { title: '   ' } });
   });
 
   it('lets no text field take more than the server stores', async () => {

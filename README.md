@@ -1154,9 +1154,11 @@ that fails to render shows an error boundary (`error.tsx`, `global-error.tsx`) t
 are kept. The status line shows the indicator (3.3.3) and the number of queued changes, with what
 the state means; `update-required` comes with a button that takes the new version.
 
-**Edits.** The form does not queue an edit the server would refuse for its values: a title that is
-empty or only spaces (as for a new ticket) and text with characters Postgres cannot store
-(`isStorableText` in `sync-core`, the check its mutators use) are pointed out and the draft is kept (queued, the edit would be refused and the form would show the
+**Edits.** The form does not queue an edit the server would refuse for its values: a changed title
+that is empty once trimmed (a new ticket's title is trimmed too, and so is a changed one when sent)
+and changed text with characters Postgres cannot store (`isStorableText` in `sync-core`, the check
+its mutators use) are pointed out next to their field, and the draft is kept; a field left as it was
+is not checked, since it is not sent (queued, the edit would be refused and the form would show the
 stored ticket again, losing what was typed). Text fields take no more than the server stores
 (`MAX_TITLE_LENGTH`, `MAX_DESCRIPTION_LENGTH`, `MAX_PART_NAME_LENGTH` in `sync-core`, which its
 mutators use too).
