@@ -12,7 +12,8 @@
     "test:integration": "jest --selectProjects integration",
     "test:sim": "jest --selectProjects simulation",
     "test:bench": "jest --selectProjects bench",
-    "sim": "tsc -p tsconfig.sim.json && node dist-sim/test/simulation/cli.js"
+    "sim": "tsc -p tsconfig.sim.json && node dist-sim/test/simulation/cli.js",
+    "load": "tsc -p tsconfig.build.json && tsc -p tsconfig.sim.json && node dist-sim/test/load/cli.js"
   },
   "dependencies": {
     "@fieldsync/sync-core": "*",

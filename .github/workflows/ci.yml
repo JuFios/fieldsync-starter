@@ -42,6 +42,13 @@ jobs:
         run: npm run test:unit
       - name: Build
         run: npm run build
+      # The alerting rules parse and fire as their tests expect (promtool of Prometheus 3.5 LTS, the
+      # image pinned to its digest like the actions).
+      - name: Alerting rules
+        run: |
+          image=prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996
+          docker run --rm -v "$PWD/ops/prometheus:/rules:ro" -w /rules --entrypoint promtool "$image" check rules alerts.yml
+          docker run --rm -v "$PWD/ops/prometheus:/rules:ro" -w /rules --entrypoint promtool "$image" test rules alerts.test.yml
 
   integration:
     name: Integration tests (Postgres 16)
@@ -80,6 +87,12 @@ jobs:
       # shared runners (measured numbers: decision record 3.3.1 in the README).
       - name: Push throughput benchmark
         run: npm run test:bench
+        timeout-minutes: 5
+      # 200 clients on two server instances for 20 s, with disconnections, lost listening connections
+      # and a killed instance: every client must converge and no request may fail outside the kill.
+      # Latency objectives are checked only by the full local run (shared runners would make them flaky).
+      - name: Load scenario (smoke)
+        run: npm run load -- --profile smoke
         timeout-minutes: 5
 
   # The simulation command is a developer tool run on every platform; without Postgres it can still
