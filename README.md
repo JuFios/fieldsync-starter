@@ -2260,7 +2260,7 @@ series).
 
 | Metric | Type | Labels | What |
 |---|---|---|---|
-| `fieldsync_change_delivery_seconds` | histogram | | Task 3.3.8, write to delivery: for every change a pull returns, the time since it was written (the server's clock stamped both). An offline client's pull counts its time offline |
+| `fieldsync_change_delivery_seconds` | histogram | | Task 3.3.8, write to delivery to another client: for every change a pull returns, the time since it was written (the server's clock stamped both), except the changes of the pulling client's own mutations (`change_log.client_id`, never sent to clients). An offline client's pull counts its time offline |
 | `fieldsync_poke_delay_seconds` | histogram | | From a change being announced in its transaction to the poke being written to a stream, on every instance |
 | `fieldsync_mutations_total` | counter | `outcome`: applied, rejected, duplicate | Mutations handled; a copy counts as a copy, whatever its original outcome |
 | `fieldsync_mutations_rejected_total` | counter | `code` | Task 3.3.8: rejections by code, each mutation once |

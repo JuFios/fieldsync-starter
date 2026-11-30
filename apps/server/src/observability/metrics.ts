@@ -41,7 +41,7 @@ export class Metrics {
   /** Task 3.3.8: write to delivery. Observed per change a pull returns: now minus the change's time. */
   readonly changeDelivery = new Histogram({
     name: 'fieldsync_change_delivery_seconds',
-    help: 'Time from a change being written to a client pulling it (for an offline client, includes its time offline)',
+    help: 'Time from a change being written to another client pulling it (for an offline client, includes its time offline)',
     buckets: [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300, 3_600, 86_400],
     registers: [this.registry],
   });

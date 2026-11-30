@@ -21,7 +21,7 @@ import { Clock } from './clock';
  * $3, at most $4. Served by the primary key or by `change_log_site_version_idx`, as the planner
  * finds cheaper (README, Indexes; checked by `indexes.spec.ts`).
  */
-export const PULL_PAGE_SQL = `SELECT version, site_id, entity, entity_id, op, data, created_at
+export const PULL_PAGE_SQL = `SELECT version, site_id, entity, entity_id, op, data, created_at, client_id
   FROM change_log
  WHERE version > $1 AND version <= $2 AND site_id = ANY($3::uuid[])
  ORDER BY version
@@ -35,6 +35,8 @@ interface LogRow {
   op: 'put' | 'del';
   data: Change['data'];
   created_at: Date;
+  /** The client whose mutation wrote it; null for changes written before it was recorded. */
+  client_id: string | null;
 }
 
 @Injectable()
@@ -66,8 +68,8 @@ export class PullService {
     return this.db
       .tx((c) => this.page(c, user, cursor, limit, clientId), { isolation: 'REPEATABLE READ', readOnly: true })
       .then(({ response, writtenAt }) => {
-        // Task 3.3.8: the time from each change being written to a client receiving it, once the
-        // page is read (`created_at` comes from the Clock of the instance that applied the change).
+        // Task 3.3.8: the time from each change being written to another client receiving it, once
+        // the page is read (`created_at` comes from the Clock of the instance that applied the change).
         const now = this.clock.now().getTime();
         for (const at of writtenAt) this.metrics.changeDelivery.observe(Math.max(0, now - at) / 1000);
         return response;
@@ -132,7 +134,10 @@ export class PullService {
         // From this snapshot too: the client drops sites missing here and loads new ones (3.3.4).
         sites,
       },
-      writtenAt: page.map((r) => r.created_at.getTime()),
+      // Delivery to another client: the writer's own pull brings back what it already shows.
+      writtenAt: page
+        .filter((r) => clientId === undefined || r.client_id !== clientId)
+        .map((r) => r.created_at.getTime()),
     };
   }
 }

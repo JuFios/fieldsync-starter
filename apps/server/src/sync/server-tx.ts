@@ -285,7 +285,7 @@ export interface MutationRecord {
 /**
  * Records how a mutation ended, as the last statement of its transaction, in one set-based
  * statement: takes the next versions from `log_head` (locking its one row until the transaction
- * ends; only when there are changes), appends the changes to the change log, stamps the changed
+ * ends; only when there are changes), appends the changes to the change log under the client's id, stamps the changed
  * entities with their versions, stores the result in `mutation_results` and advances the client's
  * last mutation id. Because every writer takes the head last and holds it until it commits, versions
  * are assigned, and become visible to readers, in commit order and without gaps. The client's and
@@ -298,8 +298,8 @@ export async function finishMutation(c: Sql, r: MutationRecord): Promise<number 
        UPDATE log_head SET version = version + $1 WHERE id = 1 AND $1 > 0 RETURNING version
      ),
      logged AS (
-       INSERT INTO change_log (version, site_id, entity, entity_id, op, data, created_at)
-       SELECT head.version - $1 + e.ord, e.site_id, e.entity, e.entity_id, e.op, e.data, $7
+       INSERT INTO change_log (version, site_id, entity, entity_id, op, data, created_at, client_id)
+       SELECT head.version - $1 + e.ord, e.site_id, e.entity, e.entity_id, e.op, e.data, $7, $8
          FROM head, unnest($2::uuid[], $3::text[], $4::uuid[], $5::text[], $6::jsonb[])
               WITH ORDINALITY AS e (site_id, entity, entity_id, op, data, ord)
        RETURNING version, entity, entity_id
