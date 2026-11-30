@@ -24,7 +24,10 @@ export class HttpShutdownService implements OnModuleInit, OnModuleDestroy, Befor
     return this.shuttingDown;
   }
 
-  /** The first shutdown hook (NestJS lifecycle events): from here on the server is not ready. */
+  /**
+   * From here on the server is not ready. NestJS runs the shutdown hooks of imported modules first,
+   * so the change listener has stopped by now, which turned readiness down already (see `ready`).
+   */
   onModuleDestroy(): void {
     this.shuttingDown = true;
   }

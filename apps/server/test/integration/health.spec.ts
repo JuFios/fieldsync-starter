@@ -1,5 +1,5 @@
-import { HttpShutdownService } from '../../src/http-shutdown.service';
-import { ChangeListener } from '../../src/change-listener.service';
+import { HttpShutdownService } from '../../src/health/http-shutdown.service';
+import { ChangeListener } from '../../src/notifications/change-listener.service';
 import { quoteIdent, withMaintenanceClient } from '../support/database';
 import { describeWithDb, TEST_APPLICATION_NAME, useIntegration } from '../support/integration';
 import { eventually } from '../support/stream';

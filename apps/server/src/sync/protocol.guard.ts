@@ -2,8 +2,8 @@ import { HttpStatus, Injectable, type CanActivate, type ExecutionContext } from 
 import { Reflector } from '@nestjs/core';
 import { PROTOCOL_HEADER, PROTOCOL_VERSION } from '@fieldsync/sync-core';
 import type { Request } from 'express';
-import { ProblemException } from './problem';
-import { IS_PUBLIC_KEY } from './public.decorator';
+import { ProblemException } from '../common/problem';
+import { IS_PUBLIC_KEY } from '../common/public.decorator';
 
 /**
  * The protocol versions this server speaks. A version leaves the range only once no supported

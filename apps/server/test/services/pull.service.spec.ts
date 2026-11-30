@@ -1,12 +1,12 @@
 import { DataSource } from 'typeorm';
-import { Metrics } from '../../src/metrics';
-import { Clock } from '../../src/clock';
+import { Metrics } from '../../src/observability/metrics';
+import { Clock } from '../../src/sync/clock';
 import { asClientId } from '@fieldsync/sync-core';
 import { Test } from '@nestjs/testing';
-import { AccessService } from '../../src/access';
-import { Db } from '../../src/db';
-import { ProblemException } from '../../src/problem';
-import { PullService } from '../../src/pull.service';
+import { AccessService } from '../../src/access/access';
+import { Db } from '../../src/database/db';
+import { ProblemException } from '../../src/common/problem';
+import { PullService } from '../../src/sync/pull.service';
 import { mockDb, result, type MockDb } from './support';
 
 const TECH = { id: 'user-1', role: 'technician' as const };

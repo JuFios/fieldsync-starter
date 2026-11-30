@@ -1,9 +1,9 @@
 import { ConfigService } from '@nestjs/config';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { Test } from '@nestjs/testing';
-import { Clock } from '../../src/clock';
-import { Db } from '../../src/db';
-import { GC_INTERVAL_NAME, GcService } from '../../src/gc.service';
+import { Clock } from '../../src/sync/clock';
+import { Db } from '../../src/database/db';
+import { GC_INTERVAL_NAME, GcService } from '../../src/sync/gc.service';
 import { mockConfig, mockDb, result, type MockDb } from './support';
 
 const NOW = new Date('2026-11-26T12:00:00.000Z');

@@ -27,8 +27,8 @@ import {
   type ClientId,
   type ReceivedMutation,
 } from '@fieldsync/sync-core';
-import { PROBLEM_CODES } from './problem';
-import { IntegerIn } from './validation';
+import { PROBLEM_CODES } from '../common/problem';
+import { IntegerIn } from '../common/validation';
 
 /** Most changes one pull returns. */
 export const MAX_PULL_LIMIT = 500;
@@ -359,7 +359,7 @@ export class MeResponseDto {
     type: [SiteDto],
     description: 'The sites the user can access now (an admin: every site), ordered by name.',
   })
-  sites!: SiteDto[];
+  sites!: readonly SiteDto[];
 }
 
 export class RetiredClientDto {

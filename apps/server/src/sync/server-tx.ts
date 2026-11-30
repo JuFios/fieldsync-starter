@@ -9,7 +9,7 @@ import {
   type ReceivedMutation,
   type Row,
 } from '@fieldsync/sync-core';
-import type { Sql } from './db';
+import type { Sql } from '../database/db';
 
 interface Loaded {
   row: Row | undefined;

@@ -12,15 +12,15 @@ import {
   type Rejection,
   WITHHELD_REJECTION_MESSAGE,
 } from '@fieldsync/sync-core';
-import { AccessService, clientForbidden } from './access';
-import { announceChanges } from './change-notifications';
-import type { AuthUser, SignedIn } from './auth';
+import { AccessService, clientForbidden } from '../access/access';
+import { announceChanges } from '../notifications/change-notifications';
+import type { AuthUser, SignedIn } from '../access/auth';
 import { Clock } from './clock';
-import { Db, onlyRow, type TxSql } from './db';
-import { isTransient } from './db-errors';
-import { withLogContext } from './logging';
-import { Metrics } from './metrics';
-import { ProblemException, retryLater } from './problem';
+import { Db, onlyRow, type TxSql } from '../database/db';
+import { isTransient } from '../database/db-errors';
+import { withLogContext } from '../common/logging';
+import { Metrics } from '../observability/metrics';
+import { ProblemException, retryLater } from '../common/problem';
 import { applyMutation, finishMutation, type LogEntry, type MutationRecord } from './server-tx';
 
 /** A mutation's result, and whether it answers a copy of a mutation handled before. */

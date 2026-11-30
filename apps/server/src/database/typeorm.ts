@@ -1,5 +1,5 @@
 import type { TypeOrmModuleAsyncOptions } from '@nestjs/typeorm';
-import type { ServerConfig } from '../config';
+import type { ServerConfig } from '../config/config';
 import { ConfigService } from '@nestjs/config';
 import { dataSourceOptions } from './data-source';
 

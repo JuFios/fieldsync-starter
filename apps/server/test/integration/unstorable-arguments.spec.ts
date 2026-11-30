@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { MutationRejected, type Mutation, asMutationId } from '@fieldsync/sync-core';
-import { Db } from '../../src/db';
-import { applyMutation } from '../../src/server-tx';
+import { Db } from '../../src/database/db';
+import { applyMutation } from '../../src/sync/server-tx';
 import { describeWithDb, useIntegration } from '../support/integration';
 
 describeWithDb('arguments Postgres cannot store', () => {

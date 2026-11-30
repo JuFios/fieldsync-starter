@@ -13,7 +13,7 @@ import {
   validateSync,
   type ValidationArguments,
 } from 'class-validator';
-import { IntegerIn as IntegerBetween, trimmed } from './validation';
+import { IntegerIn as IntegerBetween, trimmed } from '../common/validation';
 
 /** Largest delay setInterval accepts; larger values silently become 1 ms. */
 const MAX_TIMER_MS = 2_147_483_647;

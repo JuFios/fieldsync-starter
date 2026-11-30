@@ -1,6 +1,6 @@
 import { MutationRejected } from '@fieldsync/sync-core';
 import { QueryFailedError } from 'typeorm';
-import { isTransient } from '../src/db-errors';
+import { isTransient } from '../src/database/db-errors';
 
 const pgError = (code: string) => Object.assign(new Error(`pg ${code}`), { code });
 const typeorm = (code: string) => new QueryFailedError('SELECT 1', [], pgError(code));

@@ -7,13 +7,13 @@ import {
   type LastMutationId,
   type PullResponse,
 } from '@fieldsync/sync-core';
-import { AccessService, clientForbidden } from './access';
-import type { AuthUser } from './auth';
-import { Db, type TxSql } from './db';
-import { isTransient } from './db-errors';
-import { retryLater } from './problem';
+import { AccessService, clientForbidden } from '../access/access';
+import type { AuthUser } from '../access/auth';
+import { Db, type TxSql } from '../database/db';
+import { isTransient } from '../database/db-errors';
+import { retryLater } from '../common/problem';
 import { assertServable, readLogEnds } from './log-floor';
-import { Metrics } from './metrics';
+import { Metrics } from '../observability/metrics';
 import { Clock } from './clock';
 
 /**

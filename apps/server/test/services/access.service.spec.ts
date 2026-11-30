@@ -1,8 +1,8 @@
 import { Test } from '@nestjs/testing';
-import { AccessService } from '../../src/access';
-import type { AuthUser } from '../../src/auth';
-import type { Sql } from '../../src/db';
-import { tokenHash } from '../../src/token';
+import { AccessService } from '../../src/access/access';
+import type { AuthUser } from '../../src/access/auth';
+import { Db, type Sql } from '../../src/database/db';
+import { tokenHash } from '../../src/access/token';
 import { mockDb, result, type MockDb } from './support';
 
 const NORTH = '00000000-0000-4000-8000-0000000000a1';
@@ -15,12 +15,17 @@ class Tables {
   users = new Map<string, AuthUser & { hash: Buffer }>();
   sites = [NORTH, SOUTH];
   assigned = new Map<string, string[]>();
+  names: Record<string, string> = { [NORTH]: 'North', [SOUTH]: 'South' };
 
   answer(sql: string, params: unknown[] = []) {
     if (sql.includes('FROM users')) {
       const hash = params[0] as Buffer;
       const user = [...this.users.values()].find((u) => u.hash.equals(hash));
       return result(user ? [{ id: user.id, role: user.role }] : []);
+    }
+    if (sql.includes('FROM sites WHERE id = ANY')) {
+      const wanted = params[0] as string[];
+      return result(this.sites.filter((id) => wanted.includes(id)).map((id) => ({ id, name: this.names[id] })));
     }
     if (sql.includes('FROM sites')) return result(this.sites.map((id) => ({ id })));
     if (sql.includes('FROM user_sites')) {
@@ -42,7 +47,10 @@ describe('AccessService', () => {
     tables = new Tables();
     db = mockDb();
     db.query.mockImplementation((sql, params) => Promise.resolve(tables.answer(sql, params)));
-    const moduleRef = await Test.createTestingModule({ providers: [AccessService] }).compile();
+    db.inTx.query.mockImplementation((sql, params) => Promise.resolve(tables.answer(sql, params)));
+    const moduleRef = await Test.createTestingModule({
+      providers: [AccessService, { provide: Db, useValue: db }],
+    }).compile();
     access = moduleRef.get(AccessService);
   });
 
@@ -93,6 +101,28 @@ describe('AccessService', () => {
       tables.users.set(ADMIN.id, { id: ADMIN.id, role: 'technician', hash });
       tables.assigned.set(ADMIN.id, [SOUTH]);
       await expect(access.sitesIfStillSignedIn(asSql(db), ADMIN, hash)).resolves.toEqual([SOUTH]);
+    });
+  });
+
+  describe('profile', () => {
+    it('names the user, the role and the accessible sites, in one read-only snapshot', async () => {
+      tables.assigned.set(TECH.id, [SOUTH]);
+      await expect(access.profile(TECH)).resolves.toEqual({
+        id: TECH.id,
+        role: 'technician',
+        sites: [{ id: SOUTH, name: 'South' }],
+      });
+      expect(db.tx).toHaveBeenCalledWith(expect.any(Function), { isolation: 'REPEATABLE READ', readOnly: true });
+      expect(db.query).not.toHaveBeenCalled();
+    });
+
+    it('gives an admin every site with its name', async () => {
+      await expect(access.profile(ADMIN)).resolves.toMatchObject({
+        sites: [
+          { id: NORTH, name: 'North' },
+          { id: SOUTH, name: 'South' },
+        ],
+      });
     });
   });
 });

@@ -5,7 +5,7 @@ import { precondition } from '@fieldsync/test-kit';
 import type { Socket } from 'node:net';
 import { Pool } from 'pg';
 import { createTestDatabase, hasDatabase, type TestDatabase } from '../support/database';
-import { PullService } from '../../src/pull.service';
+import { PullService } from '../../src/sync/pull.service';
 import { RealServer } from './real-server';
 
 const describeWithDb = hasDatabase ? describe : describe.skip;

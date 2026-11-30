@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, HttpStatus, UnauthorizedException } from '@nestjs/common';
-import { ProblemException, problemOf } from '../src/problem';
+import { ProblemException, problemOf } from '../src/common/problem';
 
 describe('problemOf', () => {
   it('answers a problem exception with its code, details and Retry-After', () => {

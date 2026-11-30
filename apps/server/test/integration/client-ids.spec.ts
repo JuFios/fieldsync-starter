@@ -7,8 +7,8 @@ import {
   asMutationId,
 } from '@fieldsync/sync-core';
 import { firstOf, precondition } from '@fieldsync/test-kit';
-import { Db } from '../../src/db';
-import { applyMutation } from '../../src/server-tx';
+import { Db } from '../../src/database/db';
+import { applyMutation } from '../../src/sync/server-tx';
 import type { TestUser } from '../support/fixtures';
 import { describeWithDb, useIntegration } from '../support/integration';
 

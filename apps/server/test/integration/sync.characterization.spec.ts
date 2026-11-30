@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { asMutationId } from '@fieldsync/sync-core';
 import type { Change, Mutation, PullResponse, PushResponse } from '@fieldsync/sync-core';
-import { GcService } from '../../src/gc.service';
+import { GcService } from '../../src/sync/gc.service';
 import type { TestUser } from '../support/fixtures';
 import { describeWithDb, useIntegration } from '../support/integration';
 import { firstOf } from '@fieldsync/test-kit';

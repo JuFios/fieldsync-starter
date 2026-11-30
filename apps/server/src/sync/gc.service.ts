@@ -2,9 +2,9 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { ConfigService } from '@nestjs/config';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { Clock } from './clock';
-import type { EnvironmentVariables } from './config';
-import { Db, onlyRow, type TxSql } from './db';
-import { withLogContext } from './logging';
+import type { EnvironmentVariables } from '../config/config';
+import { Db, onlyRow, type TxSql } from '../database/db';
+import { withLogContext } from '../common/logging';
 
 /** Name of the change-log GC interval in the SchedulerRegistry. */
 export const GC_INTERVAL_NAME = 'changelog-gc';

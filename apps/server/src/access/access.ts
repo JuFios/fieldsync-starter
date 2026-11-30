@@ -1,8 +1,8 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
-import type { ClientId } from '@fieldsync/sync-core';
+import type { ClientId, Profile } from '@fieldsync/sync-core';
 import type { AuthUser } from './auth';
-import type { Sql } from './db';
-import { ProblemException } from './problem';
+import { Db, type Sql } from '../database/db';
+import { ProblemException } from '../common/problem';
 
 /**
  * Site ids the user may read and write, read through `q`. Admins can access every site; anyone else
@@ -28,8 +28,28 @@ export async function accessibleSites(q: Sql, user: AuthUser): Promise<string[]>
  */
 @Injectable()
 export class AccessService {
+  constructor(private readonly db: Db) {}
+
   sites(q: Sql, user: AuthUser): Promise<string[]> {
     return accessibleSites(q, user);
+  }
+
+  /**
+   * Who the user is and the sites they can access with their names, ordered by name (`GET /me`):
+   * read in one read-only transaction, so the names belong to the sites of one moment.
+   */
+  profile(user: AuthUser): Promise<Profile> {
+    return this.db.tx(
+      async (c) => {
+        const ids = await accessibleSites(c, user);
+        const { rows } = await c.query<{ id: string; name: string }>(
+          `SELECT id, name FROM sites WHERE id = ANY($1) ORDER BY name`,
+          [ids],
+        );
+        return { id: user.id, role: user.role, sites: rows };
+      },
+      { isolation: 'REPEATABLE READ', readOnly: true },
+    );
   }
 
   /**

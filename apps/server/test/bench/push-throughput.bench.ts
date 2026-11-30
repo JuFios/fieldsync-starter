@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { PushResponse } from '@fieldsync/sync-core';
-import { GcService } from '../../src/gc.service';
+import { GcService } from '../../src/sync/gc.service';
 import { describeWithDb, useIntegration } from '../support/integration';
 import { firstOf } from '@fieldsync/test-kit';
 

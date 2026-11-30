@@ -28,6 +28,14 @@ parts used) without connectivity; changes sync to an authoritative Postgres-back
 | `e2e` | Playwright end-to-end tests against the production builds |
 | `scripts` | `docker-smoke.sh` (image and stack checks), `audit-starter-tests.sh` (evidence for the starter test audit) |
 
+The server is split into NestJS modules by feature (`apps/server/src/<module>/`): `sync` (the
+controller of the sync routes, push, pull, snapshot, the change-log GC and the protocol version
+guard), `notifications` (the event streams and the listener that fans changes out across instances),
+`access` (authentication and the sites a user can access), `health` (liveness, readiness, graceful
+HTTP shutdown), `observability` (metrics), `database` (SQL access, migrations, seed) and `config`;
+`common` holds what every module uses (problem answers, validation, logging, request limits). The
+application module imports the features and registers the global guards in their fixed order.
+
 Protocol in brief:
 
 1. The client queues named mutations with a per-client monotonic id and applies them optimistically.

@@ -19,15 +19,15 @@ import {
 } from '@nestjs/swagger';
 import type { Observable } from 'rxjs';
 import { PROTOCOL_HEADER } from '@fieldsync/sync-core';
-import { AccessService } from './access';
-import type { AuthedRequest } from './auth';
-import { Db } from './db';
+import { AccessService } from '../access/access';
+import type { AuthedRequest } from '../access/auth';
+import { Db } from '../database/db';
 import { PullService } from './pull.service';
-import { RateLimit } from './rate-limit';
+import { RateLimit } from '../common/rate-limit';
 import { SUPPORTED_PROTOCOL } from './protocol.guard';
 import { PushService } from './push.service';
 import { SnapshotService } from './snapshot.service';
-import { StreamService } from './stream.service';
+import { StreamService } from '../notifications/stream.service';
 import {
   clientIdOf,
   ClientParamsDto,
@@ -82,13 +82,8 @@ export class SyncController {
   @RateLimit('read')
   @ApiOperation({ summary: 'The authenticated user and the sites they can access' })
   @ApiOkResponse({ type: MeResponseDto })
-  async me(@Req() req: AuthedRequest): Promise<MeResponseDto> {
-    const siteIds = await this.access.sites(this.db, req.user);
-    const { rows } = await this.db.query<{ id: string; name: string }>(
-      `SELECT id, name FROM sites WHERE id = ANY($1) ORDER BY name`,
-      [siteIds],
-    );
-    return { id: req.user.id, role: req.user.role, sites: rows };
+  me(@Req() req: AuthedRequest): Promise<MeResponseDto> {
+    return this.access.profile(req.user);
   }
 
   @Post('sync/push')

@@ -2,10 +2,10 @@ import { EventEmitter } from 'node:events';
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
-import { ChangeListener } from '../../src/change-listener.service';
-import type { EnvironmentVariables } from '../../src/config';
-import { Metrics } from '../../src/metrics';
-import { StreamService } from '../../src/stream.service';
+import { ChangeListener } from '../../src/notifications/change-listener.service';
+import type { EnvironmentVariables } from '../../src/config/config';
+import { Metrics } from '../../src/observability/metrics';
+import { StreamService } from '../../src/notifications/stream.service';
 import { testMetrics } from './support';
 
 /** A node-postgres Client in memory: each test decides how its connect and queries answer. */

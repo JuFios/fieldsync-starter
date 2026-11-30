@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createApp } from './app.factory';
-import type { ServerConfig } from './config';
+import type { ServerConfig } from './config/config';
 import { describeStartupError } from './startup-error';
 
 async function bootstrap() {

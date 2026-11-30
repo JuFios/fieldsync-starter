@@ -1,6 +1,6 @@
 import { Catch, HttpException, HttpStatus, Logger, type ArgumentsHost, type ExceptionFilter } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
-import { isTransient, RETRY_AFTER_SECONDS } from './db-errors';
+import { isTransient, RETRY_AFTER_SECONDS } from '../database/db-errors';
 
 /** The media type of every error answer (RFC 9457, section 3). */
 export const PROBLEM_JSON = 'application/problem+json';

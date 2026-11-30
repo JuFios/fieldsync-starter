@@ -2,7 +2,7 @@ import { Agent, createServer, request, type Server, type ServerResponse } from '
 import type { AddressInfo } from 'node:net';
 import { HttpAdapterHost } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
-import { HttpShutdownService } from '../../src/http-shutdown.service';
+import { HttpShutdownService } from '../../src/health/http-shutdown.service';
 
 describe('HttpShutdownService', () => {
   let server: Server;
