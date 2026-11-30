@@ -1194,7 +1194,11 @@ new version waits keeps the old one; a page of the first visit reloads into the 
 suites, which now run against the served export; `styles.spec.ts` (the stylesheet and Inter are
 applied without a CSP violation, online and from a cold start offline).
 
-**Limitations.** Whether the browser keeps the data under
+**Limitations.** Building the web app needs access to Google Fonts: `next/font` downloads Inter
+at build time (the browser never asks Google), so a build without that network access fails. Keeping
+the font file in the repository (`next/font/local`) would remove that need; the documented
+`next/font/google` was kept, since the build machines (CI, `docker build`) have network access anyway.
+Whether the browser keeps the data under
 storage pressure (`navigator.storage.persist()`) is asked for and not shown: without it the browser
 may clear the site's data, the unsynced queue with it, when the device runs out of space. Links of
 the original app (`/tickets/<id>`) are redirected by the server only: offline they do not open.
