@@ -89,6 +89,8 @@ describeWithDb('server startup', () => {
         expect(res.status).toBe(200);
         expect(Object.keys(res.body.paths).sort()).toEqual([
           '/health',
+          '/health/live',
+          '/health/ready',
           '/me',
           '/sync/clients/{clientId}',
           '/sync/pull',
