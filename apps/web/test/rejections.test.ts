@@ -8,7 +8,7 @@ import {
   type Rejection,
   type Row,
 } from '@fieldsync/sync-core';
-import { describeRejection, type RejectionAction } from '../app/rejections';
+import { describeRejection, type RejectionAction } from '../app/_lib/rejections';
 import { NORTH, SOUTH, ticket } from './support';
 
 const T = 'a0000000-0000-4000-8000-000000000001';

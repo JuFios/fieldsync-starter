@@ -1,8 +1,8 @@
 import { act, render } from '@testing-library/react';
-import { useSyncState, type Observable } from '../app/sync-context';
+import { useSyncState, type Observable } from '../app/_lib/sync-context';
 import HomePage from '../app/page';
-import { TicketCard } from '../app/ticket/ticket-card';
-import { ClientContext } from '../app/sync-context';
+import { TicketCard } from '../app/ticket/_components/ticket-card';
+import { ClientContext } from '../app/_lib/sync-context';
 import { clientOf, countListeners, FakeServer, ticket } from './support';
 
 /** A store that counts its listeners and changes when the test says so. */

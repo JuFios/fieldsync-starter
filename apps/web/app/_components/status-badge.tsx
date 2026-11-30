@@ -1,4 +1,4 @@
-import { isStatus, statusWord } from './rejections';
+import { isStatus, statusWord } from '../_lib/rejections';
 
 /** The colours of each ticket status: open is the work ahead, done is green, cancelled steps back. */
 const TONE = {

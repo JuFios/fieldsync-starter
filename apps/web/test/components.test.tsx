@@ -7,11 +7,11 @@ import {
   MemoryStorage,
   TransportError,
 } from '@fieldsync/sync-core';
-import { RejectionsPanel } from '../app/rejections-panel';
-import { StatusBar } from '../app/status-bar';
-import { RenewContext, type RenewOutcome } from '../app/sync-context';
-import { TicketCard } from '../app/ticket/ticket-card';
-import { NewTicketForm, TicketList } from '../app/tickets';
+import { RejectionsPanel } from '../app/_components/rejections-panel';
+import { StatusBar } from '../app/_components/status-bar';
+import { RenewContext, type RenewOutcome } from '../app/_lib/sync-context';
+import { TicketCard } from '../app/ticket/_components/ticket-card';
+import { NewTicketForm, TicketList } from '../app/_components/tickets';
 import { CLIENT, clientOf, FakeServer, NORTH, ticket } from './support';
 
 const T = 'a0000000-0000-4000-8000-000000000001';

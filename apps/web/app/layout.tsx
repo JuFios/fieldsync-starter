@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import { Inter } from 'next/font/google';
 import type { ReactNode } from 'react';
-import { Providers } from './providers';
+import { Providers } from './_session/providers';
 import './globals.css';
 
 // Downloaded at build time and served with the app's own files (Next.js "Font Optimization"): the

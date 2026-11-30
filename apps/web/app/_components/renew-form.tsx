@@ -2,7 +2,7 @@
 
 import { KeyRound } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
-import { useRenew, type RenewOutcome } from './sync-context';
+import { useRenew, type RenewOutcome } from '../_lib/sync-context';
 
 /** What the user is told when a new token does not sign them in again. */
 const REFUSALS: Readonly<Record<Exclude<RenewOutcome, 'renewed'>, string>> = {

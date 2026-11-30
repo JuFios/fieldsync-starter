@@ -3,8 +3,8 @@
 import { TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
 import type { RejectedMutation, Row, SyncClient } from '@fieldsync/sync-core';
-import { describeRejection, type RejectionAction } from './rejections';
-import { useSyncState } from './sync-context';
+import { describeRejection, type RejectionAction } from '../_lib/rejections';
+import { useSyncState } from '../_lib/sync-context';
 
 /** Whether a rejection is about the ticket `ticketId` (the change names it, or one of its parts). */
 function concerns(r: RejectedMutation, ticketId: string, view: ReadonlyMap<string, Row>): boolean {

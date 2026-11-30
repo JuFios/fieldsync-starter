@@ -1244,6 +1244,15 @@ then needs a new token.
 service worker, a site field that took a UUID, the reason of a rejection as a line of text and no
 loading, empty or error states; it opened only online.
 
+**Layout.** Next.js leaves the organization of a project's files to it ("Project Organization and
+File Colocation"); this app keeps routes and their special files (`layout`, `page`, `loading`,
+`error`) in `app/` and its route folders, and everything else in private folders, which routing
+ignores: `app/_components` (the screens and controls of the pages), `app/_lib` (contexts, hooks,
+the rejection texts) and `app/_session` (the session of the tab: signing in, out and in again,
+opening the user's database and client, and the screens shown without them); the ticket card,
+used by the ticket route only, is in `app/ticket/_components`. `app/sw.ts` is the service worker's
+source, which the build names (`next.config.mjs`).
+
 **Delivery: options.** (1) A static export of the Next.js app (`output: 'export'`), served as files
 (chosen). (2) The Next.js server (`next start`, the standalone output). Every page reads its data in
 the browser (IndexedDB, then the API), so nothing needs a server: with the export the web image is
@@ -1617,7 +1626,7 @@ Ids are the ones used in commit messages and pull requests, so they are not cons
   `dispose()`). The provider: `provider-cleanup.test.tsx` (web) disposes the client and closes its
   storage on unmount, when an open finishes after the unmount, when another tab signs the user out
   and when another user signs in; each case fails once the release it checks is taken out of
-  `providers.tsx`, as the starter provider had none.
+  the provider (`app/_session/open-client.ts`), as the starter provider had none.
 - **Fix.** Every request carries an abort signal tied to the client, and a request that ends after
   `dispose()` rejects instead of returning its answer (`4e8aaac`). The provider's effect disposes the
   client and closes its storage in its cleanup, also when the cleanup comes before the asynchronous

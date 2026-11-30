@@ -16,12 +16,12 @@ import {
   type Row,
   type SyncClient,
 } from '@fieldsync/sync-core';
-import { RejectionsPanel } from '../rejections-panel';
-import { isStatus, statusWord } from '../rejections';
-import { StatusBadge } from '../status-badge';
-import { loadingWaitsFor, StatusBar } from '../status-bar';
-import { useSyncClient, useSyncState } from '../sync-context';
-import { Waiting } from '../ui';
+import { RejectionsPanel } from '../../_components/rejections-panel';
+import { isStatus, statusWord } from '../../_lib/rejections';
+import { StatusBadge } from '../../_components/status-badge';
+import { loadingWaitsFor, StatusBar } from '../../_components/status-bar';
+import { useSyncClient, useSyncState } from '../../_lib/sync-context';
+import { Waiting } from '../../_components/ui';
 
 const text = (value: unknown) => (typeof value === 'string' ? value : '');
 

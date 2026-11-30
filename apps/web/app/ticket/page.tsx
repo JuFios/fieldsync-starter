@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { Suspense } from 'react';
 import Loading from './loading';
-import { TicketScreen } from './ticket-card';
+import { TicketScreen } from './_components/ticket-card';
 
 export const metadata: Metadata = { title: 'Ticket · FieldSync' };
 

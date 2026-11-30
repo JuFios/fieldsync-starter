@@ -14,7 +14,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { RenewForm } from './renew-form';
-import { useAppReload, useSyncState } from './sync-context';
+import { useAppReload, useSyncState } from '../_lib/sync-context';
 
 /** The indicator (task 3.3.3) in words, and what it means for the user's changes. */
 export const INDICATOR_TEXT: Readonly<Record<SyncIndicator, { label: string; hint: string }>> = {

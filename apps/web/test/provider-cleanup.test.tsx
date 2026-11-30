@@ -29,7 +29,7 @@ const clients: FakeClient[] = [];
 /** Resolves the next `IdbSyncStorage.open`; when null, opening completes at once. */
 let holdOpen: ((release: () => void) => void) | null = null;
 
-jest.mock('../app/use-app-update', () => ({ useAppUpdate: () => ({ update: 'current', reload: jest.fn() }) }));
+jest.mock('../app/_lib/use-app-update', () => ({ useAppUpdate: () => ({ update: 'current', reload: jest.fn() }) }));
 
 jest.mock('@fieldsync/sync-core', () => {
   const actual = jest.requireActual<typeof SyncCore>('@fieldsync/sync-core');
@@ -73,7 +73,7 @@ jest.mock('@fieldsync/sync-core', () => {
 });
 
 // Imported after the mocks (jest hoists `jest.mock` above every import anyway).
-import { Providers } from '../app/providers';
+import { Providers } from '../app/_session/providers';
 
 beforeEach(() => {
   opened.length = 0;

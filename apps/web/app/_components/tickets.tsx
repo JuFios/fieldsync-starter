@@ -7,7 +7,7 @@ import { MAX_TITLE_LENGTH, type Row, type SyncClient } from '@fieldsync/sync-cor
 import { RejectionsPanel } from './rejections-panel';
 import { StatusBadge } from './status-badge';
 import { loadingWaitsFor, StatusBar } from './status-bar';
-import { useSyncClient, useSyncState } from './sync-context';
+import { useSyncClient, useSyncState } from '../_lib/sync-context';
 import { EmptyNote, Waiting } from './ui';
 
 /** A new ticket: its title and the site, picked from the user's sites (names kept offline). */
