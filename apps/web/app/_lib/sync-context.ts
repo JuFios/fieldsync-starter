@@ -19,12 +19,23 @@ export function useAppReload(): () => void {
 
 /**
  * How signing in again with a new token ended (see {@link RenewContext}): `renewed`, the session goes
- * on with it; `refused`, the server does not accept it either; `other-user`, it signs in someone
- * else, whose sign-in must not take this user's data; `unknown-user`, this device never learned whose
- * data it holds, so no token can be matched to it; `failed`, the token could not be checked (no
- * connection, or the server failed); `unavailable`, the session changed meanwhile.
+ * on with it; `refused`, the server does not accept it either (or it holds characters no request can
+ * carry); `other-user`, it signs in someone else, whose sign-in must not take this user's data;
+ * `unknown-user`, this device never learned whose data it holds, so no token can be matched to it;
+ * `busy`, the server asked to wait (too many requests, or a failure that passes); `update-required`,
+ * the server no longer speaks this app's protocol; `failed`, the server failed otherwise;
+ * `unreachable`, no answer came; `unavailable`, the session changed meanwhile.
  */
-export type RenewOutcome = 'renewed' | 'refused' | 'other-user' | 'unknown-user' | 'failed' | 'unavailable';
+export type RenewOutcome =
+  | 'renewed'
+  | 'refused'
+  | 'other-user'
+  | 'unknown-user'
+  | 'busy'
+  | 'update-required'
+  | 'failed'
+  | 'unreachable'
+  | 'unavailable';
 
 /**
  * Signs the user in again with a new token (an administrator replaced theirs), keeping the data and

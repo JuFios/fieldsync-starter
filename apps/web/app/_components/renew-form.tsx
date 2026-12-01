@@ -11,7 +11,10 @@ const REFUSALS: Readonly<Record<Exclude<RenewOutcome, 'renewed'>, string>> = {
     'This token signs in another user. The changes on this device are not theirs: to switch users, sign out first.',
   'unknown-user':
     'FieldSync cannot tell whose data this device holds, so it cannot take a new token for it. Sign out to sign in again.',
-  failed: 'The token could not be checked: the server cannot be reached. Try again once it can.',
+  busy: 'The server is busy right now. Try again in a minute.',
+  'update-required': 'FieldSync needs an update before it can check a token. Reload the app; your changes are kept.',
+  failed: 'The server could not check the token. Try again later.',
+  unreachable: 'The token could not be checked: the server cannot be reached. Try again once it can.',
   unavailable: 'The sign-in changed meanwhile. Try again.',
 };
 
@@ -37,7 +40,7 @@ export function RenewForm() {
         if (outcome === 'renewed') setToken('');
         else setRefusal(REFUSALS[outcome]);
       })
-      .catch(() => setRefusal(REFUSALS.failed))
+      .catch(() => setRefusal(REFUSALS.unreachable))
       .finally(() => setChecking(false));
   };
 

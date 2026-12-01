@@ -414,7 +414,10 @@ describe('signing in again', () => {
     ['refused', /does not accept this token either/],
     ['other-user', /signs in another user/],
     ['unknown-user', /cannot tell whose data/],
-    ['failed', /could not be checked/],
+    ['busy', /busy right now/],
+    ['update-required', /needs an update/],
+    ['failed', /could not check the token/],
+    ['unreachable', /cannot be reached/],
   ] as const)(
     'says why a token that is %s does not sign the user in again, keeping what was typed',
     async (outcome, why) => {

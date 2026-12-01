@@ -9,6 +9,18 @@ import type { RenewOutcome } from '../_lib/sync-context';
 import { API, sessions } from './browser';
 import type { Opened } from './open-client';
 
+/** A token a request can carry in its `Authorization` header. */
+const SENDABLE_TOKEN = /^[\x21-\x7e]+$/;
+
+/** What a failed check of the token tells the user: the server's answer, or that none came. */
+function outcomeOf(err: unknown): Exclude<RenewOutcome, 'renewed'> {
+  if (!(err instanceof TransportError)) return 'unreachable';
+  if (err.code === 'CLIENT_UPDATE_REQUIRED') return 'update-required';
+  if (err.status === 401 || err.status === 403) return 'refused';
+  if (err.status === 429 || err.status === 503) return 'busy';
+  return 'failed';
+}
+
 /**
  * Signs the same user in again with a new token, into the database open now, so the changes queued
  * in it are sent with the new token instead of being deleted by a sign-out. The token must sign in
@@ -25,13 +37,16 @@ export async function renewSession(
 ): Promise<Exclude<RenewOutcome, 'renewed'> | Session> {
   const known = current.client.profile;
   if (known === null) return 'unknown-user';
+  // A header carries visible ASCII only (fetch refuses anything else before sending): such a token
+  // cannot be anyone's, and would otherwise look like a failed connection.
+  if (!SENDABLE_TOKEN.test(token)) return 'refused';
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), DEFAULT_REQUEST_TIMEOUT_MS);
   let profile: Profile;
   try {
     profile = await new HttpTransport(API, token).me({ signal: controller.signal });
   } catch (err) {
-    return err instanceof TransportError && (err.status === 401 || err.status === 403) ? 'refused' : 'failed';
+    return outcomeOf(err);
   } finally {
     clearTimeout(timer);
   }

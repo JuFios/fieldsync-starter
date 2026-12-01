@@ -56,15 +56,16 @@ export function useSyncSession(): SyncSession {
   }, [session]);
 
   // Another tab signed the user in again with a new token into the database this tab has open (see
-  // `renew`): this tab goes on with it too. Compared on the token as well as the id, since the other
-  // tab's writes to localStorage may be read in between.
+  // `renew`): this tab goes on with it too. Taken up once the token changed: a renewal always changes
+  // it and writes it last, so a read between the other tab's writes (a new id, the old token) is not
+  // taken for the renewed session, which would reopen the database with a token the server refuses.
   useEffect(() => {
     if (!session) return;
     const onStorage = (event: StorageEvent) => {
       if (event.storageArea !== localStorage) return;
       const stored = sessions().current();
       if (stored?.database === undefined || stored.database !== opened.current?.name) return;
-      if (stored.id !== session.id || stored.token !== session.token) setSession(stored);
+      if (stored.token !== session.token) setSession(stored);
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
