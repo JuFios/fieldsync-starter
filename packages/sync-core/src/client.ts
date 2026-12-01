@@ -623,8 +623,9 @@ export class SyncClient {
 
   /**
    * Why the last sync failed, until one succeeds. A `MUTATION_OUT_OF_ORDER` (409) means the server
-   * misses mutations this client no longer has (its queue was lost): retrying cannot help, the
-   * client's state has to be reloaded.
+   * misses mutations this client no longer has (its queue was lost). The client retires its id and
+   * continues under a new one in the same sync (see `retireClientId`), so it is reported here only
+   * when that recovery failed, which the next sync finishes, or the transport cannot retire ids.
    */
   get syncError(): SyncError | undefined {
     return this.lastError;
