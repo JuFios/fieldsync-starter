@@ -1,3 +1,4 @@
+import { RejectionAlreadyResolved } from './errors';
 import { isProfile } from './transport';
 import { deleteDB, openDB, type DBSchema, type IDBPDatabase, type IDBPTransaction, type StoreNames } from 'idb';
 import {
@@ -403,7 +404,12 @@ export class IdbSyncStorage implements SyncStorage {
   private async write(entry: NewMutation): Promise<StoredMutation> {
     const tx = this.db.transaction(['meta', 'pending', 'rejections'], 'readwrite', { durability: 'strict' });
     return writeAll(tx, async () => {
-      if (entry.resolves !== undefined) await tx.objectStore('rejections').delete(entry.resolves);
+      if (entry.resolves !== undefined) {
+        // Checked in the write that removes it: of two tabs answering one rejection, one queues.
+        const rejections = tx.objectStore('rejections');
+        if ((await rejections.getKey(entry.resolves)) === undefined) throw new RejectionAlreadyResolved(entry.resolves);
+        await rejections.delete(entry.resolves);
+      }
       const meta = await tx.objectStore('meta').get(META_KEY);
       if (!meta) throw new Error('The stored client state is missing');
       const draft = {

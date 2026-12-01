@@ -19,10 +19,10 @@ import { Pool } from 'pg';
 import request from 'supertest';
 import { APP_OPTIONS, configureApp } from '../../src/app.factory';
 import { RATE_LIMITS_OFF } from '../support/app';
-import { ProblemFilter } from '../../src/problem';
+import { ProblemFilter } from '../../src/common/problem';
 import { AppModule } from '../../src/app.module';
-import { Clock } from '../../src/clock';
-import { GcService } from '../../src/gc.service';
+import { Clock } from '../../src/sync/clock';
+import { GcService } from '../../src/sync/gc.service';
 
 /** The application's own tables, in an order TRUNCATE accepts (it truncates them all at once anyway). */
 const TABLES = ['mutation_results', 'clients', 'change_log', 'entities', 'user_sites', 'users', 'sites'];

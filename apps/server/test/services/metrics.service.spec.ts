@@ -1,11 +1,12 @@
 import { EventEmitter } from 'node:events';
+import { REJECTION_CODES } from '@fieldsync/sync-core';
 import { ConfigService } from '@nestjs/config';
 import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { NextFunction, Request, Response } from 'express';
 import { DataSource } from 'typeorm';
-import { Db } from '../../src/db';
-import { Metrics, MetricsServer } from '../../src/metrics';
+import { Db } from '../../src/database/db';
+import { Metrics, MetricsServer } from '../../src/observability/metrics';
 
 /** The value of one series in the registry's text, or undefined when it is not there. */
 async function valueOf(metrics: Metrics, series: string): Promise<number | undefined> {
@@ -50,6 +51,15 @@ describe('Metrics', () => {
         duplicate: await valueOf(metrics, 'fieldsync_mutations_total{outcome="duplicate"}'),
         notFound: await valueOf(metrics, 'fieldsync_mutations_rejected_total{code="NOT_FOUND"}'),
       }).toEqual({ applied: 1, rejected: 1, duplicate: 1, notFound: 1 });
+    });
+
+    // A series that appears at 1 has no increase, so an alert on the first INTERNAL rejection
+    // (ops/prometheus/alerts.yml) would never fire.
+    it('exports every rejection code from 0, before its first rejection', async () => {
+      const exported = await Promise.all(
+        REJECTION_CODES.map((code) => valueOf(metrics, `fieldsync_mutations_rejected_total{code="${code}"}`)),
+      );
+      expect(exported).toEqual(REJECTION_CODES.map(() => 0));
     });
   });
 

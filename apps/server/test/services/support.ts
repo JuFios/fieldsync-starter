@@ -1,7 +1,7 @@
 import type { DataSource } from 'typeorm';
-import type { Db } from '../../src/db';
-import { Metrics } from '../../src/metrics';
-import type { SqlResult, TxOptions } from '../../src/db';
+import type { Db } from '../../src/database/db';
+import { Metrics } from '../../src/observability/metrics';
+import type { SqlResult, TxOptions } from '../../src/database/db';
 
 /** A `Db` double: `query` and `tx` are Jest mocks; `tx` runs its callback with `inTx` as the handle. */
 export function mockDb() {

@@ -1,9 +1,9 @@
 import { UnauthorizedException, type ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
-import { AuthGuard, type AuthedRequest } from '../../src/auth';
-import { tokenHash } from '../../src/token';
-import { Db } from '../../src/db';
+import { AuthGuard, type AuthedRequest } from '../../src/access/auth';
+import { tokenHash } from '../../src/access/token';
+import { Db } from '../../src/database/db';
 import { mockDb, result, type MockDb } from './support';
 
 const USER = { id: 'user-1', role: 'technician' as const };

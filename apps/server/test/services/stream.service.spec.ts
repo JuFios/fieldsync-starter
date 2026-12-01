@@ -1,10 +1,10 @@
-import { Metrics } from '../../src/metrics';
+import { Metrics } from '../../src/observability/metrics';
 import { testMetrics } from './support';
 import { Logger, type MessageEvent } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import type { Subscription } from 'rxjs';
-import { POKE_WINDOW_MS, StreamService, type StreamClient } from '../../src/stream.service';
+import { POKE_WINDOW_MS, StreamService, type StreamClient } from '../../src/notifications/stream.service';
 
 const NORTH = 'site-north';
 const SOUTH = 'site-south';
@@ -12,14 +12,16 @@ const HEARTBEAT_MS = 10_000;
 
 /**
  * A client of one stream; `stuck` makes its writes back up, `dropped` counts the server closing it,
- * `sites` is what the next access check returns (null: the token is no longer valid).
+ * `sites` is what the next access check returns (null: the token is no longer valid), `gone` says
+ * the connection has closed without the subscriber being told.
  */
 function client(sites: string[], user = 'user-1') {
-  const state: { stuck: boolean; dropped: number; sites: string[] | null; checks: number } = {
+  const state: { stuck: boolean; dropped: number; sites: string[] | null; checks: number; gone: boolean } = {
     stuck: false,
     dropped: 0,
     sites,
     checks: 0,
+    gone: false,
   };
   const stream: StreamClient = {
     user,
@@ -31,6 +33,7 @@ function client(sites: string[], user = 'user-1') {
     drop: () => {
       state.dropped += 1;
     },
+    gone: () => state.gone,
   };
   return { stream, state };
 }
@@ -112,6 +115,35 @@ describe('StreamService', () => {
       l.subscription?.unsubscribe();
       await jest.advanceTimersByTimeAsync(0);
       expect(streams.count).toBe(0);
+    });
+
+    it('opens nothing, and gives the place back, when the connection closed before the stream started', async () => {
+      const { stream, state } = client([NORTH]);
+      state.gone = true;
+      const l = listen(streams, stream);
+      await jest.advanceTimersByTimeAsync(3 * HEARTBEAT_MS);
+      expect({ events: types(l), completed: l.completed, count: streams.count, checks: state.checks }).toEqual({
+        events: [],
+        completed: true,
+        count: 0,
+        checks: 0,
+      });
+      expect(streams.countOf('user-1')).toBe(0);
+    });
+
+    it('ends a stream at the next heartbeat once its connection has closed unnoticed', async () => {
+      const { stream, state } = client([NORTH]);
+      const l = listen(streams, stream);
+      await jest.advanceTimersByTimeAsync(0);
+      state.gone = true;
+      await jest.advanceTimersByTimeAsync(HEARTBEAT_MS);
+      expect({ events: types(l), completed: l.completed, count: streams.count, checks: state.checks }).toEqual({
+        events: ['ready'],
+        completed: true,
+        count: 0,
+        checks: 1,
+      });
+      expect(streams.countOf('user-1')).toBe(0);
     });
 
     it('sends a heartbeat every interval while the stream is idle', async () => {

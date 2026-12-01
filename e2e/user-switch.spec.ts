@@ -373,6 +373,57 @@ test('a tab that still reads the old token when it learns of a sign-out signs ou
   }
 });
 
+test('a tab that opens the database only after another tab signed out keeps nothing of the user', async ({
+  browser,
+  world,
+}) => {
+  const site = await world.site('Opened after sign-out');
+  const tech = await world.technician(site);
+  const context = await browser.newContext();
+  try {
+    const here = await context.newPage();
+    await signIn(here, tech.token);
+    await new TicketsPage(here).create('Signed-out user ticket', site);
+    await expect(here.getByText('synced · 0 pending')).toBeVisible();
+
+    // The other tab reads the session as it starts, but names its database (a SHA-256 of the
+    // token) and so opens it only once let through: a tab busy between the two, which another
+    // tab's sign-out overtakes.
+    const late = await context.newPage();
+    await late.addInitScript(() => {
+      const subtle = crypto.subtle;
+      const digest = subtle.digest.bind(subtle);
+      const gate = new Promise<void>((resolve) => {
+        Object.assign(window, { letOpen: resolve });
+      });
+      Object.defineProperty(subtle, 'digest', {
+        value: async (...args: Parameters<SubtleCrypto['digest']>) => {
+          await gate;
+          return digest(...args);
+        },
+      });
+    });
+    await goto(late, '/');
+    await expect(late.getByText('Opening the data on this device')).toBeVisible();
+
+    await here.getByRole('button', { name: 'Sign out' }).click();
+    await expect(here.getByRole('button', { name: 'Sign in' })).toBeVisible();
+    const databases = () =>
+      here.evaluate(async () =>
+        (await indexedDB.databases()).map((d) => d.name).filter((n) => n?.startsWith('fieldsync')),
+      );
+    await expect.poll(databases).toEqual([]);
+
+    // Opened now, the database is created anew: the tab leaves the session instead of filling it.
+    await late.evaluate(() => (window as unknown as { letOpen: () => void }).letOpen());
+    await expect(late.getByRole('button', { name: 'Sign in' })).toBeVisible();
+    await expect(late.getByRole('link', { name: 'Signed-out user ticket' })).toHaveCount(0);
+    await expect.poll(databases).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
 test('says the token is not accepted, instead of offline, and keeps a change made meanwhile', async ({
   browser,
   world,
@@ -394,6 +445,31 @@ test('says the token is not accepted, instead of offline, and keeps a change mad
     const status = page.getByRole('status');
     await expect(status).toContainText('not signed in: the server does not accept this token');
     await expect(status).toContainText('1 pending');
+
+    // Signing in again keeps the change: a token of another user is refused, the user's new one
+    // sends it, in this tab and in another one of the same session.
+    const second = new TicketsPage(await context.newPage());
+    await second.open();
+    await expect(second.status).toContainText('not signed in');
+    const someoneElse = await world.technician(site);
+    const form = page.getByRole('form', { name: 'Sign in again' });
+    await form.getByLabel('New access token').fill(someoneElse.token);
+    await form.getByRole('button', { name: 'Sign in again' }).click();
+    await expect(form.getByRole('alert')).toContainText('This token signs in another user');
+    await expect(status).toContainText('1 pending');
+
+    const renewed = `renewed-${tech.id}`;
+    await db.query(`UPDATE users SET token_hash = sha256(convert_to($2, 'UTF8')) WHERE id = $1`, [tech.id, renewed]);
+    await form.getByLabel('New access token').fill(renewed);
+    await form.getByRole('button', { name: 'Sign in again' }).click();
+    await app.expectSynced();
+    await expect(app.ticket('Typed anyway')).toBeVisible();
+    await second.expectSynced();
+    await expect(second.ticket('Typed anyway')).toBeVisible();
+    const { rows } = await db.query(`SELECT 1 FROM entities WHERE data->>'title' = 'Typed anyway' AND site_id = $1`, [
+      site,
+    ]);
+    expect(rows).toHaveLength(1);
   } finally {
     await context.close();
   }

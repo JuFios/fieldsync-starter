@@ -127,6 +127,70 @@ describe('tabs of one user', () => {
     expect(server.requests.some((r) => r.startsWith('b:'))).toBe(true);
   });
 
+  it("shows the leader's queued mutation in the other tabs while the leader cannot send it", async () => {
+    const storage = new MemoryStorage();
+    const group = new TabGroup();
+    const offline = (): Promise<never> => Promise.reject(new Error('offline'));
+    const open = () => {
+      const c = new SyncClient({
+        clientId: CLIENT_ID,
+        transport: { push: offline, pull: offline, snapshot: offline },
+        storage,
+        tabs: group.tab(),
+        live: false,
+      });
+      clients.push(c);
+      return c;
+    };
+    const a = open();
+    const b = open();
+    await Promise.all([a.ready, b.ready]);
+    expect([a.isLeader, b.isLeader]).toEqual([true, false]);
+
+    const id = newTicket();
+    await a.mutate('ticket.create', { id, siteId: SITE, title: 'queued offline', description: '' });
+    await settle();
+
+    // Nothing is synced, so no sync commits and tells the other tabs; the mutation alone must.
+    expect(a.status).toBe('offline');
+    expect(b.pendingCount).toBe(1);
+    expect(b.view().get(`ticket/${id}`)).toMatchObject({ title: 'queued offline' });
+  });
+
+  it('keeps a mutation it queues while a read of the queue it started before is under way', async () => {
+    const server = new StrictServer();
+    /** Holds the next read of the queue until `release`, with what it read before the hold. */
+    class HeldReads extends MemoryStorage {
+      release: (() => void) | undefined;
+      hold = false;
+      override loadQueue(): ReturnType<MemoryStorage['loadQueue']> {
+        const read = super.loadQueue();
+        if (!this.hold) return read;
+        this.hold = false;
+        return new Promise((resolve) => (this.release = () => resolve(read)));
+      }
+    }
+    const storage = new HeldReads();
+    const a = tab('a', server, storage, new TabGroup());
+    await a.ready;
+    await a.sync();
+
+    storage.hold = true;
+    const sync = a.sync(); // its push reads the queue, empty yet
+    await settle();
+    const id = newTicket();
+    await a.mutate('ticket.create', { id, siteId: SITE, title: 'during the read', description: '' });
+    expect(a.pendingCount).toBe(1);
+    storage.release?.();
+    await sync;
+    await settle();
+
+    // The read that started before the mutation was stored does not hide it: it is sent.
+    expect(server.applied.map((m) => m.title)).toEqual(['during the read']);
+    expect(a.pendingCount).toBe(0);
+    expect((await storage.loadQueue()).pending).toEqual([]);
+  });
+
   it('never loses or repeats a mutation, whatever the tabs do in whatever order', async () => {
     type Step =
       { kind: 'mutate'; tab: number } | { kind: 'sync'; tab: number } | { kind: 'close-leader' } | { kind: 'open' };

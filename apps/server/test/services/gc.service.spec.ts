@@ -1,9 +1,9 @@
 import { ConfigService } from '@nestjs/config';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { Test } from '@nestjs/testing';
-import { Clock } from '../../src/clock';
-import { Db } from '../../src/db';
-import { GC_INTERVAL_NAME, GcService } from '../../src/gc.service';
+import { Clock } from '../../src/sync/clock';
+import { Db } from '../../src/database/db';
+import { GC_INTERVAL_NAME, GcService } from '../../src/sync/gc.service';
 import { mockConfig, mockDb, result, type MockDb } from './support';
 
 const NOW = new Date('2026-11-26T12:00:00.000Z');
@@ -22,7 +22,10 @@ interface Script {
   floorTaken?: boolean;
   floor: number;
   batches: Array<{ stop: number | null; full: boolean; young: boolean; removed?: [number, number] }>;
+  /** Results of applied mutations without a version, removed by age. */
   expired?: number[];
+  /** Rejections whose reason is cleared by age. */
+  pruned?: number[];
   /** Applied results below the floor, removed after the batches. */
   belowFloor?: number[];
 }
@@ -77,11 +80,13 @@ describe('GcService', () => {
       return Promise.reject(new Error(`unexpected query: ${sql}`));
     });
     const expired = [...(s.expired ?? [0])];
+    const pruned = [...(s.pruned ?? [0])];
     const results = [...(s.belowFloor ?? [0])];
     db.query.mockImplementation((sql) => {
       if (sql.includes('FROM log_floor')) return Promise.resolve(result([{ version: String(floor) }]));
-      if (sql.includes("status = 'applied'")) return Promise.resolve(result([], results.shift() ?? 0));
+      if (sql.includes('UPDATE mutation_results')) return Promise.resolve(result([], pruned.shift() ?? 0));
       if (sql.includes('version IS NULL')) return Promise.resolve(result([], expired.shift() ?? 0));
+      if (sql.includes("status = 'applied'")) return Promise.resolve(result([], results.shift() ?? 0));
       return Promise.reject(new Error(`unexpected query: ${sql}`));
     });
   }
@@ -98,6 +103,7 @@ describe('GcService', () => {
       await expect(gc.collect()).resolves.toEqual({
         log: 140,
         results: 120,
+        pruned: 0,
         floor: 150,
         skipped: false,
       });
@@ -123,7 +129,7 @@ describe('GcService', () => {
 
     it('removes nothing and keeps the floor when the oldest change is within the retention', async () => {
       script({ floor: 7, batches: [{ stop: 7, full: true, young: true }] });
-      await expect(gc.collect()).resolves.toEqual({ log: 0, results: 0, floor: 7, skipped: false });
+      await expect(gc.collect()).resolves.toEqual({ log: 0, results: 0, pruned: 0, floor: 7, skipped: false });
       expect(db.inTx.query.mock.calls.some(([sql]) => sql.includes('DELETE FROM change_log'))).toBe(false);
     });
 
@@ -134,17 +140,31 @@ describe('GcService', () => {
 
     it('does nothing when another GC holds the floor', async () => {
       script({ floorTaken: true, floor: 42, batches: [] });
-      await expect(gc.collect()).resolves.toEqual({ log: 0, results: 0, floor: 42, skipped: true });
+      await expect(gc.collect()).resolves.toEqual({ log: 0, results: 0, pruned: 0, floor: 42, skipped: true });
       expect(db.inTx.query).toHaveBeenCalledTimes(1);
       expect(db.query.mock.calls.some(([sql]) => sql.includes('DELETE'))).toBe(false);
     });
 
-    it('removes results without a version older than their own retention, in batches', async () => {
+    it('removes results of applied mutations without a version older than their own retention, in batches', async () => {
       script({ floor: 0, batches: [{ stop: null, full: false, young: false }], expired: [100, 100, 7] });
       await expect(gc.collect()).resolves.toMatchObject({ results: 207 });
-      const expired = db.query.mock.calls.filter(([sql]) => sql.includes('version IS NULL'));
+      const expired = db.query.mock.calls.filter(
+        ([sql]) => sql.startsWith('DELETE') && sql.includes('version IS NULL'),
+      );
       expect(expired).toHaveLength(3);
       expect(expired[0]?.[1]).toEqual([new Date('2026-11-26T10:00:00.000Z'), 100]);
+      expect(expired[0]?.[0]).toContain("status = 'applied'");
+    });
+
+    it('clears the reason of rejections older than the retention, keeping them, in batches', async () => {
+      script({ floor: 0, batches: [{ stop: null, full: false, young: false }], pruned: [100, 3] });
+      await expect(gc.collect()).resolves.toMatchObject({ results: 0, pruned: 103 });
+      const cleared = db.query.mock.calls.filter(([sql]) => sql.includes('UPDATE mutation_results'));
+      expect(cleared.map(([, params]) => params)).toEqual([
+        [new Date('2026-11-26T10:00:00.000Z'), 100],
+        [new Date('2026-11-26T10:00:00.000Z'), 100],
+      ]);
+      expect(cleared[0]?.[0]).toMatch(/SET message = NULL, details = NULL, sites = NULL[\s\S]*message IS NOT NULL/);
     });
 
     it('removes applied results left below the floor, in batches', async () => {

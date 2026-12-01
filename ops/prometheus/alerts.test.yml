@@ -76,7 +76,8 @@ tests:
               summary: '2% of requests fail with 5xx'
               runbook: README.md#alerts
 
-  # One INTERNAL rejection is enough.
+  # One INTERNAL rejection is enough. The server exports every rejection code from 0 at start-up
+  # (metrics.ts), so the series is there before the first rejection.
   - interval: 1m
     input_series:
       - series: 'fieldsync_mutations_rejected_total{code="INTERNAL"}'

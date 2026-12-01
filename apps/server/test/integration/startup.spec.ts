@@ -1,7 +1,7 @@
 import { startApp, type RunningApp } from '../support/app';
 import { createTestDatabase, type TestDatabase } from '../support/database';
 import { SchedulerRegistry } from '@nestjs/schedule';
-import { GC_INTERVAL_NAME, GcService } from '../../src/gc.service';
+import { GC_INTERVAL_NAME, GcService } from '../../src/sync/gc.service';
 import { Api } from '../support/http';
 import { describeWithDb } from '../support/integration';
 
@@ -196,6 +196,161 @@ describeWithDb('server startup', () => {
           ['clientId', 'mutations'],
           ['id', 'name', 'args'],
         ]);
+      } finally {
+        await server.close();
+      }
+    });
+
+    it('describes every answer with the media type the server sends it in', async () => {
+      type Response = { description: string; content?: Record<string, { schema?: unknown }> };
+      type Document = {
+        paths: Record<string, Record<string, { responses: Record<string, Response> }>>;
+        components: {
+          securitySchemes: Record<string, Record<string, unknown>>;
+          schemas: Record<string, { required?: string[]; properties: Record<string, Record<string, unknown>> }>;
+        };
+      };
+      const server = await startApp((await database()).url, { API_DOCS_ENABLED: 'true' });
+      try {
+        const doc = (await new Api(server.app).get<Document>('/docs-json')).body;
+        const answers = Object.entries(doc.paths).flatMap(([path, operations]) =>
+          Object.entries(operations).flatMap(([method, op]) =>
+            Object.entries(op.responses).map(([status, response]) => ({ at: `${method} ${path} ${status}`, response })),
+          ),
+        );
+        expect(answers.filter((a) => !a.response.description).map((a) => a.at)).toEqual([]);
+        // The error filter answers every error as application/problem+json (problems.spec.ts); /health/ready
+        // answers 503 with the health check's own JSON.
+        const errors = answers.filter((a) => Number(a.at.split(' ')[2]) >= 400 && !a.at.startsWith('get /health'));
+        expect(errors.length).toBeGreaterThan(0);
+        for (const { at, response } of errors) {
+          expect([at, response.content]).toEqual([
+            at,
+            { 'application/problem+json': { schema: { $ref: '#/components/schemas/ProblemDto' } } },
+          ]);
+        }
+        expect(Object.keys(doc.paths['/sync/stream']?.get?.responses['200']?.content ?? {})).toEqual([
+          'text/event-stream',
+        ]);
+
+        // Every route of the sync controller answers an unsupported protocol version, also those that
+        // describe their own 400 and 503.
+        for (const [path, method] of [
+          ['/me', 'get'],
+          ['/sync/push', 'post'],
+          ['/sync/clients/{clientId}', 'delete'],
+          ['/sync/pull', 'get'],
+          ['/sync/snapshot', 'get'],
+          ['/sync/stream', 'get'],
+        ] as const) {
+          const responses = doc.paths[path]?.[method]?.responses;
+          expect([path, responses?.['400']?.description]).toEqual([
+            path,
+            expect.stringContaining('CLIENT_UPDATE_REQUIRED'),
+          ]);
+          expect([path, responses?.['503']?.description]).toEqual([
+            path,
+            expect.stringContaining('SERVER_UPDATE_REQUIRED'),
+          ]);
+        }
+
+        // The last snapshot page has `next: null`. OpenAPI 3.0 adds null only to a schema with a type,
+        // so a $ref (or an allOf of one) beside `nullable` would refuse it.
+        const next = doc.components.schemas['SnapshotPageDto']?.properties['next'];
+        expect(next).toMatchObject({ type: 'object', nullable: true, required: ['siteId', 'entity', 'id'] });
+        expect(next).not.toHaveProperty('allOf');
+        expect(next).not.toHaveProperty('$ref');
+        // Every page carries `next`, null or not.
+        expect(doc.components.schemas['SnapshotPageDto']?.required).toContain('next');
+
+        // Ids, versions and cursors are integers: the server refuses 1.5 (request-validation.spec.ts).
+        expect(JSON.stringify(doc)).not.toContain('"type":"number"');
+        // The token is an opaque random value, not a JWT.
+        expect(doc.components.securitySchemes['bearer']).toEqual({
+          type: 'http',
+          scheme: 'bearer',
+          description: expect.any(String),
+        });
+      } finally {
+        await server.close();
+      }
+    });
+
+    it('describes the headers of the answers and the health routes as they answer', async () => {
+      type Response = {
+        description: string;
+        headers?: Record<string, unknown>;
+        content?: Record<string, { schema?: { example?: unknown }; example?: unknown }>;
+      };
+      type Document = { paths: Record<string, Record<string, { responses: Record<string, Response> }>> };
+      const server = await startApp((await database()).url, { API_DOCS_ENABLED: 'true' });
+      try {
+        const api = new Api(server.app);
+        const doc = (await api.get<Document>('/docs-json')).body;
+        const answers = Object.entries(doc.paths).flatMap(([path, operations]) =>
+          Object.entries(operations).flatMap(([method, op]) =>
+            Object.entries(op.responses).map(([status, response]) => ({ path, method, status, response })),
+          ),
+        );
+        const headersOf = (r: Response) => Object.keys(r.headers ?? {}).sort();
+        // The server names every request (logging.ts), refusals included, except a body the body parser
+        // refuses before the request logger runs.
+        expect(
+          answers
+            .filter((a) => headersOf(a.response).includes('X-Request-Id') === (a.status === '413'))
+            .map((a) => a.path),
+        ).toEqual([]);
+        const tooLarge = await api.post('/sync/push', { padding: 'x'.repeat(70_000_000) });
+        expect([tooLarge.status, tooLarge.headers['x-request-id']]).toEqual([413, undefined]);
+        // 429 and 503 say when to retry, whichever check refused; a 410 must reach the client every time.
+        for (const { path, method, status, response } of answers) {
+          if (status === '429' || (status === '503' && !path.startsWith('/health'))) {
+            expect([path, method, status, headersOf(response)]).toEqual([
+              path,
+              method,
+              status,
+              expect.arrayContaining(['Retry-After']),
+            ]);
+          }
+          if (status === '410') {
+            expect([path, status, headersOf(response)]).toEqual([
+              path,
+              status,
+              expect.arrayContaining(['Cache-Control']),
+            ]);
+          }
+        }
+        for (const [path, method] of [
+          ['/sync/pull', 'get'],
+          ['/sync/snapshot', 'get'],
+          ['/sync/clients/{clientId}', 'delete'],
+        ] as const) {
+          expect([path, headersOf(doc.paths[path]?.[method]?.responses['200'] as Response)]).toEqual([
+            path,
+            expect.arrayContaining(['Cache-Control']),
+          ]);
+        }
+
+        // The request limit per address counts the stream's and the health routes' requests too.
+        expect(doc.paths['/sync/stream']?.get?.responses['429']?.description).toContain('THROTTLE_STREAM_PER_MINUTE');
+        for (const path of ['/health', '/health/live', '/health/ready']) {
+          expect([path, Object.keys(doc.paths[path]?.get?.responses ?? {})]).toEqual([
+            path,
+            expect.arrayContaining(['429']),
+          ]);
+        }
+
+        // The health routes describe their own answers: the examples match what they answer.
+        const example = (path: string, status: string) =>
+          doc.paths[path]?.get?.responses[status]?.content?.['application/json']?.schema?.example;
+        expect(example('/health/live', '200')).toEqual((await api.get('/health/live')).body);
+        const ready = (await api.get<{ details: Record<string, unknown> }>('/health/ready')).body;
+        expect(Object.keys((example('/health/ready', '200') as typeof ready).details).sort()).toEqual(
+          Object.keys(ready.details).sort(),
+        );
+        expect(JSON.stringify(doc.paths['/health/ready'])).not.toContain('redis');
+        // Terminus still keeps the health answers out of caches.
+        expect((await api.get('/health/ready')).headers['cache-control']).toContain('no-store');
       } finally {
         await server.close();
       }

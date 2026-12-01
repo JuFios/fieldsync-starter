@@ -1,13 +1,16 @@
 import { Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from 'pg';
-import { DataSource, type MigrationInterface, type QueryRunner } from 'typeorm';
+import { DataSource, type DataSourceOptions, type MigrationInterface, type QueryRunner } from 'typeorm';
+import { validate } from '../../src/config/config';
 import { createDataSource, MIGRATIONS_TABLE } from '../../src/database/data-source';
 import { MIGRATIONS } from '../../src/database/migrations';
 import { InitialSchema1795564800000 } from '../../src/database/migrations/1795564800000-initial-schema';
 import { MIGRATION_LOCK_KEY, pendingMigrations, revertLastMigration, runMigrations } from '../../src/database/migrator';
+import { typeOrmOptions } from '../../src/database/typeorm';
 import { createTestDatabase, type TestDatabase } from '../support/database';
 import { describeWithDb } from '../support/integration';
 import { firstOf } from '@fieldsync/test-kit';
@@ -50,6 +53,17 @@ class ConcurrentIndex9999999999999 implements MigrationInterface {
   }
   async down(q: QueryRunner): Promise<void> {
     await q.query('DROP INDEX CONCURRENTLY change_log_site_test_idx');
+  }
+}
+
+/** Needs an ACCESS EXCLUSIVE lock on a table the server reads and writes. */
+class AlterChangeLog9999999999995 implements MigrationInterface {
+  name = 'AlterChangeLog9999999999995';
+  async up(q: QueryRunner): Promise<void> {
+    await q.query('ALTER TABLE change_log ADD COLUMN probe int');
+  }
+  async down(q: QueryRunner): Promise<void> {
+    await q.query('ALTER TABLE change_log DROP COLUMN probe');
   }
 }
 
@@ -308,6 +322,62 @@ describeWithDb('database migrations', () => {
     expect(warnings).toEqual([expect.stringContaining('The migration lock was lost during the run')]);
   });
 
+  /** A DataSource as `npm run migrate` opens it, with the given variables. */
+  async function migrateDataSource(
+    db: TestDatabase,
+    env: Record<string, string>,
+    migrations: Array<new () => unknown>,
+  ): Promise<DataSource> {
+    const factory = typeOrmOptions('migrate').useFactory;
+    if (factory === undefined) throw new Error('typeOrmOptions has no factory');
+    const options = (await factory(new ConfigService(validate({ DATABASE_URL: db.url, ...env })))) as DataSourceOptions;
+    const ds = new DataSource({ ...options, migrations });
+    sources.push(ds);
+    await ds.initialize();
+    return ds;
+  }
+
+  it("runs the migration command's migrations without the server's statement timeout", async () => {
+    const db = await emptyDatabase();
+    // A statement timeout far shorter than the slow migration: the server's connections would cut it off.
+    const ds = await migrateDataSource(
+      db,
+      { DB_STATEMENT_TIMEOUT_MS: '100', DB_LOCK_TIMEOUT_MS: '150', DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: '5000' },
+      [...BASELINE, SlowTable9999999999998],
+    );
+
+    expect(await runMigrations(ds)).toEqual([INITIAL, 'SlowTable9999999999998']);
+    expect(
+      await ds.query(
+        `SELECT current_setting('statement_timeout') AS statement, current_setting('lock_timeout') AS lock,
+                current_setting('idle_in_transaction_session_timeout') AS idle`,
+      ),
+    ).toEqual([{ statement: '0', lock: '150ms', idle: '5s' }]);
+  });
+
+  it("fails a migration that cannot lock its table within the server's lock timeout, and applies it on the next run", async () => {
+    const db = await emptyDatabase();
+    await runMigrations(await dataSource(db));
+    const ds = await migrateDataSource(db, { DB_LOCK_TIMEOUT_MS: '200' }, [...BASELINE, AlterChangeLog9999999999995]);
+    const holder = new Client({ connectionString: db.url });
+    await holder.connect();
+    try {
+      // Another client's long transaction (a report, pg_dump, a psql session) reads the table.
+      await holder.query('BEGIN');
+      await holder.query('SELECT count(*) FROM change_log');
+      const started = Date.now();
+      await expect(runMigrations(ds)).rejects.toMatchObject({ driverError: { code: '55P03' } });
+      // Waited about the lock timeout, not until the other transaction ended: meanwhile the
+      // queued ACCESS EXCLUSIVE request would have held up every request of the server to the table.
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(await pendingMigrations(ds)).toEqual(['AlterChangeLog9999999999995']);
+    } finally {
+      await holder.end();
+    }
+
+    expect(await runMigrations(ds)).toEqual(['AlterChangeLog9999999999995']);
+  });
+
   describe('reverting', () => {
     const tableExists = (db: TestDatabase, table: string) =>
       sql(db, async (c) => (await c.query<{ t: string | null }>(`SELECT to_regclass($1) AS t`, [table])).rows[0]?.t);
@@ -385,7 +455,8 @@ describeWithDb('database migrations', () => {
       expect(await snapshot(db)).toEqual(
         expect.arrayContaining([
           'constraint clients clients_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id)',
-          'index CREATE INDEX mutation_results_created_idx ON public.mutation_results USING btree (created_at)',
+          "index CREATE INDEX mutation_results_expiring_idx ON public.mutation_results USING btree (created_at) WHERE ((version IS NULL) AND ((status = 'applied'::text) OR (message IS NOT NULL)))",
+          "constraint mutation_results mutation_results_outcome_check CHECK ((((status = 'rejected'::text) = (code IS NOT NULL)) AND ((status = 'rejected'::text) OR (message IS NULL))))",
           "index CREATE INDEX entities_part_ticket_idx ON public.entities USING btree (((data ->> 'ticketId'::text))) WHERE ((entity = 'part'::text) AND (NOT deleted))",
         ]),
       );

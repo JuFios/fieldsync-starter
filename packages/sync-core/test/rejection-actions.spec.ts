@@ -4,7 +4,9 @@ import {
   asVersion,
   IdbSyncStorage,
   MemoryStorage,
+  RejectionAlreadyResolved,
   SyncClient,
+  TabGroup,
   TransportError,
   type Profile,
   type PullResponse,
@@ -125,6 +127,53 @@ describe('kept rejections', () => {
     const stored = await reopened.loadQueue();
     expect(stored.rejections.map((r) => r.seq)).toEqual([second.seq]);
     expect(stored.pending.map((q) => q.mutation.args.title)).toEqual(['again']);
+  });
+
+  it.each([
+    ['IdbSyncStorage', async () => (await idb()).storage],
+    ['MemoryStorage', () => Promise.resolve(new MemoryStorage())],
+  ])('are answered once when two tabs answer one (%s)', async (_label, open) => {
+    const server = new RejectingServer();
+    const storage = await open();
+    const group = new TabGroup();
+    const tab = () => {
+      const c = new SyncClient({ clientId: CLIENT_ID, transport: server, storage, tabs: group.tab(), live: false });
+      clients.push(c);
+      return c;
+    };
+    const a = tab();
+    const b = tab();
+    await Promise.all([a.ready, b.ready]);
+    await a.mutate('ticket.update', edit('first'));
+    await a.sync();
+    const [rejection] = a.rejections;
+    if (!rejection) throw new Error('rejected');
+    await b.sync();
+    // The sync the follower asked the leader for has ended.
+    await a.sync();
+    expect(b.rejections.map((r) => r.seq)).toEqual([rejection.seq]);
+    server.reject = undefined;
+    server.pushed.length = 0;
+
+    // Both tabs show the rejection; each user click answers it before the other tab hears of it.
+    const answers = await Promise.allSettled([
+      a.mutate('ticket.update', edit('from a'), { resolves: rejection.seq }),
+      b.mutate('ticket.update', edit('from b'), { resolves: rejection.seq }),
+    ]);
+
+    expect(answers.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    const refused = answers.find((r) => r.status === 'rejected');
+    expect(refused?.reason).toBeInstanceOf(RejectionAlreadyResolved);
+    // The tabs hear of the queued answer.
+    for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
+    // Not a storage failure: neither tab reports an error, and neither shows the rejection.
+    for (const c of [a, b]) {
+      expect(c.syncError).toBeUndefined();
+      expect(c.rejections).toEqual([]);
+    }
+    await a.sync();
+    expect(server.pushed.flatMap((p) => p.mutations.map((m) => m.args.title))).toHaveLength(1);
+    expect((await storage.loadQueue()).pending).toEqual([]);
   });
 
   it('queue nothing and keep the rejection when the write that answers it fails', async () => {

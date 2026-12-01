@@ -1,5 +1,5 @@
 import { PROTOCOL_HEADER, PROTOCOL_VERSION } from '@fieldsync/sync-core';
-import { SERVER_UPDATE_RETRY_SECONDS, SUPPORTED_PROTOCOL } from '../../src/protocol.guard';
+import { SERVER_UPDATE_RETRY_SECONDS, SUPPORTED_PROTOCOL } from '../../src/sync/protocol.guard';
 import { describeWithDb, useIntegration } from '../support/integration';
 import { listenOnLoopback, openStream } from '../support/stream';
 

@@ -1,5 +1,12 @@
 import 'fake-indexeddb/auto';
-import { asMutationId, asVersion, IdbSyncStorage, MemoryStorage, type SyncStorage } from '../src';
+import {
+  asMutationId,
+  asVersion,
+  IdbSyncStorage,
+  MemoryStorage,
+  RejectionAlreadyResolved,
+  type SyncStorage,
+} from '../src';
 
 let dbCount = 0;
 const storages: Array<[string, () => Promise<SyncStorage>]> = [
@@ -62,5 +69,38 @@ describe.each(storages)('%s', (_label, make) => {
       },
     });
     expect((await s.loadQueue()).rejections).toEqual([{ ...third, message: 'withheld' }]);
+  });
+  it('queues one answer per kept rejection, and none to a rejection that is no longer kept', async () => {
+    const s = await storage();
+    const rejected = { id: asMutationId(1), name: 'ticket.update' as const, args: { id: 'a' } };
+    await s.commit({
+      rejections: {
+        add: [
+          { mutation: rejected, code: 'NOT_FOUND', message: 'gone' },
+          { mutation: rejected, code: 'NOT_FOUND', message: 'gone too' },
+        ],
+      },
+    });
+    const [answered, dismissed] = (await s.loadQueue()).rejections;
+    if (!answered || !dismissed) throw new Error('both rejections are stored');
+    const answer = (resolves: number) => ({
+      name: 'ticket.update' as const,
+      args: { id: 'a' },
+      queuedAt: 't',
+      resolves,
+    });
+
+    const first = await s.enqueue(answer(answered.seq));
+    // A second tab that still shows the answered rejection, or one dismissed meanwhile.
+    await expect(s.enqueue(answer(answered.seq))).rejects.toEqual(new RejectionAlreadyResolved(answered.seq));
+    await s.commit({ rejections: { delete: [dismissed.seq] } });
+    await expect(s.enqueue(answer(dismissed.seq))).rejects.toBeInstanceOf(RejectionAlreadyResolved);
+
+    const stored = await s.loadQueue();
+    expect(stored.pending.map((q) => q.seq)).toEqual([first.seq]);
+    expect(stored.rejections).toEqual([]);
+    // The refused answers took no mutation id either.
+    const next = await s.enqueue({ name: 'ticket.update', args: { id: 'a' }, queuedAt: 't' });
+    expect(next.mutation.id).toBe(first.mutation.id + 1);
   });
 });

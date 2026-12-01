@@ -25,7 +25,7 @@ const webPort = Number(process.env.E2E_WEB_PORT ?? 3000);
 const webUrl = `http://localhost:${webPort}`;
 const web = resolve(root, 'apps/web');
 // The runtime image of apps/web/Dockerfile (its NGINX_IMAGE argument).
-const NGINX_IMAGE = 'nginxinc/nginx-unprivileged:1.28-alpine';
+const NGINX_IMAGE = 'nginxinc/nginx-unprivileged:1.30-alpine';
 const WEB_CONTAINER = `fieldsync-e2e-web-${webPort}`;
 process.env.E2E_WEB_CONTAINER = WEB_CONTAINER;
 // What the container serves: a copy of the export, which the update test changes like a new build.

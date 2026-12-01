@@ -176,6 +176,53 @@ describe('SyncClient', () => {
     expect(client.pendingCount).toBe(1);
   });
 
+  it('computes the view again only once the rows or the queue changed', async () => {
+    const log: PullResponse['changes'] = [];
+    const put = (title: string) => {
+      const version = asVersion(log.length + 1);
+      log.push({
+        version,
+        entity: 'ticket',
+        id: `t-${version}`,
+        siteId: SITE,
+        op: 'put',
+        data: { siteId: SITE, title },
+      });
+    };
+    const transport: Transport = {
+      push: () => Promise.reject(new Error('nothing to push')),
+      pull: (cursor) => {
+        const changes = log.filter((c) => c.version > cursor);
+        const head = asVersion(log.length);
+        return Promise.resolve({ changes, nextCursor: head, hasMore: false, lastMutationId: 0, head, sites: [SITE] });
+      },
+      snapshot: () => Promise.resolve(EMPTY_SNAPSHOT),
+    };
+    const client = newClient({ clientId: CLIENT_ID, transport, storage: new MemoryStorage(), live: false });
+    put('first');
+    await client.sync();
+    const loaded = client.view();
+    expect(client.view()).toBe(loaded);
+    expect(client.rows('ticket').map((t) => t.title)).toEqual(['first']);
+
+    // A pull page changes the rows in place: the view follows.
+    put('second');
+    await client.sync();
+    expect(client.view()).not.toBe(loaded);
+    expect(
+      client
+        .rows('ticket')
+        .map((t) => t.title)
+        .sort(),
+    ).toEqual(['first', 'second']);
+
+    // So does the queue.
+    const synced = client.view();
+    await client.mutate('ticket.create', { id: ticketId(), siteId: SITE, title: 'third', description: '' });
+    expect(client.view()).not.toBe(synced);
+    expect(client.rows('ticket')).toHaveLength(3);
+  });
+
   it('keeps an optimistic ticket under the id the caller chose', async () => {
     const client = makeClient();
     const id = '44444444-4444-4444-8444-444444444444';

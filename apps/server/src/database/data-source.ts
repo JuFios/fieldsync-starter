@@ -12,10 +12,13 @@ export interface DataSourceSettings {
   applicationName: string;
   /** Overrides the migration list (tests). */
   migrations?: Array<new () => unknown>;
-  /** Timeouts of every connection of the pool, in ms (node-postgres connection parameters). */
+  /**
+   * Timeouts of every connection of the pool, in ms (node-postgres connection parameters). One left
+   * out keeps the database's default.
+   */
   sessionSettings?: {
     lock_timeout: number;
-    statement_timeout: number;
+    statement_timeout?: number;
     idle_in_transaction_session_timeout: number;
   };
 }

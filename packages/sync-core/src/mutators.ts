@@ -7,7 +7,7 @@ import type {
   Row,
   TicketStatus,
 } from './types';
-import { MAX_DESCRIPTION_LENGTH, MAX_PART_NAME_LENGTH, MAX_PART_QUANTITY, MAX_TITLE_LENGTH } from './types';
+import { isRowId, MAX_DESCRIPTION_LENGTH, MAX_PART_NAME_LENGTH, MAX_PART_QUANTITY, MAX_TITLE_LENGTH } from './types';
 
 /** A mutator refuses the mutation; the server records it, the client shows it. */
 export class MutationRejected extends Error {
@@ -93,9 +93,11 @@ export const ALLOWED_TRANSITIONS: Readonly<Record<TicketStatus, readonly TicketS
 
 /** The steps the state machine allows from `status`; none for a value that is not a status. */
 function stepsFrom(status: unknown): readonly TicketStatus[] {
-  return typeof status === 'string' && Object.hasOwn(ALLOWED_TRANSITIONS, status)
-    ? ALLOWED_TRANSITIONS[status as TicketStatus]
-    : [];
+  return isTicketStatus(status) ? ALLOWED_TRANSITIONS[status] : [];
+}
+
+function isTicketStatus(value: unknown): value is TicketStatus {
+  return typeof value === 'string' && Object.hasOwn(ALLOWED_TRANSITIONS, value);
 }
 
 /**
@@ -132,14 +134,8 @@ function optionalText(value: unknown, max: number, field: string): string {
   return cut.isWellFormed() ? cut : kept.slice(0, max - 1);
 }
 
-/**
- * A UUID in lower case, the form Postgres prints and crypto.randomUUID() makes. Only one spelling
- * is accepted because ids are also compared as text (a part's ticketId, the client's row keys).
- */
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-
 function uuid(value: unknown, field: string): string {
-  if (typeof value !== 'string' || !UUID.test(value)) {
+  if (!isRowId(value)) {
     throw new MutationRejected('BAD_ARGS', `${field} must be a UUID in lower case`);
   }
   return value;
@@ -275,6 +271,10 @@ export const MUTATORS: Record<MutatorName, MutatorDef> = {
     reads: (a) => [{ entity: 'ticket', id: a.id }],
     apply(tx, a) {
       uuids(a, 'id', 'siteId');
+      // Not repeated in the answer: the client's text may hold what no message can be stored with.
+      if (!isTicketStatus(a.to)) {
+        throw new MutationRejected('BAD_ARGS', `to must be one of ${Object.keys(ALLOWED_TRANSITIONS).join(', ')}`);
+      }
       const ticket = tx.get('ticket', a.id);
       if (!ticket) throw new MutationRejected('NOT_FOUND', 'Ticket no longer exists');
       // Someone made the same step first (or reached the same status another way): the ticket is
@@ -289,9 +289,9 @@ export const MUTATORS: Record<MutatorName, MutatorDef> = {
         });
       }
       if (!ALLOWED_TRANSITIONS[a.from].includes(a.to)) {
-        throw rejectWith('INVALID_TRANSITION', `${a.from} -> ${String(a.to)} is not allowed`, {
+        throw rejectWith('INVALID_TRANSITION', `${a.from} -> ${a.to} is not allowed`, {
           from: a.from,
-          to: String(a.to),
+          to: a.to,
           allowed: ALLOWED_TRANSITIONS[a.from],
         });
       }

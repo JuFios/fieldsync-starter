@@ -74,7 +74,7 @@ function client(transport: Transport, storage = new MemoryStorage()) {
 }
 
 describe('a sync under constant writes', () => {
-  it('installs a snapshot once its tail reaches the point of consistency, so loading ends (№2)', async () => {
+  it('installs a snapshot once its tail reaches the point of consistency, so loading ends', async () => {
     const server = new BusyServer();
     const c = client(server);
     await c.sync();
@@ -84,7 +84,7 @@ describe('a sync under constant writes', () => {
     expect(c.rows('ticket')).toHaveLength(1_000);
   });
 
-  it('ends a pull at the head of its first page instead of chasing the log (N-1)', async () => {
+  it('ends a pull at the head of its first page instead of chasing the log', async () => {
     const server = new BusyServer();
     const c = client(server);
     await c.sync();
@@ -121,7 +121,7 @@ describe('a mutation the server handled, under constant writes', () => {
   });
 });
 
-describe('a client restarted before its first state arrived (№5)', () => {
+describe('a client restarted before its first state arrived', () => {
   it('starts with a snapshot after the restart, not with the log from 0', async () => {
     const storage = new MemoryStorage();
     const pulls: number[] = [];

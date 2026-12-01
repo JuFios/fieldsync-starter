@@ -1,5 +1,5 @@
 import { QueryFailedError } from 'typeorm';
-import { ConfigError } from '../src/config';
+import { ConfigError } from '../src/config/config';
 import { describeStartupError } from '../src/startup-error';
 
 describe('describeStartupError', () => {

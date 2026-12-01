@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { asMutationId } from '@fieldsync/sync-core';
+import { asMutationId, EXPIRED_REJECTION_MESSAGE } from '@fieldsync/sync-core';
 import type { Mutation, PushResponse } from '@fieldsync/sync-core';
 import { firstOf, precondition } from '@fieldsync/test-kit';
-import { Clock } from '../../src/clock';
-import { GcService } from '../../src/gc.service';
+import { Clock } from '../../src/sync/clock';
+import { GcService } from '../../src/sync/gc.service';
 import type { TestUser } from '../support/fixtures';
 import { describeWithDb, useIntegration } from '../support/integration';
 import { rowsById, SyncClients } from '../support/sync-clients';
@@ -108,7 +108,7 @@ describeWithDb('retention of tombstones and mutation results', () => {
     expect(await tombstone(ticket)).toBe(1);
   });
 
-  it('answers a copy of a rejected mutation with its reason after the log retention, until its own ends', async () => {
+  it('answers a copy of a rejected mutation with its reason after the log retention, and with its code for good', async () => {
     const site = await ctx.fixtures.site();
     const tech = await ctx.fixtures.technician(site);
     const client = randomUUID();
@@ -124,9 +124,38 @@ describeWithDb('retention of tombstones and mutation results', () => {
     expect(within.body.results[0]).toMatchObject({ status: 'rejected', code: 'NOT_FOUND' });
 
     const run = await collectAfterDays(RESULT_RETENTION_DAYS + 1);
-    expect(run.results).toBeGreaterThanOrEqual(1);
+    expect(run.pruned).toBeGreaterThanOrEqual(1);
     const after = await push(tech, client, [bad]);
-    expect(after.body.results[0]).toEqual({ id: 1, status: 'duplicate' });
+    expect(after.body.results[0]).toEqual({
+      id: 1,
+      status: 'rejected',
+      code: 'NOT_FOUND',
+      message: EXPIRED_REJECTION_MESSAGE,
+    });
+    const { rows } = await ctx.db.query(
+      `SELECT status, code, message, details, sites FROM mutation_results WHERE client_id = $1`,
+      [client],
+    );
+    expect(rows).toEqual([{ status: 'rejected', code: 'NOT_FOUND', message: null, details: null, sites: null }]);
+
+    // A cleared rejection is not read again: the next run finds nothing of it to do.
+    const later = await collectAfterDays(RESULT_RETENTION_DAYS + 30);
+    expect(later.pruned).toBe(0);
+    expect((await push(tech, client, [bad])).body.results[0]).toMatchObject({ status: 'rejected', code: 'NOT_FOUND' });
+  });
+
+  it('removes the result of an applied mutation that changed nothing after the result retention', async () => {
+    const site = await ctx.fixtures.site();
+    const tech = await ctx.fixtures.technician(site);
+    const client = randomUUID();
+    // Deleting a ticket that does not exist changes nothing: applied, without a version.
+    const noop: Mutation = { id: asMutationId(1), name: 'ticket.delete', args: { id: randomUUID(), siteId: site } };
+    precondition(firstOf((await push(tech, client, [noop])).body.results).status === 'applied', 'not applied');
+
+    await collectAfterDays(RESULT_RETENTION_DAYS + 1);
+    const { rowCount } = await ctx.db.query(`SELECT 1 FROM mutation_results WHERE client_id = $1`, [client]);
+    expect(rowCount).toBe(0);
+    expect((await push(tech, client, [noop])).body.results[0]).toEqual({ id: 1, status: 'duplicate' });
   });
 
   it('removes the result of an applied mutation with the change it made', async () => {

@@ -57,9 +57,26 @@ export type ClientId = string & { readonly __brand: 'ClientId' };
 
 const LOWER_CASE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/**
+ * An RFC 9562 UUID (version 1 to 8, variant 10xx) in lower case, the form `crypto.randomUUID` makes.
+ * The ids of rows (tickets, parts, sites) take this form only: they are also compared as text (a
+ * part's `ticketId`, the client's row keys), so one spelling must name one row.
+ */
+const RFC_9562_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/** Whether a value is a UUID in lower case, of any version (the form PostgreSQL prints a `uuid` in). */
+export function isLowerCaseUuid(value: unknown): value is string {
+  return typeof value === 'string' && LOWER_CASE_UUID.test(value);
+}
+
+/** Whether a value is the id of a row: see {@link RFC_9562_UUID}. */
+export function isRowId(value: unknown): value is string {
+  return typeof value === 'string' && RFC_9562_UUID.test(value);
+}
+
 /** Whether a value is a client id, see {@link ClientId}. */
 export function isClientId(value: unknown): value is ClientId {
-  return typeof value === 'string' && LOWER_CASE_UUID.test(value);
+  return isLowerCaseUuid(value);
 }
 
 /** A client id from a string, see {@link isClientId}. Throws a RangeError otherwise. */
@@ -128,6 +145,13 @@ export type EditableTicketField = 'title' | 'description';
  */
 export const WITHHELD_REJECTION_MESSAGE =
   'This change was rejected; the reason is not shown because you no longer have access to its site';
+
+/**
+ * The message of a rejection whose reason the server no longer keeps: a copy of the mutation arrived
+ * after `MUTATION_RESULT_RETENTION_SECONDS`, when only the outcome and its code are kept. The code
+ * stays: the mutation was rejected, and the user learns that much however late the copy comes.
+ */
+export const EXPIRED_REJECTION_MESSAGE = 'This change was rejected; its reason is no longer kept on the server';
 
 /** A site the user can access, with its name (`GET /me`). */
 export interface SiteInfo {

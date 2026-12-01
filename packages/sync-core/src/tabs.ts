@@ -6,7 +6,7 @@
 
 /** What tabs tell each other; never data of the user (it is in the storage), never the token. */
 export type TabMessage =
-  /** A follower queued a mutation: the leader sends it. */
+  /** A tab queued a mutation: the others read the queue again, and the leader sends it. */
   | { kind: 'enqueued' }
   /** The leader stored a change of the state: followers read it again. */
   | { kind: 'changed' }

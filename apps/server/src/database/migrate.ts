@@ -3,23 +3,24 @@ import { Logger, Module, type DynamicModule } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
-import { ConfigError } from '../config';
-import { configModule } from '../config.module';
+import { ConfigError } from '../config/config';
+import { configModule } from '../config/config.module';
 import { parseMigrateCommand, type MigrateCommand, MIGRATE_USAGE } from './migrate-command';
 import { revertLastMigration, runMigrations } from './migrator';
 import { typeOrmOptions } from './typeorm';
 
 /**
  * The migration command's own module: the server's configuration (same variables, same validation)
- * and a DataSource of one connection. Migrations run one after another on it; the lock has a
- * connection of its own (see runMigrations).
+ * and a DataSource of one connection with the server's lock and idle-transaction timeouts but not
+ * its statement timeout (see typeOrmOptions).
+ * Migrations run one after another on it; the lock has a connection of its own (see runMigrations).
  */
 @Module({})
 class MigrationModule {
   static async forRoot(): Promise<DynamicModule> {
     return {
       module: MigrationModule,
-      imports: [await configModule(), TypeOrmModule.forRootAsync(typeOrmOptions('fieldsync-migrate', 1))],
+      imports: [await configModule(), TypeOrmModule.forRootAsync(typeOrmOptions('migrate'))],
     };
   }
 }

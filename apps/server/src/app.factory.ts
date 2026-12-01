@@ -7,10 +7,10 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module';
-import type { ServerConfig } from './config';
-import type { EnvOverride } from './config.module';
-import { REQUEST_ID_HEADER } from './logging';
-import { Metrics } from './metrics';
+import type { ServerConfig } from './config/config';
+import type { EnvOverride } from './config/config.module';
+import { REQUEST_ID_HEADER } from './common/logging';
+import { Metrics } from './observability/metrics';
 
 /** Where the OpenAPI description and Swagger UI are served when API_DOCS_ENABLED is true. */
 export const API_DOCS_PATH = 'docs';
@@ -68,7 +68,8 @@ export function configureApp(app: NestExpressApplication): NestExpressApplicatio
     const document = new DocumentBuilder()
       .setTitle('FieldSync API')
       .setDescription('Sync protocol of the offline-first field service platform')
-      .addBearerAuth({ type: 'http', scheme: 'bearer', description: 'Access token of the user' })
+      // addSecurity, not addBearerAuth: the latter marks the token as a JWT, and it is an opaque random value.
+      .addSecurity('bearer', { type: 'http', scheme: 'bearer', description: 'Access token of the user (opaque)' })
       .build();
     SwaggerModule.setup(API_DOCS_PATH, app, () => SwaggerModule.createDocument(app, document));
   }

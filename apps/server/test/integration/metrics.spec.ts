@@ -7,8 +7,8 @@ import {
   type PushResponse,
 } from '@fieldsync/sync-core';
 import { precondition } from '@fieldsync/test-kit';
-import { GcService } from '../../src/gc.service';
-import { MetricsServer } from '../../src/metrics';
+import { GcService } from '../../src/sync/gc.service';
+import { MetricsServer } from '../../src/observability/metrics';
 import type { TestUser } from '../support/fixtures';
 import { startApp } from '../support/app';
 import { describeWithDb, useIntegration } from '../support/integration';
@@ -137,6 +137,28 @@ describeWithDb('metrics', () => {
       stream.close();
     }
     expect(await eventually(async () => valueOf(await scrape(), 'fieldsync_streams_open') === 0, 2_000)).toBe(true);
+  });
+
+  it('times delivery to other clients only: the writer pulling its own change back is no delivery', async () => {
+    // From the head: earlier tests' changes were written by other clients, and would count.
+    const { rows } = await ctx.db.query<{ version: string }>(`SELECT version FROM log_head WHERE id = 1`);
+    const head = rows[0]?.version ?? '0';
+    const writer = randomUUID();
+    expect((await push(writer, [create(1)])).status).toBe(201);
+    const deliveries = async () => valueOf(await scrape(), 'fieldsync_change_delivery_seconds_count') ?? 0;
+    const pullAs = (clientId: string) =>
+      ctx.api.get<{ changes: unknown[] }>(`/sync/pull?cursor=${head}&clientId=${clientId}`, tech.token);
+
+    const before = await deliveries();
+    const own = await pullAs(writer);
+    expect(own.status).toBe(200);
+    expect(own.body.changes).toHaveLength(1);
+    expect(await deliveries()).toBe(before);
+
+    const other = await pullAs(randomUUID());
+    expect(other.status).toBe(200);
+    expect(other.body.changes).toHaveLength(1);
+    expect(await deliveries()).toBe(before + 1);
   });
 
   it('reports the size of the change log, which the GC reduces, and resets and snapshots', async () => {

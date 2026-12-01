@@ -1,20 +1,20 @@
 import { UnauthorizedException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { MutationRejected, rejectWith, type ReceivedMutation, asMutationId, asClientId } from '@fieldsync/sync-core';
-import { AccessService } from '../../src/access';
-import { Clock } from '../../src/clock';
-import { Db } from '../../src/db';
-import { ProblemException } from '../../src/problem';
-import { PushService } from '../../src/push.service';
-import { announceChanges } from '../../src/change-notifications';
-import { applyMutation, finishMutation, type LogEntry, type MutationRecord } from '../../src/server-tx';
-import { Metrics } from '../../src/metrics';
+import { AccessService } from '../../src/access/access';
+import { Clock } from '../../src/sync/clock';
+import { Db } from '../../src/database/db';
+import { ProblemException } from '../../src/common/problem';
+import { PushService } from '../../src/sync/push.service';
+import { announceChanges } from '../../src/notifications/change-notifications';
+import { applyMutation, finishMutation, type LogEntry, type MutationRecord } from '../../src/sync/server-tx';
+import { Metrics } from '../../src/observability/metrics';
 import { mockDb, result, testMetrics, type MockDb } from './support';
 
 // The mutation itself is applied by server-tx (tested on Postgres); here only the push loop matters.
-jest.mock('../../src/server-tx', () => ({ applyMutation: jest.fn(), finishMutation: jest.fn() }));
+jest.mock('../../src/sync/server-tx', () => ({ applyMutation: jest.fn(), finishMutation: jest.fn() }));
 // The announcement is one statement in the mutation's transaction (tested on Postgres).
-jest.mock('../../src/change-notifications', () => ({ announceChanges: jest.fn() }));
+jest.mock('../../src/notifications/change-notifications', () => ({ announceChanges: jest.fn() }));
 const apply = jest.mocked(applyMutation);
 const finish = jest.mocked(finishMutation);
 const announce = jest.mocked(announceChanges);

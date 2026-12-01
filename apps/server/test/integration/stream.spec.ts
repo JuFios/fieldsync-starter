@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Agent, request, type Server } from 'node:http';
 import { Logger } from '@nestjs/common';
 import { PROTOCOL_HEADER, PROTOCOL_VERSION, type PushResponse } from '@fieldsync/sync-core';
-import { StreamService } from '../../src/stream.service';
+import { StreamService } from '../../src/notifications/stream.service';
 import { startApp } from '../support/app';
 import { createTestDatabase, type TestDatabase } from '../support/database';
 import { Fixtures, type TestUser } from '../support/fixtures';
@@ -120,6 +120,52 @@ describeWithDb('GET /sync/stream', () => {
           for (const stream of opened) stream.close();
         }
         expect(await eventually(() => streams.count === 0, 5_000)).toBe(true);
+      } finally {
+        await server.close();
+      }
+    });
+
+    // Nest starts listening for the connection's close only once the handler has returned, and the
+    // guards before it look the token up in the database: a client that leaves meanwhile must not
+    // keep a stream, its place in the user's limit and two queries per heartbeat for good.
+    it('keeps no stream of a client that left while its token was being checked', async () => {
+      const server = await startApp(database.url, { DB_LOCK_TIMEOUT_MS: '15000' });
+      try {
+        const port = await listenOnLoopback(server.app);
+        const streams = server.app.get(StreamService);
+        const opening = jest.spyOn(streams, 'events');
+        const http = server.app.getHttpServer() as Server;
+        const connections = () => new Promise<number>((done) => http.getConnections((_e, n) => done(n)));
+        const holder = await pool.connect();
+        try {
+          // The token lookup waits for this lock, so the request is held inside the guards.
+          await holder.query('BEGIN');
+          await holder.query('LOCK TABLE users IN ACCESS EXCLUSIVE MODE');
+          const waiting = request({
+            host: '127.0.0.1',
+            port,
+            path: '/sync/stream',
+            headers: { ...auth(), [PROTOCOL_HEADER]: String(PROTOCOL_VERSION) },
+          });
+          waiting.on('error', () => undefined);
+          waiting.end();
+          const blocked = async () =>
+            (
+              await pool.query(
+                `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+              )
+            ).rowCount === 1;
+          expect(await eventually(blocked, 5_000)).toBe(true);
+          waiting.destroy();
+          expect(await eventually(async () => (await connections()) === 0, 2_000)).toBe(true);
+        } finally {
+          await holder.query('COMMIT');
+          holder.release();
+        }
+        // The guards pass and the handler runs for a connection that is already closed.
+        expect(await eventually(() => opening.mock.calls.length === 1, 5_000)).toBe(true);
+        expect(await eventually(() => streams.count > 0, 500)).toBe(false);
+        expect(streams.countOf(user.id)).toBe(0);
       } finally {
         await server.close();
       }

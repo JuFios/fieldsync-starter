@@ -1,5 +1,6 @@
-import { PULL_PAGE_SQL } from '../../src/pull.service';
-import { SNAPSHOT_FIRST_PAGE_SQL, SNAPSHOT_NEXT_PAGE_SQL } from '../../src/snapshot.service';
+import { EXPIRED_REASONS_SQL, EXPIRED_RESULTS_SQL } from '../../src/sync/gc.service';
+import { PULL_PAGE_SQL } from '../../src/sync/pull.service';
+import { SNAPSHOT_FIRST_PAGE_SQL, SNAPSHOT_NEXT_PAGE_SQL } from '../../src/sync/snapshot.service';
 import { describeWithDb, useIntegration } from '../support/integration';
 
 /** A plan node of EXPLAIN (FORMAT JSON), as far as these tests read it. */
@@ -19,13 +20,18 @@ const site = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0
 const SITES = 100;
 const LOG_ROWS = 200_000;
 const ENTITIES = 60_000;
+const KEPT_REJECTIONS = 200_000;
+const YOUNG_RESULTS = 50_000;
+const EXPIRING = 2_000;
+const CLIENT = '20000000-0000-4000-8000-000000000001';
 /** A site with live rows but no change in the log: the costliest pull without an index on the site. */
 const QUIET = site(999);
 
 /**
- * The indexes of the queries of pull, snapshot and access checks, on a database big enough that a
- * sequential scan is not the cheapest plan for them (on a small database it often is, and rightly):
- * 200 000 log entries over 100 sites, 60 000 entities, 10 000 users. After ANALYZE, EXPLAIN (FORMAT
+ * The indexes of the queries of pull, snapshot, access checks and the expiry of mutation results, on a
+ * database big enough that a sequential scan is not the cheapest plan for them (on a small database
+ * it often is, and rightly): 200 000 log entries over 100 sites, 60 000 entities, 10 000 users,
+ * 252 000 mutation results. After ANALYZE, EXPLAIN (FORMAT
  * JSON) of each query, with the parameters the server passes, must name the index it is meant to
  * use. The timings behind the choice of these indexes are in the README (Indexes).
  */
@@ -56,6 +62,19 @@ describeWithDb('indexes of the access-control queries', () => {
              'ticket', gen_random_uuid(), 'put', jsonb_build_object('title', 't' || v), now()
         FROM generate_series(1, ${LOG_ROWS}) v;
       UPDATE log_head SET version = ${LOG_ROWS};
+      INSERT INTO clients (client_id, user_id, last_mutation_id)
+      VALUES ('${CLIENT}', '10000000-0000-4000-8000-000000000001', ${KEPT_REJECTIONS + YOUNG_RESULTS + EXPIRING});
+      -- Rejections whose reason the GC cleared long ago: kept for good, only ever more of them.
+      INSERT INTO mutation_results (client_id, mutation_id, status, code, created_at)
+      SELECT '${CLIENT}', m, 'rejected', 'NOT_FOUND', now() - interval '90 days' - m * interval '1 second'
+        FROM generate_series(1, ${KEPT_REJECTIONS}) m;
+      -- Within the retention, and a few just past it: half rejections, half mutations that changed nothing.
+      INSERT INTO mutation_results (client_id, mutation_id, status, code, message, created_at)
+      SELECT '${CLIENT}', m, CASE WHEN m % 2 = 0 THEN 'rejected' ELSE 'applied' END,
+             CASE WHEN m % 2 = 0 THEN 'NOT_FOUND' END, CASE WHEN m % 2 = 0 THEN 'reason' END,
+             CASE WHEN m > ${KEPT_REJECTIONS + YOUNG_RESULTS} THEN now() - interval '30 days' ELSE now() END
+               - m * interval '1 millisecond'
+        FROM generate_series(${KEPT_REJECTIONS + 1}, ${KEPT_REJECTIONS + YOUNG_RESULTS + EXPIRING}) m;
       ANALYZE;
     `);
   }, 120_000);
@@ -104,6 +123,15 @@ describeWithDb('indexes of the access-control queries', () => {
     for (const nodes of [first, next]) {
       expect(seqScans(nodes)).toEqual([]);
       expect(indexes(nodes).some((n) => n === 'entities_snapshot_idx' || n === 'entities_site_idx')).toBe(true);
+    }
+  });
+
+  it('picks expired results and reasons through the partial index, not the kept rejections', async () => {
+    const cutoff = new Date(Date.now() - 14 * 86_400_000);
+    for (const sql of [EXPIRED_RESULTS_SQL, EXPIRED_REASONS_SQL]) {
+      const nodes = await plan(sql, [cutoff, 5000]);
+      expect(seqScans(nodes)).toEqual([]);
+      expect(indexes(nodes)).toContain('mutation_results_expiring_idx');
     }
   });
 

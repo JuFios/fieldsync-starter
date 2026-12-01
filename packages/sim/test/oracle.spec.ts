@@ -1,5 +1,13 @@
 import type { Row } from '@fieldsync/sync-core';
-import { canonicalJson, compareWithServer, lostEdits, ticketFieldWrite } from '../src/oracle';
+import {
+  canonicalJson,
+  compareWithServer,
+  lostEdits,
+  partQuantityWrite,
+  rejectionMismatches,
+  ticketFieldWrite,
+  wrongQuantities,
+} from '../src/oracle';
 import { convergenceViolations } from '../src/simulation';
 import type { StoredRow } from '../src/types';
 
@@ -177,5 +185,57 @@ describe('lostEdits', () => {
     expect(lostEdits([wrong], writes, new Set(['t1']))).toEqual([]);
     expect(lostEdits([], writes)).toEqual([]);
     expect(lostEdits([wrong], [])).toEqual([]);
+  });
+});
+
+describe('wrongQuantities', () => {
+  const part = (quantity: number): StoredRow => ({
+    entity: 'part',
+    id: 'p1',
+    siteId: 's1',
+    data: { id: 'p1', quantity },
+  });
+  const writes = [
+    partQuantityWrite('part.add', { id: 'p1', ticketId: 't1', name: 'Seal', quantity: 2 }),
+    partQuantityWrite('part.adjust', { id: 'p1', siteId: 's1', delta: 3 }),
+    partQuantityWrite('part.adjust', { id: 'p1', siteId: 's1', delta: -1 }),
+  ].flatMap((w) => (w ? [w] : []));
+
+  it('accepts a part holding its added quantity plus every applied adjustment', () => {
+    expect(wrongQuantities([part(4)], writes)).toEqual([]);
+  });
+
+  it('reports an adjustment applied twice, or one that was lost', () => {
+    expect(wrongQuantities([part(7)], writes)).toEqual(['part/p1.quantity: stored 7, applied writes give 4']);
+    expect(wrongQuantities([part(1)], writes)).toEqual(['part/p1.quantity: stored 1, applied writes give 4']);
+  });
+
+  it('skips parts with an adjustment of unknown outcome, deleted parts and parts nobody added', () => {
+    expect(wrongQuantities([part(7)], writes, new Set(['p1']))).toEqual([]);
+    expect(wrongQuantities([], writes)).toEqual([]);
+    expect(wrongQuantities([part(7)], [{ part: 'p1', add: 1 }])).toEqual([]);
+  });
+
+  it('ignores mutations that change no quantity', () => {
+    expect(partQuantityWrite('ticket.update', { id: 'p1', title: 'Pump' })).toBeUndefined();
+    expect(partQuantityWrite('part.adjust', { siteId: 's1', delta: 1 })).toBeUndefined();
+  });
+});
+
+describe('rejectionMismatches', () => {
+  it('accepts a client that keeps every rejection with its code', () => {
+    expect(rejectionMismatches(new Map([[3, 'NOT_FOUND']]), new Map([[3, 'NOT_FOUND']]))).toEqual([]);
+  });
+
+  it('reports a rejection the client lacks, keeps with another code, or that the server never made', () => {
+    expect(rejectionMismatches(new Map([[3, 'NOT_FOUND']]), new Map())).toEqual([
+      'mutation 3: rejected NOT_FOUND, not kept by the client',
+    ]);
+    expect(rejectionMismatches(new Map([[3, 'NOT_FOUND']]), new Map([[3, 'BAD_ARGS']]))).toEqual([
+      'mutation 3: rejected NOT_FOUND, the client keeps BAD_ARGS',
+    ]);
+    expect(rejectionMismatches(new Map(), new Map([[4, 'BAD_ARGS']]))).toEqual([
+      'mutation 4: the client keeps BAD_ARGS, the server never rejected it',
+    ]);
   });
 });

@@ -1,3 +1,4 @@
+import { RejectionAlreadyResolved } from './errors';
 import {
   asMutationId,
   type ClientId,
@@ -99,7 +100,9 @@ export interface NewMutation {
   queuedAt: string;
   /**
    * The `seq` of a kept rejection this mutation acts on (the user's answer to it): the rejection is
-   * removed in the same transaction, so an answer is queued once, whatever reloads in between.
+   * removed in the same transaction, so an answer is queued once, whatever reloads in between. A
+   * rejection that is no longer kept (answered or dismissed, perhaps in another tab) is answered
+   * with {@link RejectionAlreadyResolved}, and nothing is queued.
    */
   resolves?: number;
 }
@@ -152,7 +155,8 @@ export interface SyncStorage {
   ensureClientId(candidate: ClientId): Promise<ClientId>;
   /**
    * Gives the mutation the next id and queue position and stores it, in one transaction: two tabs on
-   * one storage never give two mutations the same id.
+   * one storage never give two mutations the same id. Rejects with {@link RejectionAlreadyResolved},
+   * writing nothing, when the rejection it `resolves` is no longer kept.
    */
   enqueue(entry: NewMutation): Promise<StoredMutation>;
   commit(change: StateChange): Promise<void>;
@@ -249,6 +253,9 @@ export class MemoryStorage implements SyncStorage {
   }
 
   enqueue(entry: NewMutation): Promise<StoredMutation> {
+    if (entry.resolves !== undefined && !this.rejections.some((r) => r.seq === entry.resolves)) {
+      return Promise.reject(new RejectionAlreadyResolved(entry.resolves));
+    }
     this.seq += 1;
     const stored: StoredMutation = {
       seq: this.seq,
