@@ -7,6 +7,7 @@ import { Worker } from 'node:worker_threads';
 import type { StoredRow } from '@fieldsync/sim';
 import type { EntityName, Row } from '@fieldsync/sync-core';
 import { Client, Pool } from 'pg';
+import { Fixtures } from '../support/fixtures';
 import { counterBy, gauge, histogramQuantiles } from './prometheus';
 import {
   prng,
@@ -19,6 +20,7 @@ import {
   type ThreadSetup,
 } from './protocol';
 import { migrate, ServerProcess } from './servers';
+import { checkCrossInstanceSse } from './sse';
 
 export interface LoadOptions {
   /** Simulated clients (at least 200, task 6). */
@@ -365,9 +367,13 @@ export async function runLoad(options: LoadOptions, say: (line: string) => void)
     // the servers and drops the database.
     disconnections.catch(() => undefined);
 
-    // Midway, the database ends both instances' listening sessions; later, instance b dies in the
-    // middle of its pushes and is started again.
-    await sleep(options.durationMs * 0.4);
+    // Check notification-driven delivery while the workers act, before a listener reconnect can
+    // send an unrelated catch-up poke. Later, instance b dies in the middle of its pushes.
+    const [sseProblems] = await Promise.all([
+      checkCrossInstanceSse({ a: a.url, b: b.url }, new Fixtures(pool)),
+      sleep(options.durationMs * 0.4),
+    ]);
+    if (sseProblems.length === 0) say('SSE delivered a probe across instances in both directions');
     const listenerLostAt = Date.now();
     const terminated = await pool.query(
       `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
@@ -446,7 +452,7 @@ export async function runLoad(options: LoadOptions, say: (line: string) => void)
 
     const report: LoadReport = {
       passed: false,
-      problems: [],
+      problems: sseProblems,
       setup: {
         clients: options.clients,
         users: userCount,

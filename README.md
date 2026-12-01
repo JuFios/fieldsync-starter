@@ -2196,9 +2196,15 @@ Failures, on a schedule the seed fixes:
 - at 60 %, instance b is **killed with SIGKILL** in the middle of its pushes and started again on the
   same ports after 2 s.
 
-Then the actions stop, every client comes back online, and the run checks **convergence** with the
-simulation's oracle: every client must hold exactly the server's rows of its user's sites, with an
-empty queue. It fails on divergence and on any 5xx or failed connection outside the window of the
+While the clients are acting, before terminating the listening sessions, two additional readers
+check **SSE delivery** in both directions between the instances. Each uses a separate site and waits
+on its original stream after its first sync. A push to the other instance must make it receive a
+poke and pull the probe ticket. A failed probe fails the run. The probe requests contribute to the
+server-side metrics.
+
+Then the actions stop, every load client comes back online, and the run checks **convergence** with
+the simulation's oracle: every client must hold exactly the server's rows of its user's sites, with
+an empty queue. It fails on divergence and on any 5xx or failed connection outside the window of the
 killed instance (from the kill to 5 s after its restart): what is wrong on any machine. Latency is
 reported, not asserted (see below why).
 

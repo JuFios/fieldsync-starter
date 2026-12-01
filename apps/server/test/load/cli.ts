@@ -6,7 +6,7 @@ import type { LoadReport } from './run';
 
 /**
  * Profiles: `full` for the numbers of the README, `smoke` for CI. Both fail only on what is wrong
- * whatever the machine (divergence, 5xx, failed connections); latency is reported.
+ * whatever the machine (missing SSE delivery, divergence, 5xx, failed connections); latency is reported.
  */
 const PROFILES = {
   full: { clients: 250, durationMs: 120_000 },
@@ -25,7 +25,7 @@ function integer(min: number, what: string): (value: string) => number {
 const program = new Command('load')
   .description(
     'Load scenario: simulated sync clients against two server instances on one Postgres database, with ' +
-      'disconnections, lost listening connections and a killed instance; checks that every client converges.',
+      'disconnections, lost listening connections and a killed instance; checks SSE delivery and convergence.',
   )
   .addOption(
     new Option('--profile <name>', 'full (README numbers) or smoke (CI)').choices(['full', 'smoke']).default('full'),
