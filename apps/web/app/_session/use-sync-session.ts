@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { deleteSyncDatabases, sessionAfter, type Session, type SyncClient } from '@fieldsync/sync-core';
+import { databaseOf, deleteSyncDatabases, sessionAfter, type Session, type SyncClient } from '@fieldsync/sync-core';
 import type { RenewOutcome } from '../_lib/sync-context';
 import { sessions } from './browser';
 import { openClient, type Opened, type Problem } from './open-client';
@@ -55,20 +55,40 @@ export function useSyncSession(): SyncSession {
     return () => window.removeEventListener('storage', onStorage);
   }, [session]);
 
-  // Another tab signed the user in again with a new token into the database this tab has open (see
-  // `renew`): this tab goes on with it too. Taken up once the token changed: a renewal always changes
-  // it and writes it last, so a read between the other tab's writes (a new id, the old token) is not
-  // taken for the renewed session, which would reopen the database with a token the server refuses.
+  // Another tab signed the user in again with a new token into the database of this tab's session (see
+  // `renew`): this tab goes on with it too. Matched by the session's database name, not by the database
+  // this tab has open: one still opening (or blocked by another tab) would miss the renewal for good,
+  // and then neither sign in again nor sign out, since both see the session changed. Taken up once the
+  // token changed: a renewal always changes it and writes it last, so a read between the other tab's
+  // writes (a new id, the old token) is not taken for the renewed session, which would reopen the
+  // database with a token the server refuses. Checked once on start too, for a renewal written before
+  // the listener was added.
   useEffect(() => {
     if (!session) return;
+    let stopped = false;
+    const database = databaseOf(session);
+    const check = () => {
+      void database.then(
+        (name) => {
+          if (stopped) return;
+          const stored = sessions().current();
+          if (stored?.database === undefined || stored.database !== name) return;
+          if (stored.token !== session.token) setSession(stored);
+        },
+        // The name cannot be made without Web Crypto; opening the database fails the same way and
+        // reports it (see `openClient`).
+        () => undefined,
+      );
+    };
     const onStorage = (event: StorageEvent) => {
-      if (event.storageArea !== localStorage) return;
-      const stored = sessions().current();
-      if (stored?.database === undefined || stored.database !== opened.current?.name) return;
-      if (stored.token !== session.token) setSession(stored);
+      if (event.storageArea === localStorage) check();
     };
     window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
+    check();
+    return () => {
+      stopped = true;
+      window.removeEventListener('storage', onStorage);
+    };
   }, [session]);
 
   useEffect(() => {
