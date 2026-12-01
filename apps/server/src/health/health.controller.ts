@@ -1,5 +1,12 @@
 import { Controller, Get, Res, ServiceUnavailableException } from '@nestjs/common';
-import { ApiOkResponse, ApiOperation, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
+import {
+  ApiExtraModels,
+  ApiOkResponse,
+  ApiOperation,
+  ApiServiceUnavailableResponse,
+  ApiTags,
+  ApiTooManyRequestsResponse,
+} from '@nestjs/swagger';
 import {
   HealthCheck,
   HealthCheckService,
@@ -13,6 +20,7 @@ import { DataSource } from 'typeorm';
 import { ChangeListener } from '../notifications/change-listener.service';
 import { pendingMigrations } from '../database/migrator';
 import { HttpShutdownService } from './http-shutdown.service';
+import { answerHeaders, ProblemDto, problemResponse } from '../common/api-docs';
 import { Public } from '../common/public.decorator';
 import { StreamService } from '../notifications/stream.service';
 
@@ -28,12 +36,49 @@ function within<T>(ms: number, work: Promise<T>): Promise<T> {
   return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
 }
 
-const RESULT_EXAMPLE = {
-  status: 'ok',
-  info: { database: { status: 'up' }, migrations: { status: 'up' }, listener: { status: 'up' } },
-  error: {},
-  details: { database: { status: 'up' }, migrations: { status: 'up' }, listener: { status: 'up' } },
+/** A check's result in a terminus answer: `up` or `down`, with facts of the check. */
+const CHECK_RESULTS = {
+  type: 'object',
+  additionalProperties: {
+    type: 'object',
+    properties: { status: { type: 'string', enum: ['up', 'down'] } },
+    required: ['status'],
+    additionalProperties: true,
+  },
 };
+
+/** The answer of a terminus health check (`HealthCheckResult`). */
+const RESULT_SCHEMA = {
+  type: 'object',
+  properties: {
+    status: { type: 'string', enum: ['ok', 'error', 'shutting_down'] },
+    info: { ...CHECK_RESULTS, description: 'The checks that are up.' },
+    error: { ...CHECK_RESULTS, description: 'The checks that are down.' },
+    details: { ...CHECK_RESULTS, description: 'Every check.' },
+  },
+  required: ['status', 'info', 'error', 'details'],
+};
+
+const UP = { status: 'up' };
+const READY_EXAMPLE = {
+  status: 'ok',
+  info: { database: UP, migrations: UP, listener: UP, shutdown: UP },
+  error: {},
+  details: { database: UP, migrations: UP, listener: UP, shutdown: UP },
+};
+const NOT_READY_EXAMPLE = {
+  status: 'error',
+  info: { database: UP, migrations: UP, shutdown: UP },
+  error: { listener: { status: 'down' } },
+  details: { database: UP, migrations: UP, listener: { status: 'down' }, shutdown: UP },
+};
+
+/**
+ * `@HealthCheck` without its own OpenAPI answers: terminus would document every check route with a
+ * generic example (a `database` check on liveness, a `redis` check in the 503), replacing the routes'
+ * own. `noCache` must be named, since an options object replaces the defaults.
+ */
+const HEALTH_CHECK = { noCache: true, swaggerDocumentation: false } as const;
 
 /**
  * Health of the server (`@nestjs/terminus`), on the API's port without a token: an orchestrator or a
@@ -41,6 +86,13 @@ const RESULT_EXAMPLE = {
  * is public); the reasons are in the log and the metrics.
  */
 @ApiTags('health')
+@ApiExtraModels(ProblemDto)
+// Health routes take no token, but the per-address request limit counts them too.
+@ApiTooManyRequestsResponse(
+  problemResponse('The address is over its request limit (TOO_MANY_REQUESTS): retry after Retry-After.', {
+    retryAfter: true,
+  }),
+)
 @Public()
 @Controller('health')
 export class HealthController {
@@ -63,13 +115,14 @@ export class HealthController {
       properties: { status: { type: 'string', enum: ['ok'] }, streams: { type: 'integer', minimum: 0 } },
       required: ['status', 'streams'],
     },
+    headers: answerHeaders(),
   })
   check() {
     return { status: 'ok', streams: this.streams.count };
   }
 
   @Get('live')
-  @HealthCheck()
+  @HealthCheck(HEALTH_CHECK)
   @ApiOperation({
     summary: 'Liveness: the process answers',
     description:
@@ -78,23 +131,30 @@ export class HealthController {
   })
   @ApiOkResponse({
     description: 'The process answers.',
-    schema: { example: { status: 'ok', info: {}, error: {}, details: {} } },
+    headers: answerHeaders({ noStore: true }),
+    schema: { ...RESULT_SCHEMA, example: { status: 'ok', info: {}, error: {}, details: {} } },
   })
   live(): Promise<HealthCheckResult> {
     return this.health.check([]);
   }
 
   @Get('ready')
-  @HealthCheck()
+  @HealthCheck(HEALTH_CHECK)
   @ApiOperation({
     summary: 'Readiness: the server can serve sync requests and poke its streams',
     description:
       'Up when the database answers within a second, its schema has no pending migration, the connection that ' +
       'listens for changes is open (without it, streams here are not poked) and the server is not shutting down.',
   })
-  @ApiOkResponse({ description: 'Ready.', schema: { example: RESULT_EXAMPLE } })
+  @ApiOkResponse({
+    description: 'Ready.',
+    headers: answerHeaders({ noStore: true }),
+    schema: { ...RESULT_SCHEMA, example: READY_EXAMPLE },
+  })
   @ApiServiceUnavailableResponse({
     description: 'Not ready; `error` names the failed checks (database, migrations, listener, shutdown).',
+    headers: answerHeaders({ noStore: true }),
+    schema: { ...RESULT_SCHEMA, example: NOT_READY_EXAMPLE },
   })
   async ready(@Res({ passthrough: true }) res: Response): Promise<HealthCheckResult> {
     try {

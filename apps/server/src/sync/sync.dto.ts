@@ -1,5 +1,5 @@
 import { applyDecorators } from '@nestjs/common';
-import { ApiProperty, ApiPropertyOptional, getSchemaPath, type ApiResponseOptions } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type, type TransformFnParams } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -27,7 +27,6 @@ import {
   type ClientId,
   type ReceivedMutation,
 } from '@fieldsync/sync-core';
-import { PROBLEM_CODES, PROBLEM_JSON } from '../common/problem';
 import { IntegerIn } from '../common/validation';
 
 /** Most changes one pull returns. */
@@ -356,6 +355,8 @@ export class SnapshotPageDto {
       id: { type: 'string', format: 'uuid' },
     },
     required: ['siteId', 'entity', 'id'],
+    // An array `required` names the nested object's keys and would leave `next` itself optional.
+    selfRequired: true,
     description:
       'Key of the last row; pass it as afterSite, afterEntity, afterId for the next page. Null on the last page.',
   })
@@ -400,36 +401,4 @@ export class RetiredClientDto {
       'The last mutation id the server handled under the retired id; final, since nothing more is applied under it.',
   })
   lastMutationId!: number;
-}
-
-export class ProblemDto {
-  @ApiProperty({ example: 'about:blank' })
-  type!: string;
-
-  @ApiProperty({ example: 'Conflict' })
-  title!: string;
-
-  @ApiProperty({ type: 'integer', example: 409 })
-  status!: number;
-
-  @ApiProperty({ example: 'Mutation 3 does not follow the last applied one; expected 2' })
-  detail!: string;
-
-  @ApiProperty({ enum: PROBLEM_CODES })
-  code!: string;
-
-  @ApiPropertyOptional({ type: 'object', additionalProperties: true, example: { expected: 2 } })
-  details?: Record<string, unknown>;
-
-  @ApiPropertyOptional({ type: [String], description: 'One message per invalid field (400).' })
-  errors?: string[];
-}
-
-/**
- * An error answer for the OpenAPI description: a problem document (RFC 9457) under its own media type,
- * `application/problem+json`, which is what the error filter sends. The controller declares
- * ProblemDto with `@ApiExtraModels`, since a schema named only by `getSchemaPath` is not collected.
- */
-export function problemResponse(description: string): ApiResponseOptions {
-  return { description, content: { [PROBLEM_JSON]: { schema: { $ref: getSchemaPath(ProblemDto) } } } };
 }
