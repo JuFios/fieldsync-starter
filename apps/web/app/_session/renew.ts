@@ -9,8 +9,11 @@ import type { RenewOutcome } from '../_lib/sync-context';
 import { API, sessions } from './browser';
 import type { Opened } from './open-client';
 
-/** A token a request can carry in its `Authorization` header. */
-const SENDABLE_TOKEN = /^[\x21-\x7e]+$/;
+/**
+ * A token a request can carry in its `Authorization` header: a header value is a byte string without
+ * NUL, CR or LF (Fetch Standard, "header value"), which `fetch` refuses to send otherwise.
+ */
+const SENDABLE_TOKEN = /^[^\0\r\n\u0100-\uffff]+$/;
 
 /** What a failed check of the token tells the user: the server's answer, or that none came. */
 function outcomeOf(err: unknown): Exclude<RenewOutcome, 'renewed'> {
@@ -37,8 +40,7 @@ export async function renewSession(
 ): Promise<Exclude<RenewOutcome, 'renewed'> | Session> {
   const known = current.client.profile;
   if (known === null) return 'unknown-user';
-  // A header carries visible ASCII only (fetch refuses anything else before sending): such a token
-  // cannot be anyone's, and would otherwise look like a failed connection.
+  // A token no header can carry cannot be anyone's, and fetch would refuse it like a failed connection.
   if (!SENDABLE_TOKEN.test(token)) return 'refused';
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), DEFAULT_REQUEST_TIMEOUT_MS);

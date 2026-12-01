@@ -70,8 +70,17 @@ describe('signing in again with a new token', () => {
     const session = sessions().signIn('old-token');
     const fetch = answer(200, { id: USER, role: 'technician', sites: [] });
     await expect(renewSession('токен', opened(), session, () => true)).resolves.toBe('refused');
-    await expect(renewSession('new token', opened(), session, () => true)).resolves.toBe('refused');
+    await expect(renewSession('new\ntoken', opened(), session, () => true)).resolves.toBe('refused');
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('checks a token any header can carry, with spaces or Latin-1 letters too', async () => {
+    const session = sessions().signIn('old-token');
+    const fetch = answer(401, { code: 'UNAUTHORIZED', detail: 'refused' });
+    for (const token of ['new token', 'café-token']) {
+      await expect(renewSession(token, opened(), session, () => true)).resolves.toBe('refused');
+    }
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it('refuses a token of another user, and a database that never learned its user', async () => {
