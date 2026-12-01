@@ -24,6 +24,7 @@ import {
   type StateChange,
   type StoredMutation,
   type StoredRejection,
+  type StoredState,
   type SyncStorage,
   type UpdateRequired,
 } from './storage';
@@ -319,6 +320,11 @@ export class SyncClient {
   private profileFailed: { sites: string; retryAt: number } | undefined;
   private lastError: SyncError | undefined;
   private changeCount = 0;
+  /**
+   * Changes this tab made to the queue or the rejections in memory after storing them (see
+   * `readFresh`): a read that started before such a write may not hold it.
+   */
+  private ownQueueWrites = 0;
   private retryTimer: TimerHandle | undefined;
   /**
    * Until when (on the client's clock) the server asked for no request (429 or 503 with
@@ -450,8 +456,15 @@ export class SyncClient {
    * Reads the stored state again (another tab changed it). The rows and the cursor are only reread
    * when another tab may have written them, that is when this one does not lead.
    */
-  private async reloadState(everything: boolean): Promise<void> {
-    const state = everything ? await this.storage.load() : { ...(await this.storage.loadQueue()), meta: undefined };
+  private reloadState(everything: boolean): Promise<void> {
+    return this.readFresh(
+      async () => (everything ? this.storage.load() : { ...(await this.storage.loadQueue()), meta: undefined }),
+      (state) => this.applyState(state),
+    );
+  }
+
+  /** Takes the stored state, or only the queue and the rejections (`meta` undefined), as this tab's own. */
+  private applyState(state: StoredState | (Pick<StoredState, 'pending' | 'rejections'> & { meta: undefined })): void {
     if (this.disposed) return;
     if (state.meta) {
       this.id = state.meta.clientId ?? this.id;
@@ -473,16 +486,39 @@ export class SyncClient {
     this.emit();
   }
 
-  /** The queue and the rejections as stored (other tabs add to them). */
-  private async readQueue(): Promise<Awaited<ReturnType<SyncStorage['loadQueue']>>> {
-    let stored: Awaited<ReturnType<SyncStorage['loadQueue']>>;
-    try {
-      stored = await this.storage.loadQueue();
-    } catch (err) {
-      throw new StorageFailure(err);
+  /**
+   * Reads stored state and hands it to `apply` in the same step as it checks that this tab stored no
+   * change of the queue or the rejections, and applied it in memory, while the read was under way;
+   * otherwise it reads again. Such a read may have started before that write, and taking it would
+   * undo the change in memory (a queued mutation that is neither shown nor sent, an answered
+   * rejection shown again) until the next read.
+   */
+  private async readFresh<T, R>(read: () => Promise<T>, apply: (state: T) => R): Promise<R> {
+    for (;;) {
+      const writes = this.ownQueueWrites;
+      const state = await read();
+      if (writes === this.ownQueueWrites) return apply(state);
     }
-    if (this.disposed) throw new ClientDisposed();
-    return stored;
+  }
+
+  /**
+   * The queue and the rejections as stored (other tabs add to them), handed to `apply` as
+   * {@link readFresh} does. Rejects with {@link StorageFailure} when the queue cannot be read.
+   */
+  private readQueue<R>(apply: (stored: Pick<StoredState, 'pending' | 'rejections'>) => R): Promise<R> {
+    return this.readFresh(
+      async () => {
+        try {
+          return await this.storage.loadQueue();
+        } catch (err) {
+          throw new StorageFailure(err);
+        }
+      },
+      (stored) => {
+        if (this.disposed) throw new ClientDisposed();
+        return apply(stored);
+      },
+    );
   }
 
   private async onTabMessage(message: TabMessage): Promise<void> {
@@ -526,8 +562,7 @@ export class SyncClient {
   async unsyncedCount(): Promise<number> {
     await this.ready;
     if (this.broken) throw this.broken;
-    const { pending } = await this.readQueue();
-    return pending.filter(isUnsent).length;
+    return this.readQueue(({ pending }) => pending.filter(isUnsent).length);
   }
 
   /**
@@ -619,6 +654,7 @@ export class SyncClient {
       if (err instanceof RejectionAlreadyResolved) {
         // Answered or dismissed elsewhere: this tab stops showing it too. The storage wrote nothing.
         if (!this.disposed && this.rejected.all.some((r) => r.seq === err.seq)) {
+          this.ownQueueWrites += 1;
           this.rejected.remove(err.seq);
           this.emit();
         }
@@ -630,6 +666,7 @@ export class SyncClient {
       throw failure;
     }
     if (this.disposed) return;
+    this.ownQueueWrites += 1;
     // A read of the queue since may already hold it.
     if (!this.pending.some((q) => q.seq === queued.seq)) this.pending = [...this.pending, queued];
     if (options.resolves !== undefined) this.rejected.remove(options.resolves);
@@ -645,6 +682,7 @@ export class SyncClient {
     await this.ready;
     if (this.rejected.all.length === 0) return;
     await this.commit({ rejections: { clear: true } });
+    this.ownQueueWrites += 1;
     this.rejected.clear();
     this.emit();
   }
@@ -654,6 +692,7 @@ export class SyncClient {
     await this.ready;
     if (this.broken) throw this.broken;
     await this.commit({ rejections: { delete: [seq] } });
+    this.ownQueueWrites += 1;
     this.rejected.remove(seq);
     this.emit();
   }
@@ -995,15 +1034,14 @@ export class SyncClient {
     // The queue as stored: other tabs of the user add to it (see `tabs`), and a push must send every
     // mutation up to the last one it sends, or the server sees a gap. The batch is taken in the same
     // step as the read, with no await between, so no mutation queued meanwhile slips into it.
-    const stored = await this.readQueue();
-    this.pending = stored.pending;
-    this.rejected.replace(stored.rejections);
-    const required = requiredByQueue(this.pending);
-    if (required) {
+    const batch = await this.readQueue((stored) => {
+      this.pending = stored.pending;
+      this.rejected.replace(stored.rejections);
+      const required = requiredByQueue(this.pending);
+      if (!required) return this.nextBatch();
       this.stopForUpdate(required);
-      return;
-    }
-    const batch = this.nextBatch();
+      return [];
+    });
     if (batch.length === 0) return;
     const clientId = this.loadedClientId();
     const resp = await this.request((init) =>
@@ -1070,7 +1108,7 @@ export class SyncClient {
     this.emit();
     // Read back for the `seq` the storage gave each (last: the state above is stored and shown).
     if (rejections.length > 0) {
-      this.rejected.replace((await this.readQueue()).rejections);
+      await this.readQueue((stored) => this.rejected.replace(stored.rejections));
       this.emit();
     }
   }
@@ -1136,8 +1174,8 @@ export class SyncClient {
   private async withholdRejections(live: readonly string[]): Promise<{ update: StoredRejection[]; lost: Set<string> }> {
     const lost = lostSites(this.sites, this.base, live);
     if (lost.size === 0) return { update: [], lost };
-    const { rejections } = await this.readQueue();
-    return { update: RejectionBook.withholding(rejections, this.base, lost), lost };
+    const update = await this.readQueue(({ rejections }) => RejectionBook.withholding(rejections, this.base, lost));
+    return { update, lost };
   }
 
   /**
