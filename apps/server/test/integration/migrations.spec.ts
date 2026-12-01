@@ -1,13 +1,16 @@
 import { Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from 'pg';
-import { DataSource, type MigrationInterface, type QueryRunner } from 'typeorm';
+import { DataSource, type DataSourceOptions, type MigrationInterface, type QueryRunner } from 'typeorm';
+import { validate } from '../../src/config/config';
 import { createDataSource, MIGRATIONS_TABLE } from '../../src/database/data-source';
 import { MIGRATIONS } from '../../src/database/migrations';
 import { InitialSchema1795564800000 } from '../../src/database/migrations/1795564800000-initial-schema';
 import { MIGRATION_LOCK_KEY, pendingMigrations, revertLastMigration, runMigrations } from '../../src/database/migrator';
+import { typeOrmOptions } from '../../src/database/typeorm';
 import { createTestDatabase, type TestDatabase } from '../support/database';
 import { describeWithDb } from '../support/integration';
 import { firstOf } from '@fieldsync/test-kit';
@@ -306,6 +309,33 @@ describeWithDb('database migrations', () => {
 
     await expect(run).resolves.toEqual([INITIAL, 'SlowTable9999999999998']);
     expect(warnings).toEqual([expect.stringContaining('The migration lock was lost during the run')]);
+  });
+
+  it("runs the migration command's migrations without the server's database timeouts", async () => {
+    const db = await emptyDatabase();
+    // Timeouts far shorter than the slow migration: the server's connections would cut it off.
+    const config = new ConfigService(
+      validate({
+        DATABASE_URL: db.url,
+        DB_STATEMENT_TIMEOUT_MS: '100',
+        DB_LOCK_TIMEOUT_MS: '100',
+        DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: '100',
+      }),
+    );
+    const factory = typeOrmOptions('migrate').useFactory;
+    if (factory === undefined) throw new Error('typeOrmOptions has no factory');
+    const options = (await factory(config)) as DataSourceOptions;
+    const ds = new DataSource({ ...options, migrations: [...BASELINE, SlowTable9999999999998] });
+    sources.push(ds);
+    await ds.initialize();
+
+    expect(await runMigrations(ds)).toEqual([INITIAL, 'SlowTable9999999999998']);
+    expect(
+      await ds.query(
+        `SELECT current_setting('statement_timeout') AS statement, current_setting('lock_timeout') AS lock,
+                current_setting('idle_in_transaction_session_timeout') AS idle`,
+      ),
+    ).toEqual([{ statement: '0', lock: '0', idle: '0' }]);
   });
 
   describe('reverting', () => {

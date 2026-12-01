@@ -11,15 +11,15 @@ import { typeOrmOptions } from './typeorm';
 
 /**
  * The migration command's own module: the server's configuration (same variables, same validation)
- * and a DataSource of one connection. Migrations run one after another on it; the lock has a
- * connection of its own (see runMigrations).
+ * and a DataSource of one connection, without the server's database timeouts (see typeOrmOptions).
+ * Migrations run one after another on it; the lock has a connection of its own (see runMigrations).
  */
 @Module({})
 class MigrationModule {
   static async forRoot(): Promise<DynamicModule> {
     return {
       module: MigrationModule,
-      imports: [await configModule(), TypeOrmModule.forRootAsync(typeOrmOptions('fieldsync-migrate', 1))],
+      imports: [await configModule(), TypeOrmModule.forRootAsync(typeOrmOptions('migrate'))],
     };
   }
 }

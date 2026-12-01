@@ -58,7 +58,7 @@ export class AppModule {
           inject: [ConfigService],
           useFactory: (config: ServerConfig) => loggerParams(config, logDestination),
         }),
-        TypeOrmModule.forRootAsync(typeOrmOptions('fieldsync-server')),
+        TypeOrmModule.forRootAsync(typeOrmOptions('server')),
         ScheduleModule.forRoot(),
         ThrottlerModule.forRootAsync({ inject: [ConfigService, Reflector], useFactory: rateLimitOptions }),
       ],
