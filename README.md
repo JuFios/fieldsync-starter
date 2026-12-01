@@ -106,8 +106,9 @@ client to reload, [3.3.6](#change-log-lifecycle-336); reverting the token hashes
 out, [Token storage](#token-storage)).
 
 With `API_DOCS_ENABLED=true` the server describes its API at <http://localhost:3001/docs>
-(Swagger UI) and `/docs-json` (OpenAPI). Every route except `/health` needs
-`Authorization: Bearer <token>`.
+(Swagger UI) and `/docs-json` (OpenAPI), without a token. Every other route except `/health`,
+`/health/live` and `/health/ready` needs `Authorization: Bearer <token>` and the protocol version
+(`FieldSync-Protocol`).
 
 ### Checks and tests
 
@@ -567,11 +568,13 @@ writes (by key, a ticket before its parts), and increments `log_head` in the sam
 appends to the change log, stamps the entities and records the result, so the head is held only
 from that statement to the commit. A deadlock is not possible with one lock order, and the stress
 test with 16 clients on three tickets sees none. Cost, measured by `npm run test:bench`
-(16 clients, 2000 one-mutation pushes, local Postgres 16): about 660 mutations/s against about
-890/s for the original server (76 %), p95 latency about 49 ms against about 25 ms; 99 % of the
-head's updates are HOT. The accepted threshold for this benchmark is at least 70 % of the
-original throughput and a p95 of at most 50 ms on the same machine; CI runs it for correctness only,
-since timings on shared runners vary too much to assert. The [Load test](#load-test) puts 80
+(16 clients, 2000 one-mutation pushes, local Postgres 16) when this decision was made: about 660
+mutations/s against about 890/s for the original server (76 %), p95 latency about 49 ms against
+about 25 ms; 99 % of the head's updates are HOT. The threshold set then was at least 70 % of the
+original throughput and a p95 of at most 50 ms on the same machine. The current code misses it
+there: three runs gave 520 to 544 mutations/s and a p95 of 51 to 55 ms (the original server was
+not measured again). CI runs the benchmark for correctness only, since timings on shared runners
+vary too much to assert. The [Load test](#load-test) puts 80
 mutations/s from 250 clients through two instances on it.
 
 **Idempotency.** Each mutation is its own transaction. It locks the client's row (`SELECT … FOR
@@ -804,9 +807,10 @@ its queue. Costs: a reset client downloads its whole state again; the snapshot m
 the retention; a tombstone stays for every deletion, and a code for every rejection.
 
 **NFRs, measured** (`npm run test:bench`, 16 clients, local Postgres 16, see [Indexes](#indexes) for
-the queries): one GC batch of 5000 versions takes about 10 ms; collecting a backlog of 200 000
-entries took about 0.4 s while the clients pushed. Push p95 rose from about 49 ms to 51–55 ms and
-p99 from about 70 ms to 80–100 ms during that collection; batches of 1000 or 2000 did not change it,
+the queries, three runs): one GC batch of 5000 versions takes 12 to 14 ms; collecting a backlog of
+200 000 entries took 0.5 to 0.55 s while the clients pushed. Push p95 rose from 51–55 ms to 59–62
+ms and p99 from 72–75 ms to 86–104 ms during that collection; batches of 1000 or 2000 did not
+change it,
 since the GC and the writers share one database. In steady state the GC runs hourly and removes an
 hour of changes.
 
@@ -1844,16 +1848,12 @@ Ids are the ones used in commit messages and pull requests, so they are not cons
 | `packages/sync-core/test/client.spec.ts` "shows a locally created ticket…", "numbers local mutations sequentially" | Every `ticket.create` passes an `id` | Protocol change of F-19 |
 | `packages/sync-core/test/mutators.spec.ts` "creates a ticket in the open status" | Reads the created row with optional chaining (`created?.status`) | `sync-core` compiles with `noUncheckedIndexedAccess`: an array element may be `undefined`, so the type checker rejects the unguarded access |
 | `packages/sync-core/test/client.spec.ts` `OfflineTransport` | Implements `snapshot` (it fails like the other requests) | Protocol change of F-34: a `Transport` also reads snapshots, and a client without a stored state starts with one |
-| `packages/sync-core/test/client.spec.ts` (all) | Clients are disposed in `afterEach`, not at the end of the test body: a failing assertion skipped `dispose()`, the client's retry timer stayed alive and Jest never exited | A failing test must fail, not hang |
-| `packages/sync-core/test/client.spec.ts` (all that call `mutate`) | `await client.mutate(...)`; the tests that read the view right after it are `async`; the unsendable-arguments test expects a rejection instead of a throw | The queue is written to IndexedDB before a mutation is shown, so `mutate` is asynchronous (F-10) |
-| `packages/sync-core/test/client.spec.ts` fake transports | Pull answers and snapshot pages carry `head` | The head bounds every sync under constant writes ([3.3.3](#offline-first-client-333)) |
-| `packages/sync-core/test/client.spec.ts` "retries and stamps optimistic rows…" | The client gets `random: () => 0.5` and the retry comes after 500 ms instead of 5 s | Retries use exponential backoff with jitter (task 3.3.3) instead of a fixed 5 s |
-| `packages/sync-core/test/client.spec.ts` the reload test | Waits for `ready` before it reads the view | The client loads its state from IndexedDB asynchronously (F-10) |
-| `packages/sync-core/test/client.spec.ts` (all that name a client or answer with ids) | The client id `c1` becomes a UUID constant, and the mutation ids of fake answers and mutations are built with `asMutationId`; no assertion changed | Mutation and client ids are branded types, so a version cannot stand in for a mutation id; a client id is a lower-case UUID (the server accepts only UUIDs, see [3.3.1](#protocol-correctness-331)) |
+| `packages/sync-core/test/client.spec.ts` "shows a locally created ticket…", "numbers local mutations sequentially" | Clients are disposed in `afterEach`, not at the end of the test body: a failing assertion skipped `dispose()`, the client's retry timer stayed alive and Jest never exited | A failing test must fail, not hang |
+| `packages/sync-core/test/client.spec.ts` "shows a locally created ticket…", "numbers local mutations sequentially" | `await client.mutate(...)`, and the tests are `async` | The queue is written to IndexedDB before a mutation is shown, so `mutate` is asynchronous (F-10) |
+| `packages/sync-core/test/client.spec.ts` `makeClient` | The client id `c1` becomes a UUID constant; no assertion changed | A client id is a lower-case UUID (the server accepts only UUIDs, see [3.3.1](#protocol-correctness-331)) and a branded type, which a plain string is not |
 | `apps/server/test/access.spec.ts` | Tests `accessibleSites` for a technician and an admin; the fake answers per query and fails on any other | F-04: the starter fake answered every query alike, and the admin branch was untested |
 | `apps/server/test/access.spec.ts` | Imports `accessibleSites` from `src/access/access` | The server's files are grouped by NestJS module ([Overview](#overview)); no assertion changed |
 | `apps/server/test/access.spec.ts` `authorize` tests | Removed with `authorize`; the tests of `accessibleSites` stay | F-08: write access is no longer decided by a function of the mutation's arguments but on the stored rows in the mutation's transaction, tested on Postgres (`write-access.spec.ts`, `access-matrix.spec.ts`, `foreign-writes.property.spec.ts`) |
-| `packages/sync-core/test/client.spec.ts` fake transports | Pull answers and snapshot pages list the user's `sites`; the site constant moved up to be shared | A pull answer without the list of sites is refused, since the list decides what the client drops ([3.3.4](#partial-replication-and-access-334)) |
 | `apps/server/test/pull.spec.ts` | Removed; replaced by `test/integration/pull-access.spec.ts` | F-01 |
 | `apps/server/test/sync.integration.spec.ts` | Removed; replaced by `test/integration/sync.characterization.spec.ts` | F-05 |
 | Jest configuration | Server tests resolve the workspace packages from source; integration tests are a separate project with global setup | Tests could pass against a stale `sync-core` build; integration tests need a database per file |
@@ -2019,7 +2019,7 @@ Each violation has a **signature**:
 
 | Profile | Sites, users, clients | Actions | Faults | Tolerated signatures |
 |---|---|---|---|---|
-| `baseline` | 1 site, 3 technicians, 4 devices (one technician on two), each with one or two tabs | create, edit, add part, increase quantity: nothing the server can reject | all but `hang` | none: must converge on every seed |
+| `baseline` | 1 site, 3 technicians, 4 devices (one technician on two), each with one or two tabs | create, edit, add part, increase quantity: the server rejects only an edit of a field another client changed since (`FIELD_CONFLICT`) | all but `hang` | none: must converge on every seed |
 | `rejections` | as `baseline` | all, including status races, deletes against edits, adjustments near zero, invalid text | all but `hang` | none; every rejection must carry a code the actions can cause |
 | `multi-site` | 2 sites; a technician of each, one of both, an admin; 4 clients | as `baseline` | all but `hang` | none |
 | `access` | 3 sites; users as `multi-site`, the technician of both sites on two devices (5 clients); access revoked and granted | as `baseline`, and moving tickets; `NOT_FOUND` and `FORBIDDEN` expected for writes queued before a revocation or a move | all but `hang` | none |
@@ -2033,7 +2033,7 @@ seed of its run statistics (every fault kind occurs, timers fire, clients write 
 wrote last, the rejection profiles see rejections), so a profile cannot quietly stop exercising what
 it is for. Lowering a minimum needs a reason here.
 
-Every profile weighs the steps alike: `act` 60, `deliver` 60, `respond` 60, `sync` 15, `tick` 15,
+Every profile gives the steps the same weights: `act` 60, `deliver` 60, `respond` 60, `sync` 15, `tick` 15,
 `redeliver` 10, `link` 8, `poke` 5, `compact` 4, `away` 3, `reload` 2, `tab` 2, `drop-stream` 2;
 `revoke` and `grant` 6 each in `access` and 2 each in `full`, where moving a ticket has the action
 weight 6 and 3. The minimums per seed cover every network fault (hung requests, which only `full`
@@ -2144,7 +2144,7 @@ on any client, no divergence, lost edit, lost mutation, unexpected rejection or 
 | `two-instances` | 1000 / 1000 | 0.66 | 0.45 | 0.73 | 3.52 | 0.28 | 551 ms |
 
 `two-instances` generates the same scenarios as `full` from a seed (only the server differs), so its
-statistics match; each of its requests and GC runs went to the other instance than the one before.
+statistics match; each of its requests and GC runs went to a different instance from the one before.
 Times are with six processes at once; one profile alone runs at about 250 ms per run. Per run of
 `full` on average: about 90 fault-phase steps, 5.7 dropped requests, 1.3 duplicates, 1.3 held copies
 redelivered later, 0.4 hung requests, 0.9 cut requests, 2.4 dropped answers, 0.7 bad gateways, 0.7
@@ -2289,8 +2289,8 @@ whose sites change rarely walked the log's primary key over every other site's c
 
 The new index costs one more entry per change written: the push benchmark (`npm run test:bench`)
 gave 607 to 638 mutations per second and a p95 of 50 to 55 ms with and without it, within the
-noise between runs. That p95 is at the 50 ms bound set for this benchmark
-([3.3.1](#protocol-correctness-331)) on the same machine even without the index, so the benchmark is close to its limit there. Not added, though
+noise between runs; without the index too, that p95 is at or above the 50 ms bound set for this benchmark
+([3.3.1](#protocol-correctness-331)). Not added, though
 planned: `user_sites (site_id)` and `clients (user_id)`, since no query reads those tables by those
 columns (sites and users are never deleted), and each would cost every write. The pull reads each
 change's `data`, so a covering index would copy the log; a page reads at most 501 rows from the
@@ -2490,7 +2490,7 @@ here; it becomes worth it once requests cross several services.
 - Log lifecycle (see [3.3.6](#change-log-lifecycle-336)): a snapshot must finish within the
   retention; a
   rejection's reason is lost after `MUTATION_RESULT_RETENTION_SECONDS` (its code is kept); push p95 rises by up to
-  about 5 ms while the GC collects a large backlog; partitioning the log is the documented way once
+  about 11 ms while the GC collects a large backlog; partitioning the log is the documented way once
   it outgrows the database server's memory; the original server's instances must be stopped before
   the migrations run; holes the original GC left inside the kept log cannot be told apart from versions rolled back under the old sequence,
   so the migration cannot reset the clients they affect.
