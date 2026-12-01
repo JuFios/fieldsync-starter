@@ -24,9 +24,11 @@ parts used) without connectivity; changes sync to an authoritative Postgres-back
 | `packages/sync-core` | Protocol types, shared mutators, sync client (runs in Node and the browser) |
 | `apps/server` | NestJS API: push, pull, SSE stream, change-log GC; TypeORM for the pool, transactions and migrations, SQL queries |
 | `apps/web` | Next.js (App Router) UI |
+| `packages/sim` | The deterministic simulation engine: scenarios, faulty network, virtual clock, oracle (see [Simulation](#simulation)) |
 | `packages/test-kit` | Test helpers shared by the test suites: `knownDefect` and its Jest reporter |
 | `e2e` | Playwright end-to-end tests against the production builds |
-| `scripts` | `docker-smoke.sh` (image and stack checks), `audit-starter-tests.sh` (evidence for the starter test audit) |
+| `ops/prometheus` | Alerting rules and their unit tests (see [Alerts](#alerts)) |
+| `scripts` | `docker-smoke.sh` (image and stack checks), `scan-images.sh` (known vulnerabilities of the images), `sim-cli-smoke.sh` (the simulation command without a database), `audit-starter-tests.sh` (evidence for the starter test audit) |
 
 The server is split into NestJS modules by feature (`apps/server/src/<module>/`): `sync` (the
 controller of the sync routes, push, pull, snapshot, the change-log GC and the protocol version
@@ -429,7 +431,7 @@ middleware: the JSON API allows nothing to load or frame it (`Content-Security-P
 'none'; frame-ancestors 'none'`, `Referrer-Policy: no-referrer`, `nosniff`, HSTS; OWASP REST Security
 Cheat Sheet), Swagger UI keeps Helmet's default policy without `upgrade-insecure-requests`, which
 would break it over plain HTTP. CORS answers only the origins in `CORS_ORIGINS` (NestJS "CORS":
-without an `origin` list every origin gets `*`) and exposes `Retry-After`.
+without an `origin` list every origin gets `*`) and exposes `Retry-After` and `X-Request-Id`.
 
 ### Server configuration
 
@@ -710,8 +712,8 @@ offline longer than the retention.
 **Decision: option 3, with batched deletes.** The GC removes the log in prefixes by version: a
 batch is the next `GC_BATCH_SIZE` versions after the floor, cut before the first change younger than
 the cutoff, so a later version with an earlier timestamp is never removed while an older one is
-kept. One statement deletes the batch, the tombstones and the results of applied mutations whose
-versions it covers, and raises `log_floor`, in a transaction that first locks the `log_floor` row
+kept. One statement deletes the batch and the results of applied mutations whose versions it
+covers, and raises `log_floor`, in a transaction that first locks the `log_floor` row
 with `SKIP LOCKED`: a second GC (another instance, or a run that took longer than the interval)
 finds it taken and stops instead of waiting or removing the same rows. `log_floor` is a row of its
 own, not a column of `log_head`, so the GC never holds the row every writer updates. On shutdown the
@@ -1442,9 +1444,11 @@ Ids are the ones used in commit messages and pull requests, so they are not cons
   in a savepoint taken after the lock (rolling back to it keeps the lock, PostgreSQL 13.3.2). The
   outcome of every mutation is stored in `mutation_results` in the same transaction; a copy of a
   handled mutation is answered with it: the rejection with its code and details, or `duplicate`
-  for an applied one. `clients.user_id` now references `users`. Results live as long as the change
-  log (the GC deletes both by the same cutoff); a copy older than that is answered `duplicate`, and
-  its client has to reload anyway.
+  for an applied one. `clients.user_id` now references `users`. The result of an applied mutation
+  goes with the log entries of its change; a copy older than that is answered `duplicate`, and its
+  client has to reload anyway. A rejection keeps its reason for `MUTATION_RESULT_RETENTION_SECONDS`
+  and its code for good, so a copy that arrives however late is answered `rejected`
+  ([3.3.6](#change-log-lifecycle-336)).
 - **Alternatives.** A unique key on `(client_id, mutation_id)` alone: it stops the second
   application only when the insert of the key comes before the mutation's writes, and the loser's
   answer still has no reason. An advisory lock per client: the same serialisation as the row lock,
@@ -1582,7 +1586,8 @@ Ids are the ones used in commit messages and pull requests, so they are not cons
   the reference server's `compact-without-floor` defect shows up as `divergence`.
 - **Fix.** Decision record [3.3.6](#change-log-lifecycle-336): the GC removes prefixes by version and
   raises `log_floor` in the same transaction; pulls below the floor get 410 `RESET_REQUIRED`;
-  `GET /sync/snapshot` and the client's reload; tombstones and results expire with the log. The
+  `GET /sync/snapshot` and the client's reload; results of applied mutations expire with the log,
+  while tombstones and the codes of rejections are kept for good. The
   migration starts the floor below the oldest kept entry, so clients of a database the original GC
   already pruned are reset instead of missing changes.
 - **Alternatives.** Compacting to the latest change per entity, or partitioning the log (see the
@@ -1808,7 +1813,6 @@ Ids are the ones used in commit messages and pull requests, so they are not cons
 | `packages/sync-core/test/client.spec.ts` fake transports | Pull answers and snapshot pages carry `head` | The head bounds every sync under constant writes ([3.3.3](#offline-first-client-333)) |
 | `packages/sync-core/test/client.spec.ts` "retries and stamps optimistic rows…" | The client gets `random: () => 0.5` and the retry comes after 500 ms instead of 5 s | Retries use exponential backoff with jitter (task 3.3.3) instead of a fixed 5 s |
 | `packages/sync-core/test/client.spec.ts` the reload test | Waits for `ready` before it reads the view | The client loads its state from IndexedDB asynchronously (F-10) |
-| `e2e/ticket-sharing.spec.ts` | Expects `synced · 0 pending` instead of `idle · 0 pending` | The status line shows the indicator of task 3.3.3 |
 | `packages/sync-core/test/client.spec.ts` (all that name a client or answer with ids), `apps/server/test/access.spec.ts` | The client id `c1` becomes a UUID constant, and the mutation ids of fake answers and mutations are built with `asMutationId`; no assertion changed | Mutation and client ids are branded types, so a version cannot stand in for a mutation id; a client id is a lower-case UUID (the server accepts only UUIDs, see [3.3.1](#protocol-correctness-331)) |
 | `apps/server/test/access.spec.ts` | Tests renamed to what they check; the fake answers per query; admin and missing-`siteId` cases added | F-04 |
 | `apps/server/test/access.spec.ts` | Imports `accessibleSites` from `src/access/access` | The server's files are grouped by NestJS module ([Overview](#overview)); no assertion changed |
@@ -1881,15 +1885,15 @@ random) on an emptied database. Then:
    | `deliver` | The oldest request of a client reaches the network, with a request fault (below) |
    | `respond` | The oldest answer the server produced for a client goes back, with a response fault |
    | `redeliver` | A stale copy of an earlier request reaches the server again |
-   | `tick` | Virtual time advances (up to 8 s), firing due timers such as the client's 5 s retry |
+   | `tick` | Virtual time advances (up to 8 s), firing due timers such as the client's retries (backoff from 1 s) and request timeouts |
    | `link` | A client's link goes down, comes back, or starts losing every answer |
    | `compact` | The server runs its change-log GC at the current virtual time (the simulation runs with a retention of one hour) |
    | `away` | A client's link goes down and two hours of virtual time pass at once (fake-timers `setSystemTime`: pending timers move with the time, so no thousand retries fire); after a `compact`, its cursor is behind the floor and the client is reset when it comes back |
-| `reload` | The page of a device reloads: its leading tab is disposed at once, whatever it is doing (a request in flight, a write about to start), and a new tab opens on the device's storage |
-| `tab` | A second tab of the device opens on the same storage, or, with two open, the leading one closes and the other takes over (tabs are coordinated like browser tabs, `TabGroup`) |
-| `poke` | The notification stream of a device delivers a poke the server sent for another device's change |
-| `drop-stream` | The notification stream of a device breaks; the client reopens it with its backoff (a link going down breaks it too) |
-| `revoke`, `grant` | An administrator takes a site away from a technician, or gives one more, in the server's tables between two requests; the devices of that user with an open stream get a poke, as from the server's next heartbeat (profiles `access` and `full`) |
+   | `reload` | The page of a device reloads: its leading tab is disposed at once, whatever it is doing (a request in flight, a write about to start), and a new tab opens on the device's storage |
+   | `tab` | A second tab of the device opens on the same storage, or, with two open, the leading one closes and the other takes over (tabs are coordinated like browser tabs, `TabGroup`) |
+   | `poke` | The notification stream of a device delivers a poke the server sent for another device's change |
+   | `drop-stream` | The notification stream of a device breaks; the client reopens it with its backoff (a link going down breaks it too) |
+   | `revoke`, `grant` | An administrator takes a site away from a technician, or gives one more, in the server's tables between two requests; the devices of that user with an open stream get a poke, as from the server's next heartbeat (profiles `access` and `full`) |
 
 3. **Heal.** Every link comes back and faults stop. Requests and answers are delivered and time
    advances to the next timer until nothing is in transit and no client has pending mutations;
@@ -2348,7 +2352,7 @@ commit. Runbook:
 | `FieldSyncServerErrors` (critical) | Over 1 % of requests fail with 5xx for 10 min | Records at `error` (`http.unhandled`, `db.query_failed`); `fieldsync_db_pool_connections`; the database's health |
 | `FieldSyncPokesSlow` | p95 of pokes over 1 s for 10 min | Write throughput (`fieldsync_http_request_duration_seconds` of push), lock waits on `log_head`, CPU of the instances |
 | `FieldSyncInternalRejections` | A mutation was rejected as `INTERNAL`: it fails the same way on every attempt, a defect | The `mutation.failed` record with its `clientId`, `mutationId` and stack |
-| `FieldSyncLongTransaction` | A transaction has held back vacuum for 10 min | `pg_stat_activity` ordered by `xact_start`; dead rows of `log_head` and `change_log` grow meanwhile |
+| `FieldSyncLongTransaction` | A transaction has held back vacuum for over 10 min, and still does 5 min later | `pg_stat_activity` ordered by `xact_start`; dead rows of `log_head` and `change_log` grow meanwhile |
 | `FieldSyncDatabasePoolWaiting` | Requests of an instance wait for a database connection for 5 min | `DB_POOL_MAX` against the load; slow queries in the log (`db.query_slow`) |
 
 ### Tracing
