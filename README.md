@@ -505,9 +505,10 @@ run a mutation on the same input. The shared mutators check their id arguments a
 text Postgres cannot store (NUL, or a string that is not well-formed UTF-16:
 `String.prototype.isWellFormed`, with its `core-js` polyfill in the web app, since Next.js 14
 supports browsers that lack it) with `BAD_ARGS`, and a long description is cut without splitting a
-surrogate pair. A status change to a status the state machine does not know is `BAD_ARGS` too, and
-its text is not repeated in the answer, which the server stores (`rejections.spec.ts`). In the original, only the server checked ids, and the client applied what the server
-could only fail on (`arguments.spec.ts`, `unstorable-arguments.spec.ts`). `mutate` queues and applies a
+surrogate pair. In the original, only the server checked ids, and the client applied what the server
+could only fail on (`arguments.spec.ts`, `unstorable-arguments.spec.ts`). A status change to a status
+the state machine does not know is `BAD_ARGS` too, and its text is not repeated in the answer, which
+the server stores (`rejections.spec.ts`). `mutate` queues and applies a
 JSON round trip of the arguments, which is what the server receives, and throws a `TypeError`
 without queueing anything when they cannot be serialised: the original kept the caller's object, so a
 later change of it split the view from what was sent, and a `BigInt` made every push throw
