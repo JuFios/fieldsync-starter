@@ -135,3 +135,78 @@ export function lostEdits(
   }
   return lost.sort();
 }
+
+/** What an applied mutation did to the quantity of one part: set it (`part.add`) or added to it (`part.adjust`). */
+export interface PartQuantityWrite {
+  part: string;
+  set?: number;
+  add?: number;
+}
+
+/**
+ * The quantity change a mutation makes when it is applied, derived from its arguments by the
+ * documented rules rather than by running the mutator: `part.add` creates the part with its quantity,
+ * `part.adjust` adds its delta.
+ */
+export function partQuantityWrite(
+  name: string,
+  args: Readonly<Record<string, unknown>>,
+): PartQuantityWrite | undefined {
+  if (typeof args.id !== 'string') return undefined;
+  if (name === 'part.add' && typeof args.quantity === 'number') return { part: args.id, set: args.quantity };
+  if (name === 'part.adjust' && typeof args.delta === 'number') return { part: args.id, add: args.delta };
+  return undefined;
+}
+
+/**
+ * The quantity property (task 3.3.5, and effectively-once application): every live part holds the
+ * quantity it was added with plus the delta of every applied adjustment, each counted once. Changes
+ * of quantity commute, so only the set of applied mutations matters; `unknown` names parts with an
+ * adjustment whose outcome is unknown (its first answer was lost), which are not checked. Client and
+ * server run the same mutators, so convergence alone cannot see an adjustment applied twice or lost.
+ * Returns one line per part that holds anything else.
+ */
+export function wrongQuantities(
+  server: readonly StoredRow[],
+  writes: readonly PartQuantityWrite[],
+  unknown: ReadonlySet<string> = new Set(),
+): string[] {
+  const expected = new Map<string, number>();
+  for (const w of writes) {
+    if (w.set !== undefined) expected.set(w.part, w.set);
+    else if (w.add !== undefined && expected.has(w.part)) expected.set(w.part, (expected.get(w.part) ?? 0) + w.add);
+  }
+  const wrong: string[] = [];
+  for (const row of server) {
+    if (row.entity !== 'part' || unknown.has(row.id)) continue;
+    const quantity = expected.get(row.id);
+    if (quantity !== undefined && row.data.quantity !== quantity) {
+      wrong.push(
+        `part/${row.id}.quantity: stored ${canonicalJson(row.data.quantity)}, applied writes give ${quantity}`,
+      );
+    }
+  }
+  return wrong.sort();
+}
+
+/**
+ * Rejections that did not reach the client as the server answered them: `answered` maps the id of
+ * every mutation of the client the server rejected to its code, `shown` what the client keeps (and
+ * shows the user). A rejection the client lacks, or one with another code or that the server never
+ * made, is a line each.
+ */
+export function rejectionMismatches(
+  answered: ReadonlyMap<number, string>,
+  shown: ReadonlyMap<number, string>,
+): string[] {
+  const lines: string[] = [];
+  for (const [id, code] of answered) {
+    const kept = shown.get(id);
+    if (kept === undefined) lines.push(`mutation ${id}: rejected ${code}, not kept by the client`);
+    else if (kept !== code) lines.push(`mutation ${id}: rejected ${code}, the client keeps ${kept}`);
+  }
+  for (const [id, code] of shown) {
+    if (!answered.has(id)) lines.push(`mutation ${id}: the client keeps ${code}, the server never rejected it`);
+  }
+  return lines;
+}

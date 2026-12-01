@@ -340,7 +340,7 @@ What holds, under which conditions, and what proves it.
 | **Order of changes** | Every change gets a version, and versions become visible in commit order without gaps: a reader that has seen version *v* has seen every change up to *v*. A client applies changes in version order | Postgres with READ COMMITTED writers (the server's) | `finishMutation` (`log_head` as the last statement, locked until commit), `PullService` | `commit-order.spec.ts` (concurrent commits in any order), `pull-snapshot.spec.ts` |
 | **Delivery of changes** | **At least once and complete**: every change of a site the user can access reaches the client by pull, after any number of lost or repeated requests; applying a change twice is harmless (rows are replaced by key) | The client's cursor is at or above the log's floor; otherwise it is answered 410 and reloads from a snapshot, which with the log after its watermark gives the same state | `PullService`, `SnapshotService`, `log_floor` | `log-compaction.spec.ts`, `snapshot.spec.ts`, the simulation's convergence property on every profile |
 | **Notifications (pokes)** | **At most once per announcement, best effort**: sent only after the change committed, in commit order, to every instance's streams; merged within 250 ms; may be lost | Lost on a broken stream or a dropped listening connection; covered by `ready` on every (re)connected stream and a poke to every stream once an instance listens again | `announceChanges`, `ChangeListener`, `StreamService` | `two-instances.spec.ts`, `stream.spec.ts`, [Load test](#load-test) |
-| **Application of a mutation** | **Effectively once** = at-least-once sending + deduplication: a mutation is applied at most once however many copies arrive, at once or later, and every copy is answered with the original outcome; it is applied or rejected as a whole, never in part | The client keeps its queue (IndexedDB) and its client id; the outcome of a copy is kept for `MUTATION_RESULT_RETENTION_SECONDS` (after that, an applied copy is answered `duplicate`, and the client was reset long before; a rejected one keeps its code for good); a retired client id applies nothing new (410 `CLIENT_RETIRED`) | `PushService.applyOne` (client row `FOR UPDATE`, savepoint, `mutation_results`) | `duplicates.spec.ts` (50 parallel copies), `client-ids.spec.ts`, `rejections.spec.ts`, `process-crash.spec.ts` |
+| **Application of a mutation** | **Effectively once** = at-least-once sending + deduplication: a mutation is applied at most once however many copies arrive, at once or later, and every copy is answered with the original outcome; it is applied or rejected as a whole, never in part | The client keeps its queue (IndexedDB) and its client id; the outcome of a copy is kept for `MUTATION_RESULT_RETENTION_SECONDS` (after that, an applied copy is answered `duplicate`, and the client was reset long before; a rejected one keeps its code for good); a retired client id applies nothing new (410 `CLIENT_RETIRED`) | `PushService.applyOne` (client row `FOR UPDATE`, savepoint, `mutation_results`) | `duplicates.spec.ts` (50 parallel copies), `client-ids.spec.ts`, `rejections.spec.ts`, `process-crash.spec.ts`; the simulation's quantity and rejection properties under duplicated, held and retried requests |
 | **Queue of a client** | No mutation `mutate` resolved for is lost, and they reach the server in the order they were made; a rejected one does not block the ones after it | Persistent storage is not evicted by the browser ([3.3.3](#offline-first-client-333)) | `SyncClient`, `IdbSyncStorage` | sync-core `client.spec.ts`, `tabs.spec.ts`, `reload.spec.ts`; e2e `offline-client.spec.ts` |
 | **Convergence** | Once queues are drained and the network is healed, every client holds exactly the server's rows of the sites its user can access | No mutation stays queued (a client that never comes back holds what it had) | the whole protocol | simulation (6 profiles × 1000 runs), [Load test](#load-test) (250 clients, two instances, failures) |
 | **Access** | No answer, poke or client state carries data of a site the user cannot access; writes are checked against the rows in the database | A revocation reaches an open stream within a heartbeat | [3.3.4](#partial-replication-and-access-334) | `access-matrix.spec.ts`, `stream-access.spec.ts`, simulation `access` |
@@ -488,8 +488,8 @@ nondeterminism is controlled:
 - **Scenarios:** fast-check model-based testing. The fault phase of a run is a list of commands
   (`fc.commands`), one per step (a user action, a delivery with a fault, a timer tick, a link
   change; see [Simulation](#simulation)), run in order by `fc.asyncModelRun`. Randomness is
-  fast-check's own generator, driven by the seed; ids and fixtures are derived from positions, so
-  they are never random.
+  fast-check's own generator, driven by the seed; ids and fixtures (the client ids a client takes
+  after giving up its own included) are derived from positions, so they are never random.
 - **Shrinking:** fast-check shrinks a failing scenario (fewer commands, smaller choices) and keeps
   only reductions that still fail. The search runs `fc.check` with `endOnFailure`, so every
   generated scenario is reported once; shrinking then resumes from the failure's seed and path
@@ -1953,9 +1953,10 @@ random) on an emptied database. Then:
 ### Properties
 
 - **Liveness.** After the network heals, every client's queue drains within the heal budget. A
-  client still busy at the end is a livelock.
-- **Convergence.** Then every client holds exactly the server's live rows of the sites its user can
-  access, with the same contents (key order ignored). When some clients never drained, the others
+  client with a tab still busy at the end is a livelock.
+- **Convergence.** Then every open tab of every client holds exactly the server's live rows of the
+  sites its user can access, with the same contents (key order ignored); a tab other than the leading
+  one is named `<client>/tab<n>`. When some clients never drained, the others
   are still checked: they sync once more with only their own requests delivered, so the server's
   rows do not change, and are compared like after a full heal. A client stuck on a tolerated known
   defect therefore never hides a lost row elsewhere. Rows of sites the user cannot access are
@@ -1977,6 +1978,16 @@ random) on an emptied database. Then:
   lost (it shows up only as `duplicate`) has no known place in that order and is not checked.
   Convergence alone cannot see such a loss: the client and the server run the same mutators, so
   both lose the edit the same way.
+- **Quantities** (category 9 and effectively-once application). Every live part holds the quantity
+  it was added with plus the delta of every adjustment answered `applied`, each counted once,
+  whatever order they came in; anything else is `wrong-quantity`. It is derived from the requests
+  and answers the network carried, so an adjustment the server applied again for a duplicated, held
+  or retried copy, or one it lost, shows up, which convergence cannot see for the same reason as
+  above. A part adjusted by a mutation whose first answer was lost is not checked.
+- **Rejections reach the user** (3.3.1). Every open tab of a client keeps, for the user to see, a
+  rejection of each of its mutations the server rejected, with the code of the server's first
+  answer, and no other; anything else is `lost-rejection`. A rejection whose answer was lost reaches
+  the client through the copy it sends again, which the server answers with the original outcome.
 - **No lost mutations** (category 5 and the reset). Every mutation a client queued was handled by
   the server: its last mutation id, read straight from the `clients` table, equals the number of
   mutations the client queued, and the queue is empty. A reset that dropped a queued mutation, or a
@@ -2000,6 +2011,8 @@ Each violation has a **signature**:
 | `divergence` | a client's rows differ from the server's within its sites | — |
 | `client-error` | the client code threw (for example while computing its view) | — |
 | `lost-mutation` | a client's queue is empty but the server never handled some of its mutations | — |
+| `wrong-quantity` | a part's quantity is not its added quantity plus every applied adjustment, each once | — |
+| `lost-rejection` | a client does not keep a rejection the server answered, or keeps one it never made | — |
 
 ### Profiles
 
@@ -2022,7 +2035,8 @@ it is for. Lowering a minimum needs a reason here.
 Every profile weighs the steps alike: `act` 60, `deliver` 60, `respond` 60, `sync` 15, `tick` 15,
 `redeliver` 10, `link` 8, `poke` 5, `compact` 4, `away` 3, `reload` 2, `tab` 2, `drop-stream` 2;
 `revoke` and `grant` 6 each in `access` and 2 each in `full`, where moving a ticket has the action
-weight 6 and 3. The minimums per seed cover every network fault, the log lifecycle (0.8
+weight 6 and 3. The minimums per seed cover every network fault (hung requests, which only `full`
+has, 0.2), the log lifecycle (0.8
 compactions, 0.5 periods away, 0.1 resets), the client (0.3 reloads, 0.3 tab changes, 0.6 pokes,
 0.15 dropped streams), writes to a row another client wrote last (0.4, or 0.2 with two sites, where
 users see fewer of each other's tickets), and in `access` one revocation, one grant and one move per
@@ -2097,10 +2111,11 @@ The `sim-cli` job checks the command itself on Linux, macOS and Windows without 
   with defects that can be switched on: a row that pull never returns, rejections answered with 500,
   other sites' rows in incremental pulls, a push that always fails, corrupted rows, INTERNAL
   rejections, an edit that empties the description it leaves out, a server that ignores changes of
-  access. Each must be
-  reported with its signature, a search must stop at the first such run, and the correct server must
-  converge on every run of every profile (in `full`, it may only get stuck on hung requests). The
-  profile minimums are checked there as averages over 200 runs.
+  access, an adjustment applied again for each copy, a copy of a rejected mutation answered as a
+  duplicate. Each must be reported with its signature, a search must stop at the first such run,
+  and the correct server must converge on every run of every profile, `full` with its hung requests
+  included. A following tab that rereads the queue but not the rows must be reported as a
+  `divergence` of that tab. The profile minimums are checked there as averages over 200 runs.
 - Every network fault has a test of its own (`network.spec.ts`), and so do the virtual clock
   (`clock.spec.ts`) and the oracle (`oracle.spec.ts`). Shrinking is tested end to end: a failure
   shrinks to fewer steps that still fail, and its seed, path and `replayPath` replay it to the same
@@ -2120,12 +2135,12 @@ on any client, no divergence, lost edit, lost mutation, unexpected rejection or 
 
 | Profile | Runs without violations | Revocations per run | Grants per run | Moves per run | Server rejections per run | Resets (410) per run | Time per run |
 |---|---|---|---|---|---|---|---|
-| `baseline` | 1000 / 1000 | — | — | — | 0.54 | 0.30 | 581 ms |
-| `rejections` | 1000 / 1000 | — | — | — | 2.50 | 0.29 | 580 ms |
-| `multi-site` | 1000 / 1000 | — | — | — | 0.41 | 0.30 | 583 ms |
-| `access` | 1000 / 1000 | 1.69 | 1.91 | 3.02 | 3.95 | 0.26 | 584 ms |
-| `full` | 1000 / 1000 | 0.66 | 0.45 | 0.73 | 3.52 | 0.28 | 565 ms |
-| `two-instances` | 1000 / 1000 | 0.66 | 0.45 | 0.73 | 3.52 | 0.28 | 569 ms |
+| `baseline` | 1000 / 1000 | — | — | — | 0.54 | 0.30 | 569 ms |
+| `rejections` | 1000 / 1000 | — | — | — | 2.50 | 0.29 | 565 ms |
+| `multi-site` | 1000 / 1000 | — | — | — | 0.41 | 0.30 | 571 ms |
+| `access` | 1000 / 1000 | 1.69 | 1.91 | 3.02 | 3.95 | 0.26 | 571 ms |
+| `full` | 1000 / 1000 | 0.66 | 0.45 | 0.73 | 3.52 | 0.28 | 548 ms |
+| `two-instances` | 1000 / 1000 | 0.66 | 0.45 | 0.73 | 3.52 | 0.28 | 551 ms |
 
 `two-instances` generates the same scenarios as `full` from a seed (only the server differs), so its
 statistics match; each of its requests and GC runs went to the other instance than the one before.

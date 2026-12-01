@@ -49,6 +49,8 @@ interface Exchange {
   client: string;
   request: SimRequest;
   state: ExchangeState;
+  /** The client aborted the request (it timed out, or its tab went away): it waits on it no more. */
+  abandoned: boolean;
   response?: SimResponse;
   resolve(response: Response): void;
   reject(error: Error): void;
@@ -120,8 +122,25 @@ export class SimNetwork {
     return (input, init) =>
       new Promise<Response>((resolve, reject) => {
         const request = toRequest(input, init);
-        const exchange: Exchange = { id: this.nextExchange, client, request, state: 'queued', resolve, reject };
+        const exchange: Exchange = {
+          id: this.nextExchange,
+          client,
+          request,
+          state: 'queued',
+          abandoned: init?.signal?.aborted ?? false,
+          resolve,
+          reject,
+        };
         this.nextExchange += 1;
+        // Only noted: the request stays in the network, as one already sent would; the client no
+        // longer waits for its answer.
+        init?.signal?.addEventListener(
+          'abort',
+          () => {
+            exchange.abandoned = true;
+          },
+          { once: true },
+        );
         this.exchanges.push(exchange);
         this.record({
           kind: 'sent',
@@ -159,9 +178,9 @@ export class SimNetwork {
     return [...new Set(this.held.map((h) => h.client))];
   }
 
-  /** Clients waiting on a request that will never be answered. */
+  /** Clients still waiting on a request that will never be answered (not given up by a timeout). */
   hungClients(): string[] {
-    return this.uniqueClients((e) => e.state === 'hung');
+    return this.uniqueClients((e) => e.state === 'hung' && !e.abandoned);
   }
 
   /** True when nothing is in transit (hung requests excepted: they never complete). */

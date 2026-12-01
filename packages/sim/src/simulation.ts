@@ -18,8 +18,12 @@ import {
   canonicalJson,
   compareWithServer,
   lostEdits,
+  partQuantityWrite,
+  rejectionMismatches,
   ticketFieldWrite,
+  wrongQuantities,
   type Divergence,
+  type PartQuantityWrite,
   type TicketFieldWrite,
 } from './oracle';
 import type { ActionKind, Profile, Signature } from './profiles';
@@ -62,7 +66,8 @@ export type Violation =
   | { signature: 'rejected-mutation-500' | 'stuck-request' | 'livelock'; clients: string[]; detail: string }
   | { signature: 'client-error'; detail: string }
   | { signature: 'unexpected-rejection'; clients: string[]; detail: string }
-  | { signature: 'lost-edit'; detail: string[] }
+  | { signature: 'lost-edit' | 'wrong-quantity'; detail: string[] }
+  | { signature: 'lost-rejection'; clients: string[]; detail: string[] }
   | { signature: 'lost-mutation'; clients: string[]; detail: string }
   | { signature: 'foreign-site-answer'; clients: string[]; detail: string[] };
 
@@ -180,14 +185,16 @@ function sentPush(body: string | undefined): SentPush | undefined {
   }
 }
 
-/** The id and status of every mutation a successful push answer reports. */
-function pushResults(status: number, body: string): Array<{ id: number; status: string }> {
+/** The id, status and rejection code of every mutation a successful push answer reports. */
+function pushResults(status: number, body: string): Array<{ id: number; status: string; code?: string }> {
   if (status < 200 || status >= 300) return [];
   try {
-    const parsed = JSON.parse(body) as { results?: Array<{ id?: unknown; status?: unknown }> };
+    const parsed = JSON.parse(body) as { results?: Array<{ id?: unknown; status?: unknown; code?: unknown }> };
     if (!Array.isArray(parsed.results)) return [];
     return parsed.results.flatMap((r) =>
-      typeof r.id === 'number' && typeof r.status === 'string' ? [{ id: r.id, status: r.status }] : [],
+      typeof r.id === 'number' && typeof r.status === 'string'
+        ? [{ id: r.id, status: r.status, ...(r.status === 'rejected' ? { code: String(r.code) } : {}) }]
+        : [],
     );
   } catch {
     return [];
@@ -367,10 +374,16 @@ export class SimSystem {
   private readonly sentPushes = new Map<number, SentPush>();
   /** Writes to ticket text fields, in the order the server applied them (it handles one request at a time). */
   private readonly fieldWrites: TicketFieldWrite[] = [];
-  /** `clientId/mutationId` of every mutation answered as applied or duplicate. */
+  /** Changes of part quantities, in the order the server applied them. */
+  private readonly quantityWrites: PartQuantityWrite[] = [];
+  /** `clientId/mutationId` of every mutation answered as applied, duplicate or rejected. */
   private readonly answered = new Set<string>();
   /** Tickets written by a mutation whose first answer was lost, so its place in the order is unknown. */
   private readonly unorderedTickets = new Set<string>();
+  /** Parts changed by a mutation whose first answer was lost, so whether it was applied is unknown. */
+  private readonly unknownParts = new Set<string>();
+  /** The code of every mutation the server rejected, by device and mutation id: what its user must be shown. */
+  private readonly rejectedBy = new Map<string, Map<number, string>>();
   private readonly lastPushErrors = new Map<string, string[]>();
   /** Every rejection with a code the profile does not expect. */
   private readonly unexpectedRejections: Array<{ client: string; code: string }> = [];
@@ -387,6 +400,8 @@ export class SimSystem {
   /** Every pull or snapshot answer that held or listed a site the user could not access when it was answered. */
   private readonly foreignAnswers: Array<{ client: string; detail: string }> = [];
   private ids = 0;
+  /** Client ids a client took after giving up its own (reproducible, like every other id of a run). */
+  private newClientIds = 0;
   private steps = 0;
 
   private constructor(
@@ -426,6 +441,10 @@ export class SimSystem {
           requestTimeoutMs: profile.requestTimeoutMs,
           // The jitter of retries, reproducible: the same sequence for this tab in every run.
           random: mulberry32(1000 * (index + 1) + opened),
+          newClientId: () => {
+            this.newClientIds += 1;
+            return asClientId(simUuid(5, this.newClientIds));
+          },
         });
       });
     });
@@ -677,8 +696,11 @@ export class SimSystem {
       for (const [signature, names] of bySignature) {
         const detail = names
           .map((n) => {
-            const c = this.byName(n).client;
-            return `${n}: status=${c.status} pending=${c.pendingCount} last push errors=[${(this.lastPushErrors.get(n) ?? []).join(',')}]`;
+            const sim = this.byName(n);
+            const tabs = sim.tabs.map(
+              (t, i) => `${this.tabName(sim, t, i)} status=${t.status} pending=${t.pendingCount}`,
+            );
+            return `${tabs.join(', ')} last push errors=[${(this.lastPushErrors.get(n) ?? []).join(',')}]`;
           })
           .join('; ');
         violations.push({
@@ -731,10 +753,28 @@ export class SimSystem {
     const rows = await this.server.liveRows();
     const lost = lostEdits(rows, this.fieldWrites, this.unorderedTickets);
     if (lost.length > 0) violations.push({ signature: 'lost-edit', detail: lost });
+    const quantities = wrongQuantities(rows, this.quantityWrites, this.unknownParts);
+    if (quantities.length > 0) violations.push({ signature: 'wrong-quantity', detail: quantities });
+    const rejections: Array<{ client: string; line: string }> = [];
+    // Every open tab, not only the leading one: each shows its user the rows and the rejections.
     for (const sim of checked) {
-      const view = guard(() => sim.client.view());
-      const divergence = compareWithServer(rows, this.sitesOf(sim.user), view);
-      if (divergence) violations.push(...convergenceViolations(sim.name, divergence));
+      for (const [index, tab] of sim.tabs.entries()) {
+        const name = this.tabName(sim, tab, index);
+        const view = guard(() => tab.view());
+        const divergence = compareWithServer(rows, this.sitesOf(sim.user), view);
+        if (divergence) violations.push(...convergenceViolations(name, divergence));
+        const shown = new Map(guard(() => tab.rejections).map((r) => [r.mutation.id as number, r.code as string]));
+        for (const line of rejectionMismatches(this.rejectedBy.get(sim.name) ?? new Map(), shown)) {
+          rejections.push({ client: name, line: `${name}: ${line}` });
+        }
+      }
+    }
+    if (rejections.length > 0) {
+      violations.push({
+        signature: 'lost-rejection',
+        clients: [...new Set(rejections.map((r) => r.client))],
+        detail: rejections.map((r) => r.line),
+      });
     }
     return violations;
   }
@@ -789,6 +829,11 @@ export class SimSystem {
     return false;
   }
 
+  /** A device's name for its leading tab, `<device>/tab<index>` for any other. */
+  private tabName(sim: SimClient, tab: SyncClient, index: number): string {
+    return tab === sim.client ? sim.name : `${sim.name}/tab${index}`;
+  }
+
   private client(index: number): SimClient {
     const found = this.clients[index];
     if (!found) throw new Error(`the scenario names client ${index}, which does not exist`);
@@ -801,8 +846,9 @@ export class SimSystem {
     return found;
   }
 
+  /** Devices with a tab that has pending mutations or is not idle (a following tab shows the leader's status). */
   private busy(): SimClient[] {
-    return this.clients.filter((c) => c.client.pendingCount > 0 || c.client.status !== 'idle');
+    return this.clients.filter((c) => c.tabs.some((t) => t.pendingCount > 0 || t.status !== 'idle'));
   }
 
   /** The sites a user can access now: every site for an admin, a technician's as last set. */
@@ -866,21 +912,39 @@ export class SimSystem {
   }
 
   /**
-   * Records what the applied mutations of one push answer wrote into ticket text fields. A mutation
-   * whose first answer is `duplicate` was applied by a request whose answer was lost, at a place in
-   * the order that is unknown, so the tickets it writes are left out of the lost-edit check.
+   * Records the first answer the server gave each mutation of one push: what an applied one wrote
+   * into ticket text fields and part quantities, and the code of a rejected one, which its device
+   * must keep for the user. A mutation whose first answer is `duplicate` was handled by a request
+   * whose answer was lost, so its outcome and its place in the order are unknown: the tickets and
+   * parts it writes are left out of the lost-edit and quantity checks.
    */
-  private recordApplied(sent: SentPush, results: ReadonlyArray<{ id: number; status: string }>): void {
+  private recordAnswers(
+    device: string,
+    sent: SentPush,
+    results: ReadonlyArray<{ id: number; status: string; code?: string }>,
+  ): void {
     for (const r of results) {
-      if (r.status !== 'applied' && r.status !== 'duplicate') continue;
+      if (r.status !== 'applied' && r.status !== 'duplicate' && r.status !== 'rejected') continue;
       const key = `${sent.clientId}/${r.id}`;
       if (this.answered.has(key)) continue;
       this.answered.add(key);
+      if (r.status === 'rejected') {
+        const rejected = this.rejectedBy.get(device) ?? new Map<number, string>();
+        rejected.set(r.id, String(r.code));
+        this.rejectedBy.set(device, rejected);
+        continue;
+      }
       const m = sent.mutations.get(r.id);
-      const write = m && ticketFieldWrite(m.name, m.args);
-      if (!write) continue;
-      if (r.status === 'applied') this.fieldWrites.push(write);
-      else this.unorderedTickets.add(write.ticket);
+      if (!m) continue;
+      const write = ticketFieldWrite(m.name, m.args);
+      const quantity = partQuantityWrite(m.name, m.args);
+      if (r.status === 'applied') {
+        if (write) this.fieldWrites.push(write);
+        if (quantity) this.quantityWrites.push(quantity);
+      } else {
+        if (write) this.unorderedTickets.add(write.ticket);
+        if (quantity) this.unknownParts.add(quantity.part);
+      }
     }
   }
 
@@ -963,7 +1027,8 @@ export class SimSystem {
             }
           }
           const sent = this.sentPushes.get(event.exchange);
-          for (const r of event.responses) if (sent) this.recordApplied(sent, pushResults(r.status, r.body));
+          for (const r of event.responses)
+            if (sent) this.recordAnswers(event.client, sent, pushResults(r.status, r.body));
           if (event.kind === 'delivered') this.lastPushErrors.set(event.client, errors);
         }
         break;

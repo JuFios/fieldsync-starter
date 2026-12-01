@@ -42,7 +42,11 @@ export type Defect =
   /** Reports no handled mutations to the oracle, as if every queued mutation was dropped by its client. */
   | 'forget-handled'
   /** Ignores changes of access: answers with the sites a technician had when the run started. */
-  | 'stale-access';
+  | 'stale-access'
+  /** Applies a copy of an adjustment it already handled once more (no deduplication), answering it `duplicate`. */
+  | 'apply-duplicates'
+  /** Answers a copy of a rejected mutation `duplicate`, so a client that missed the rejection never learns of it. */
+  | 'forget-rejections';
 
 interface Entity {
   entity: EntityName;
@@ -73,7 +77,8 @@ const json = (status: number, body: unknown, serverErrors: ServerError[] = []): 
 /**
  * An in-memory implementation of the sync protocol, written independently of the real server and
  * following the intended semantics: per-client mutation ids with duplicate detection, rejections
- * reported per mutation (advancing the client's last mutation id), site-filtered pulls by version.
+ * reported per mutation (advancing the client's last mutation id) and repeated to every copy,
+ * site-filtered pulls by version.
  */
 export class MemoryServer implements SimServer {
   readonly requests: SimRequest[] = [];
@@ -87,6 +92,8 @@ export class MemoryServer implements SimServer {
   /** The first row ever written (for the `drop-first-row` defect), kept when the GC removes its change. */
   private first: { entity: EntityName; id: string } | undefined;
   private lastMutation = new Map<string, number>();
+  /** The answer to every rejected mutation, by `clientId/mutationId`: a copy gets the same answer. */
+  private rejected = new Map<string, MutationResult>();
   private now: () => number = () => 0;
 
   constructor(private readonly defects: ReadonlySet<Defect> = new Set()) {}
@@ -100,6 +107,7 @@ export class MemoryServer implements SimServer {
     this.head = 0;
     this.first = undefined;
     this.lastMutation = new Map();
+    this.rejected = new Map();
     this.requests.length = 0;
     this.now = now;
     return Promise.resolve();
@@ -186,6 +194,18 @@ export class MemoryServer implements SimServer {
     for (const m of body.mutations) {
       const last = this.lastMutation.get(body.clientId) ?? 0;
       if (m.id <= last) {
+        const rejected = this.rejected.get(`${body.clientId}/${m.id}`);
+        if (rejected && !this.defects.has('forget-rejections')) {
+          results.push(rejected);
+          continue;
+        }
+        if (this.defects.has('apply-duplicates') && m.name === 'part.adjust') {
+          try {
+            this.apply(user, m);
+          } catch (err) {
+            if (!(err instanceof MutationRejected)) throw err;
+          }
+        }
         results.push({ id: m.id, status: 'duplicate' });
         continue;
       }
@@ -205,13 +225,15 @@ export class MemoryServer implements SimServer {
         if (this.defects.has('rejection-500')) {
           return json(500, { message: 'Internal server error' }, [{ name: 'MutationRejected', code: err.code }]);
         }
-        results.push({
+        const result: MutationResult = {
           id: m.id,
           status: 'rejected',
           code: err.code,
           message: err.message,
           ...(err.details === undefined ? {} : { details: err.details }),
-        });
+        };
+        this.rejected.set(`${body.clientId}/${m.id}`, result);
+        results.push(result);
       }
       this.lastMutation.set(body.clientId, m.id);
     }

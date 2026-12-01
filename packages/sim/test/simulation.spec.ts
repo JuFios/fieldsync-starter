@@ -1,4 +1,5 @@
 import { checkProfile, formatFailure, PROFILES, type CheckReport, type RunResult, type Signature } from '../src';
+import { SyncClient } from '@fieldsync/sync-core';
 import { MemoryServer, type Defect } from './support/memory-server';
 
 const SEED = 20301;
@@ -126,6 +127,8 @@ describe('simulation engine (against the in-memory reference server)', () => {
         'stale-access',
         'foreign-site-answer',
       ],
+      ['an adjustment applied once more for every copy', 'rejections', 'apply-duplicates', 'wrong-quantity'],
+      ['a copy of a rejected mutation answered as a duplicate', 'rejections', 'forget-rejections', 'lost-rejection'],
       [
         'an INTERNAL rejection even where rejections are expected',
         'rejections',
@@ -187,6 +190,26 @@ describe('simulation engine (against the in-memory reference server)', () => {
         return clients.filter((c) => !named.has(c)).map((c) => `path ${path}: ${c}`);
       });
       expect(unnamed).toEqual([]);
+    });
+
+    it('checks every open tab, not only the leading one', async () => {
+      // A following tab that rereads only the queue, never the rows the leading tab stores, shows its
+      // user old rows while its queue and status are right.
+      const tabs = SyncClient.prototype as unknown as {
+        reloadState(this: SyncClient, everything: boolean): Promise<void>;
+      };
+      // eslint-disable-next-line @typescript-eslint/unbound-method -- called with its client below
+      const original = tabs.reloadState;
+      const spy = jest.spyOn(tabs, 'reloadState').mockImplementation(function (this: SyncClient, everything) {
+        return original.call(this, this.isLeader && everything);
+      });
+      try {
+        const report = await search('baseline', { runs: 40 });
+        const divergent = report.failure?.unexpected.flatMap((v) => (v.signature === 'divergence' ? [v.client] : []));
+        expect(divergent?.some((client) => /^c\d\/tab\d$/.test(client))).toBe(true);
+      } finally {
+        spy.mockRestore();
+      }
     });
 
     it('stops at the first run with a violation the profile does not allow', async () => {

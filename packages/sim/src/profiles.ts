@@ -64,6 +64,10 @@ export const SIGNATURES = [
   'lost-edit',
   /** A client dropped a queued mutation that the server never handled. */
   'lost-mutation',
+  /** A part's quantity is not its added quantity plus every applied adjustment, each counted once. */
+  'wrong-quantity',
+  /** A mutation the server rejected is not among its client's rejections, or a client keeps one the server never made. */
+  'lost-rejection',
 ] as const;
 export type Signature = (typeof SIGNATURES)[number];
 
@@ -400,6 +404,8 @@ const full: Profile = {
     crossClientWrites: CONTENTION_MULTI_SITE,
     serverRejections: 1,
     'action:change-status': 3,
+    // The only profile with hung requests: what the request timeout is for.
+    'requestFault:hang': 0.2,
     revokes: 0.4,
     grants: 0.3,
     moves: 0.3,
