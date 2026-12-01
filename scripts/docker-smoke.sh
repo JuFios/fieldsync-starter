@@ -6,6 +6,7 @@
 #     allows that API, no inline script but the build's own, and no inline style;
 #   - ports are published on 127.0.0.1 only (the defaults carry well-known credentials);
 #   - every service has memory and CPU limits, and each Node service's heap limit is below its memory limit;
+#   - postgres, the server and web restart unless stopped, so the stack comes back after Docker restarts;
 #   - old links to a ticket's page are redirected to the one page for every ticket;
 #   - `docker compose up` brings the stack up in order: postgres -> migrate -> server -> web,
 #     the server and web report healthy (the server: ready), and the API answers;
@@ -86,6 +87,12 @@ for service in postgres migrate server web; do
   limits=$(docker inspect --format '{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}}' "$container")
   set -- $limits
   [ "$1" -gt 0 ] && [ "$2" -gt 0 ] || fail "$service runs without a memory and CPU limit ($limits)"
+done
+# The long-running services come back together after Docker restarts (migrate runs once).
+for service in postgres server web; do
+  container=$(docker compose ps --all --quiet "$service")
+  policy=$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}}' "$container")
+  [ "$policy" = "unless-stopped" ] || fail "$service restarts with policy '$policy', expected 'unless-stopped'"
 done
 for service in migrate server; do
   container=$(docker compose ps --all --quiet "$service")

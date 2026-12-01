@@ -34,6 +34,8 @@ services:
       interval: 3s
       timeout: 3s
       retries: 20
+    # Like the server and the web app, so a restart of Docker brings the whole stack back.
+    restart: unless-stopped
 
   migrate:
     # Same Dockerfile as the server; BuildKit shares the layers, so this costs no second build.

@@ -64,9 +64,10 @@ docker compose up --build
 
 This starts Postgres, runs the migrations once (`migrate` service), then the API on
 <http://localhost:3001> and the web app on <http://localhost:3000>; each service waits for the
-previous one to be healthy (or, for `migrate`, finished). Settings and host ports come from the
-environment or a `.env` file in the repository root (see `.env.example`). Postgres data lives in
-the `postgres-data` volume; `docker compose down -v` removes it. To revert the last applied
+previous one to be healthy (or, for `migrate`, finished). Postgres, the API and the web app
+restart unless stopped, so the stack comes back after Docker restarts. Settings and host ports
+come from the environment or a `.env` file in the repository root (see `.env.example`). Postgres
+data lives in the `postgres-data` volume; `docker compose down -v` removes it. To revert the last applied
 migration (see [Locally](#locally) for when and how a rollback uses it):
 `docker compose stop server && docker compose run --rm migrate node apps/server/dist/database/migrate.js --revert`.
 
@@ -123,7 +124,7 @@ With `API_DOCS_ENABLED=true` the server describes its API at <http://localhost:3
 | `npm run load` | The load scenario: 250 clients on two server instances with disconnections and failures, and the convergence check (`-- --profile smoke`: 200 clients, 20 s, as CI runs it; `-- --help`); see [Load test](#load-test) | `DATABASE_URL` |
 | `npm test` | Unit, integration and simulation tests; database suites are skipped (with a notice) without `DATABASE_URL` | |
 | `npm run test:e2e` | Playwright, Chromium, against the production builds (the web app in the nginx image the Docker image uses) | `npm run build`, `DATABASE_URL`, `npx playwright install chromium` once, Docker |
-| `scripts/docker-smoke.sh` | Builds the images, checks them (non-root, no `.env` files, resource limits) and starts the compose stack | Docker |
+| `scripts/docker-smoke.sh` | Builds the images, checks them (non-root, no `.env` files, resource limits, restart policies) and starts the compose stack | Docker |
 | `scripts/scan-images.sh IMAGE...` | Known vulnerabilities of the images (Trivy, report only; CI puts it in the job summary) | Docker |
 | `scripts/audit-starter-tests.sh` | Reproduces the audit of the rewritten starter tests on two fixed versions (see [Changes to starter tests](#changes-to-starter-tests)) | `DATABASE_URL`, git history (not a shallow clone), npm: it installs its own dependencies |
 
