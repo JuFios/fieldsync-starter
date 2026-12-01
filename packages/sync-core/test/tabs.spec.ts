@@ -127,6 +127,36 @@ describe('tabs of one user', () => {
     expect(server.requests.some((r) => r.startsWith('b:'))).toBe(true);
   });
 
+  it("shows the leader's queued mutation in the other tabs while the leader cannot send it", async () => {
+    const storage = new MemoryStorage();
+    const group = new TabGroup();
+    const offline = (): Promise<never> => Promise.reject(new Error('offline'));
+    const open = () => {
+      const c = new SyncClient({
+        clientId: CLIENT_ID,
+        transport: { push: offline, pull: offline, snapshot: offline },
+        storage,
+        tabs: group.tab(),
+        live: false,
+      });
+      clients.push(c);
+      return c;
+    };
+    const a = open();
+    const b = open();
+    await Promise.all([a.ready, b.ready]);
+    expect([a.isLeader, b.isLeader]).toEqual([true, false]);
+
+    const id = newTicket();
+    await a.mutate('ticket.create', { id, siteId: SITE, title: 'queued offline', description: '' });
+    await settle();
+
+    // Nothing is synced, so no sync commits and tells the other tabs; the mutation alone must.
+    expect(a.status).toBe('offline');
+    expect(b.pendingCount).toBe(1);
+    expect(b.view().get(`ticket/${id}`)).toMatchObject({ title: 'queued offline' });
+  });
+
   it('never loses or repeats a mutation, whatever the tabs do in whatever order', async () => {
     type Step =
       { kind: 'mutate'; tab: number } | { kind: 'sync'; tab: number } | { kind: 'close-leader' } | { kind: 'open' };

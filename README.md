@@ -897,8 +897,10 @@ late read, not for the same user signing in again, and signs out too.
 pushes, pulls and keeps the stream open; the browser releases the lock when the tab closes or
 crashes and grants it to the next tab in line (checked in Chromium by crashing the leading tab's
 renderer). The others queue their mutations in the database and are told through a
-BroadcastChannel to read what the leader stored; messages carry no data and no token and are
-checked as untrusted input. The leader reads the queue as stored right before each push, in the
+BroadcastChannel to read what the leader stored; a tab that queues a mutation, the leader too, tells
+the others at once, so they show it and count it as pending while nothing is synced (offline, a
+`Retry-After`, an expired token). Messages carry no data and no token and are checked as untrusted
+input. The leader reads the queue as stored right before each push, in the
 same step as it takes the batch, so a mutation another tab queued meanwhile never leaves a gap.
 
 A tab that can no longer sync gives up the lead, or its place in line, once the next tab can read

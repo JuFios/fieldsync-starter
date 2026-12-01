@@ -624,8 +624,10 @@ export class SyncClient {
     if (!this.pending.some((q) => q.seq === queued.seq)) this.pending = [...this.pending, queued];
     if (options.resolves !== undefined) this.rejected.remove(options.resolves);
     this.emit();
+    // The other tabs show the queue at once: a sync may commit nothing for long (offline, a
+    // Retry-After, an expired token). The leader sends what a follower queued.
+    this.tabs.post({ kind: 'enqueued' });
     if (this.leader) void this.start();
-    else this.tabs.post({ kind: 'enqueued' });
   }
 
   /** Removes every kept rejection (the user has seen them). */
