@@ -26,6 +26,14 @@ describeWithDb('write access is checked against the stored data', () => {
     return { north, south, ticketId: ticket.id, techNorth: await ctx.fixtures.technician(north) };
   }
 
+  /**
+   * The push was answered (201) with the mutation rejected: a refusal, not a failure of the request.
+   * Without this, a push that failed with 500 would leave the rows unchanged as well and pass.
+   */
+  function expectRejected(res: { status: number; body: PushResponse }) {
+    expect({ status: res.status, result: res.body.results?.[0]?.status }).toEqual({ status: 201, result: 'rejected' });
+  }
+
   async function storedTicket(id: string) {
     const { rows } = await ctx.db.query<{ data: { status: string }; site_id: string }>(
       `SELECT data, site_id FROM entities WHERE entity = 'ticket' AND id = $1`,
@@ -39,9 +47,10 @@ describeWithDb('write access is checked against the stored data', () => {
     const south = await ctx.fixtures.site('South');
     const techNorth = await ctx.fixtures.technician(north);
     const title = `Forbidden ${randomUUID()}`;
-    await push(techNorth, [
+    const res = await push(techNorth, [
       { id: asMutationId(1), name: 'ticket.create', args: { id: randomUUID(), siteId: south, title, description: '' } },
     ]);
+    expectRejected(res);
     const { rowCount } = await ctx.db.query(`SELECT 1 FROM entities WHERE data->>'title' = $1`, [title]);
     expect(rowCount).toBe(0);
   });
@@ -49,26 +58,28 @@ describeWithDb('write access is checked against the stored data', () => {
   // F-08: the original checked the siteId the client sends, not the site of the stored row.
   it("does not change the status of another site's ticket by claiming an accessible siteId", async () => {
     const { north, ticketId, techNorth } = await southTicketAndNorthTech();
-    await push(techNorth, [
+    const res = await push(techNorth, [
       {
         id: asMutationId(1),
         name: 'ticket.setStatus',
         args: { id: ticketId, siteId: north, from: 'open', to: 'cancelled' },
       },
     ]);
+    expectRejected(res);
     expect((await storedTicket(ticketId)).data.status).toBe('open');
   });
 
   it("does not add a part to another site's ticket by claiming an accessible siteId", async () => {
     const { north, ticketId, techNorth } = await southTicketAndNorthTech();
     const part = randomUUID();
-    await push(techNorth, [
+    const res = await push(techNorth, [
       {
         id: asMutationId(1),
         name: 'part.add',
         args: { id: part, ticketId, siteId: north, name: 'Seal', quantity: 1 },
       },
     ]);
+    expectRejected(res);
     const { rowCount } = await ctx.db.query(`SELECT 1 FROM entities WHERE entity = 'part' AND id = $1`, [part]);
     expect(rowCount).toBe(0);
   });
@@ -113,6 +124,9 @@ describeWithDb('write access is checked against the stored data', () => {
     const missing = await push(techNorth, [
       { id: asMutationId(1), name, args: args(randomUUID(), randomUUID(), north) },
     ]);
+    // Both answered (a push failing with 500 twice would compare equal too), with one result each.
+    expect([res.status, missing.status]).toEqual([201, 201]);
+    expect(res.body.results).toHaveLength(1);
     expect(res.body.results).toEqual(missing.body.results);
   });
 

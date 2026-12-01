@@ -155,19 +155,26 @@ describeWithDb('sync API (characterization)', () => {
 
     it('rejects malformed push bodies with 400', async () => {
       const tech = await ctx.fixtures.technician(await ctx.fixtures.site());
-      const bodies: unknown[] = [
-        null,
-        {},
-        { clientId: '', mutations: [] },
-        { clientId: 'c', mutations: {} },
-        { clientId: 'c', mutations: [{ id: 0, name: 'ticket.create', args: {} }] },
-        { clientId: 'c', mutations: [{ id: 1.5, name: 'ticket.create', args: {} }] },
-        { clientId: 'c', mutations: [{ id: 1, name: 'ticket.create', args: null }] },
-        { clientId: 'x'.repeat(65), mutations: [] },
+      // A valid client id where the mutations are what is wrong: an invalid one would be refused
+      // first, and the case would not reach the check it is about.
+      const clientId = randomUUID();
+      // Each body with the field its refusal names (the problem's `errors`, one per invalid field);
+      // null for a body that is not a JSON object at all, refused before any field is checked.
+      const bodies: Array<[unknown, string | null]> = [
+        [null, null],
+        [{}, 'clientId'],
+        [{ clientId: '', mutations: [] }, 'clientId'],
+        [{ clientId, mutations: {} }, 'mutations'],
+        [{ clientId, mutations: [{ id: 0, name: 'ticket.create', args: {} }] }, 'mutations.0.id'],
+        [{ clientId, mutations: [{ id: 1.5, name: 'ticket.create', args: {} }] }, 'mutations.0.id'],
+        [{ clientId, mutations: [{ id: 1, name: 'ticket.create', args: null }] }, 'mutations.0.args'],
+        [{ clientId: 'x'.repeat(65), mutations: [] }, 'clientId'],
       ];
-      for (const body of bodies) {
-        const res = await ctx.api.post('/sync/push', body, tech.token);
-        expect({ body, status: res.status }).toEqual({ body, status: 400 });
+      for (const [body, field] of bodies) {
+        const res = await ctx.api.post<{ errors?: string[] }>('/sync/push', body, tech.token);
+        const errors = res.body.errors ?? [];
+        const named = field === null ? errors.length === 0 : errors.some((e) => e.startsWith(field));
+        expect({ body, status: res.status, named }).toEqual({ body, status: 400, named: true });
       }
     });
 
