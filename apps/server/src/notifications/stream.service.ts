@@ -42,6 +42,12 @@ export interface StreamClient {
   backedUp(): boolean;
   /** Closes the connection of a client that stopped reading. */
   drop(): void;
+  /**
+   * Whether the connection has closed. Nest ends a stream when the request emits `close`, but it
+   * starts listening only once the handler has returned: a client that left while the guards ran
+   * (the token lookup) is never reported, so the stream checks for itself.
+   */
+  gone(): boolean;
 }
 
 interface Subscriber {
@@ -125,7 +131,8 @@ export class StreamService implements OnModuleDestroy {
       if (left > 0) this.perUser.set(client.user, left);
       else this.perUser.delete(client.user);
     };
-    return defer(() => from(client.sites())).pipe(
+    // A connection that closed before the stream started opens nothing (see StreamClient.gone).
+    return defer(() => (client.gone() ? EMPTY : from(client.sites()))).pipe(
       switchMap((sites) => (sites === null ? EMPTY : this.subscribe(sites, client))),
       // The Observable must not fail: Nest (10.4) writes its error's message to the client as an
       // `error` event and logs nothing, and the response has started, so no problem answer can be
@@ -243,6 +250,11 @@ export class StreamService implements OnModuleDestroy {
           });
       };
       const heartbeats = interval(this.heartbeatMs).subscribe(() => {
+        // A connection that closed without Nest noticing (see StreamClient.gone) ends its stream here.
+        if (client.gone()) {
+          out.complete();
+          return;
+        }
         backedUpTicks = client.backedUp() ? backedUpTicks + 1 : 0;
         if (backedUpTicks >= 2) client.drop();
         else if (backedUpTicks === 0) out.next({ type: 'heartbeat', data: {} });

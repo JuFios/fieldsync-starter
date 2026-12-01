@@ -239,7 +239,8 @@ export class SyncController {
   )
   // Synchronous on purpose: Nest 10 starts listening for the connection's close only once the handler
   // has returned the Observable, so a client that left while an async handler awaited would leave
-  // its subscription behind. The sites are looked up inside the Observable instead.
+  // its subscription behind. The sites are looked up inside the Observable instead. A client that
+  // left while the guards ran is caught by `gone`, which the stream checks itself.
   stream(@Req() req: AuthedRequest): Observable<MessageEvent> {
     return this.streams.events({
       user: req.user.id,
@@ -247,6 +248,7 @@ export class SyncController {
       sites: () => this.access.sitesIfStillSignedIn(this.db, req.user, req.tokenHash),
       backedUp: () => req.socket.writableNeedDrain,
       drop: () => req.socket.destroy(),
+      gone: () => req.socket.destroyed,
     });
   }
 }
