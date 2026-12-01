@@ -56,6 +56,17 @@ class ConcurrentIndex9999999999999 implements MigrationInterface {
   }
 }
 
+/** Needs an ACCESS EXCLUSIVE lock on a table the server reads and writes. */
+class AlterChangeLog9999999999995 implements MigrationInterface {
+  name = 'AlterChangeLog9999999999995';
+  async up(q: QueryRunner): Promise<void> {
+    await q.query('ALTER TABLE change_log ADD COLUMN probe int');
+  }
+  async down(q: QueryRunner): Promise<void> {
+    await q.query('ALTER TABLE change_log DROP COLUMN probe');
+  }
+}
+
 /** Reverting it fails after its first statement. */
 class FailingDown9999999999996 implements MigrationInterface {
   name = 'FailingDown9999999999996';
@@ -311,23 +322,29 @@ describeWithDb('database migrations', () => {
     expect(warnings).toEqual([expect.stringContaining('The migration lock was lost during the run')]);
   });
 
-  it("runs the migration command's migrations without the server's database timeouts", async () => {
-    const db = await emptyDatabase();
-    // Timeouts far shorter than the slow migration: the server's connections would cut it off.
-    const config = new ConfigService(
-      validate({
-        DATABASE_URL: db.url,
-        DB_STATEMENT_TIMEOUT_MS: '100',
-        DB_LOCK_TIMEOUT_MS: '100',
-        DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: '100',
-      }),
-    );
+  /** A DataSource as `npm run migrate` opens it, with the given variables. */
+  async function migrateDataSource(
+    db: TestDatabase,
+    env: Record<string, string>,
+    migrations: Array<new () => unknown>,
+  ): Promise<DataSource> {
     const factory = typeOrmOptions('migrate').useFactory;
     if (factory === undefined) throw new Error('typeOrmOptions has no factory');
-    const options = (await factory(config)) as DataSourceOptions;
-    const ds = new DataSource({ ...options, migrations: [...BASELINE, SlowTable9999999999998] });
+    const options = (await factory(new ConfigService(validate({ DATABASE_URL: db.url, ...env })))) as DataSourceOptions;
+    const ds = new DataSource({ ...options, migrations });
     sources.push(ds);
     await ds.initialize();
+    return ds;
+  }
+
+  it("runs the migration command's migrations without the server's statement timeout", async () => {
+    const db = await emptyDatabase();
+    // A statement timeout far shorter than the slow migration: the server's connections would cut it off.
+    const ds = await migrateDataSource(
+      db,
+      { DB_STATEMENT_TIMEOUT_MS: '100', DB_LOCK_TIMEOUT_MS: '150', DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: '5000' },
+      [...BASELINE, SlowTable9999999999998],
+    );
 
     expect(await runMigrations(ds)).toEqual([INITIAL, 'SlowTable9999999999998']);
     expect(
@@ -335,7 +352,30 @@ describeWithDb('database migrations', () => {
         `SELECT current_setting('statement_timeout') AS statement, current_setting('lock_timeout') AS lock,
                 current_setting('idle_in_transaction_session_timeout') AS idle`,
       ),
-    ).toEqual([{ statement: '0', lock: '0', idle: '0' }]);
+    ).toEqual([{ statement: '0', lock: '150ms', idle: '5s' }]);
+  });
+
+  it("fails a migration that cannot lock its table within the server's lock timeout, and applies it on the next run", async () => {
+    const db = await emptyDatabase();
+    await runMigrations(await dataSource(db));
+    const ds = await migrateDataSource(db, { DB_LOCK_TIMEOUT_MS: '200' }, [...BASELINE, AlterChangeLog9999999999995]);
+    const holder = new Client({ connectionString: db.url });
+    await holder.connect();
+    try {
+      // Another client's long transaction (a report, pg_dump, a psql session) reads the table.
+      await holder.query('BEGIN');
+      await holder.query('SELECT count(*) FROM change_log');
+      const started = Date.now();
+      await expect(runMigrations(ds)).rejects.toMatchObject({ driverError: { code: '55P03' } });
+      // Waited about the lock timeout, not until the other transaction ended: meanwhile the
+      // queued ACCESS EXCLUSIVE request would have held up every request of the server to the table.
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(await pendingMigrations(ds)).toEqual(['AlterChangeLog9999999999995']);
+    } finally {
+      await holder.end();
+    }
+
+    expect(await runMigrations(ds)).toEqual(['AlterChangeLog9999999999995']);
   });
 
   describe('reverting', () => {

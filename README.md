@@ -181,8 +181,20 @@ ran about once a millisecond (`config.spec.ts`).
 
 The three database timeouts are sent as session settings when each connection of the server's pool
 opens (node-postgres connection parameters), not set for the whole database: PostgreSQL advises
-against `lock_timeout` and `statement_timeout` in `postgresql.conf`, and `npm run migrate` uses its
-own connections without them.
+against `lock_timeout` and `statement_timeout` in `postgresql.conf`. `npm run migrate` takes
+`DB_LOCK_TIMEOUT_MS` and `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS` but not `DB_STATEMENT_TIMEOUT_MS`: an
+index built concurrently or a constraint validated on a large table may run far longer than a
+request, but a migration must not wait long for a lock. DDL that needs an `ACCESS EXCLUSIVE` lock
+(`ADD COLUMN`, `ADD`/`DROP CONSTRAINT`) waits behind any other client's transaction on the table
+(`pg_dump`, a report, an open `psql` session), and Postgres queues every later request to the table
+behind it, so the server would answer 503 for as long as that transaction lasts. A concurrent index
+build waits for every older transaction in the database, and that wait is a lock wait too.
+
+A migration that does not get its lock in time fails with `canceling statement due to lock timeout`
+and is not recorded. Find the transaction that holds the table (`pg_stat_activity`,
+`pg_blocking_pids()`), let it finish or end it, and run `npm run migrate` again: every migration may
+be run again after a failure part way (a concurrent index build that was cut off leaves an invalid
+index, which the next run drops and builds again).
 
 Values come from the environment, then from `.env` in the working directory (`apps/server/.env`
 for `npm start -w @fieldsync/server`) when present; the environment wins. Blank values count as
@@ -196,9 +208,9 @@ errors.
 | `PORT` | `3001` | 1–65535 | HTTP port of the API |
 | `DATABASE_URL` | required | A `postgres://` or `postgresql://` connection string (libpq rules, e.g. `?host=/var/run/postgresql` for a Unix socket) | Database connection; every connection setting, TLS included (`sslmode`, ...), belongs in it |
 | `DB_POOL_MAX` | `20` | 1–1000 | Maximum connections in the server's pool |
-| `DB_LOCK_TIMEOUT_MS` | `2000` | 1–600000 | Longest wait for one lock on a server connection (`lock_timeout`). A writer that waits longer, for example behind a transaction that hangs while holding the change log's head, gets a 503 with `Retry-After` and retries |
+| `DB_LOCK_TIMEOUT_MS` | `2000` | 1–600000 | Longest wait for one lock on a server connection (`lock_timeout`). A writer that waits longer, for example behind a transaction that hangs while holding the change log's head, gets a 503 with `Retry-After` and retries. `npm run migrate` waits for its locks this long too |
 | `DB_STATEMENT_TIMEOUT_MS` | `15000` | 1–3600000 | Longest run of one statement on a server connection (`statement_timeout`); a page of the log or a mutation takes milliseconds |
-| `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS` | `10000` | 1–3600000 | Postgres ends a server session that idles inside a transaction this long (`idle_in_transaction_session_timeout`), rolling it back and freeing its locks |
+| `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS` | `10000` | 1–3600000 | Postgres ends a server or `npm run migrate` session that idles inside a transaction this long (`idle_in_transaction_session_timeout`), rolling it back and freeing its locks |
 | `SEED_DEMO` | `false` | `true`, `false` | Insert demo sites, users and well-known tokens on startup (development only); the server logs a warning while it is on |
 | `CHANGELOG_RETENTION_SECONDS` | `604800` | 3600–2147483647 | Change-log entries older than this are removed by the GC, oldest first. A client whose cursor falls behind them is reset (410) and reloads from a snapshot. At least an hour: a snapshot must finish within the retention (see [3.3.6](#change-log-lifecycle-336)) |
 | `MUTATION_RESULT_RETENTION_SECONDS` | twice `CHANGELOG_RETENTION_SECONDS`, at least `1209600` | 3600–2147483647, ≥ `CHANGELOG_RETENTION_SECONDS` | Results of rejected mutations (and of applied ones that changed nothing) are kept this long, so a retried copy is answered with the same rejection; after it a rejection keeps only its code. Results of applied mutations go with the log entries of their changes |

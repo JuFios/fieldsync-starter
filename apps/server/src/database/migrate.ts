@@ -11,7 +11,8 @@ import { typeOrmOptions } from './typeorm';
 
 /**
  * The migration command's own module: the server's configuration (same variables, same validation)
- * and a DataSource of one connection, without the server's database timeouts (see typeOrmOptions).
+ * and a DataSource of one connection with the server's lock and idle-transaction timeouts but not
+ * its statement timeout (see typeOrmOptions).
  * Migrations run one after another on it; the lock has a connection of its own (see runMigrations).
  */
 @Module({})

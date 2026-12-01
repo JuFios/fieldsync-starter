@@ -128,7 +128,7 @@ export class EnvironmentVariables {
   /**
    * Longest wait for a row lock, per lock (PostgreSQL lock_timeout), on the server's connections. A
    * transaction that hangs while holding the change log's head must not stop every writer: they get
-   * a 503 and retry instead of waiting.
+   * a 503 and retry instead of waiting. The migration command waits for its locks this long too.
    */
   @Expose()
   @IntegerIn(1, 600_000)
