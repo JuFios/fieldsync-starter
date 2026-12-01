@@ -780,10 +780,11 @@ code for good: a copy that arrives however late is answered `rejected` with the 
 through. Like tombstones, kept rejections grow with what users do (a few dozen bytes each);
 partitioning `mutation_results` by age is the way once that matters.
 
-**Consequences.** The log, the tombstones and the results are bounded by the retention. New clients
+**Consequences.** The log and the results of applied mutations are bounded by the retention;
+tombstones and the codes of rejections are kept for good. New clients
 read the live state, not the history. A client away longer than the retention reloads and keeps
 its queue. Costs: a reset client downloads its whole state again; the snapshot must finish within
-the retention; a tombstone stays for every deletion.
+the retention; a tombstone stays for every deletion, and a code for every rejection.
 
 **NFRs, measured** (`npm run test:bench`, 16 clients, local Postgres 16, see [Indexes](#indexes) for
 the queries): one GC batch of 5000 versions takes about 10 ms; collecting a backlog of 200 000
@@ -947,8 +948,7 @@ database keeps (a token of another user, or a database that never learned its us
 the reason; the other user signs in after signing out). The session is then renewed with the new
 token and the name of the database it keeps (`BrowserSession.renew`, `fs_database`); every tab of
 the session reopens that database with the new token and sends the queue (component tests,
-e2e "says the token is not accepted"). A fresh sign-in uses the database named after its token, as
-before. The pages get
+e2e "says the token is not accepted"). A fresh sign-in uses the database named after its token. The pages get
 the client once it has loaded the stored state, so signing out can ask the queue; a change
 the browser refuses to store goes back into its form, to be saved again (e2e
 `offline-client.spec.ts`).
@@ -1811,6 +1811,7 @@ Ids are the ones used in commit messages and pull requests, so they are not cons
 | `e2e/ticket-sharing.spec.ts` | Expects `synced · 0 pending` instead of `idle · 0 pending` | The status line shows the indicator of task 3.3.3 |
 | `packages/sync-core/test/client.spec.ts` (all that name a client or answer with ids), `apps/server/test/access.spec.ts` | The client id `c1` becomes a UUID constant, and the mutation ids of fake answers and mutations are built with `asMutationId`; no assertion changed | Mutation and client ids are branded types, so a version cannot stand in for a mutation id; a client id is a lower-case UUID (the server accepts only UUIDs, see [3.3.1](#protocol-correctness-331)) |
 | `apps/server/test/access.spec.ts` | Tests renamed to what they check; the fake answers per query; admin and missing-`siteId` cases added | F-04 |
+| `apps/server/test/access.spec.ts` | Imports `accessibleSites` from `src/access/access` | The server's files are grouped by NestJS module ([Overview](#overview)); no assertion changed |
 | `apps/server/test/access.spec.ts` `authorize` tests | Removed with `authorize`; the tests of `accessibleSites` stay | F-08: write access is no longer decided by a function of the mutation's arguments but on the stored rows in the mutation's transaction, tested on Postgres (`write-access.spec.ts`, `access-matrix.spec.ts`, `foreign-writes.property.spec.ts`) |
 | `packages/sync-core/test/client.spec.ts` fake transports | Pull answers and snapshot pages list the user's `sites`; the site constant moved up to be shared | A pull answer without the list of sites is refused, since the list decides what the client drops ([3.3.4](#partial-replication-and-access-334)) |
 | `apps/server/test/pull.spec.ts` | Removed; replaced by `test/integration/pull-access.spec.ts` | F-01 |
@@ -2252,8 +2253,7 @@ On sites of about 2000 rows the planner keeps using `entities_site_idx` with an 
 (1.3 ms per page); the snapshot index matters for large sites, where the sort would read the whole
 site up to the page and make a snapshot quadratic. The expiring index holds only the results that
 are still to expire: kept rejections, which only grow, leave it when their reason is cleared, so a
-run never reads them again; it replaced `mutation_results_created_idx` (every result), which made
-the planner scan the table. `change_log_created_idx` was dropped: since the GC
+run never reads them again. `change_log_created_idx` was dropped: since the GC
 removes the log by version, no query filters it by `created_at`, and every write paid for it. The
 plans were checked with `EXPLAIN (ANALYZE, BUFFERS)` on that database; the migration builds and
 drops the indexes concurrently.
@@ -2298,7 +2298,7 @@ series).
 
 | Metric | Type | Labels | What |
 |---|---|---|---|
-| `fieldsync_change_delivery_seconds` | histogram | | Task 3.3.8, write to delivery to another client: for every change a pull returns, the time since it was written (the server's clock stamped both), except the changes of the pulling client's own mutations (`change_log.client_id`, never sent to clients). An offline client's pull counts its time offline |
+| `fieldsync_change_delivery_seconds` | histogram | | Task 3.3.8, write to delivery to another client: for every change a pull returns, the time since it was written (the server's clock stamped both), except the changes of the pulling client's own mutations (`change_log.client_id`, never sent to clients). An offline client's pull counts its time offline; changes a device wrote under a client id it then gave up (after a 409 or a 403) count as delivered to another client when it pulls them under the new id |
 | `fieldsync_poke_delay_seconds` | histogram | | From a change being announced in its transaction to the poke being written to a stream, on every instance |
 | `fieldsync_mutations_total` | counter | `outcome`: applied, rejected, duplicate | Mutations handled; a copy counts as a copy, whatever its original outcome |
 | `fieldsync_mutations_rejected_total` | counter | `code` | Task 3.3.8: rejections by code, each mutation once |
