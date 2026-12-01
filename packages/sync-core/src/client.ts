@@ -1,7 +1,7 @@
 import { backoffDelay, DEFAULT_BACKOFF, type BackoffPolicy } from './backoff';
 import { replaceClientId, retireClientId, type RecoveryPort, type Restarted } from './client-id-recovery';
 import { systemClock, type SyncClock, type TimerHandle } from './clock';
-import { ClientDisposed, RequestTimeout, StorageFailure } from './errors';
+import { ClientDisposed, RejectionAlreadyResolved, RequestTimeout, StorageFailure } from './errors';
 import { MUTATORS, MutationRejected, partsInState, type MutatorTx } from './mutators';
 import { RejectionBook, type RejectedMutation } from './rejection-book';
 import {
@@ -49,7 +49,7 @@ import {
   type Version,
 } from './types';
 
-export { ClientDisposed, RequestTimeout, StorageFailure } from './errors';
+export { ClientDisposed, RejectionAlreadyResolved, RequestTimeout, StorageFailure } from './errors';
 export type { RejectedMutation } from './rejection-book';
 
 /**
@@ -596,6 +596,8 @@ export class SyncClient {
    * reload. Rejects with a TypeError, without queueing anything, when `args` cannot be sent as JSON
    * (a BigInt, a cycle; see {@link wireArgs}) or would not fit in one push, and with a
    * {@link StorageFailure} when the storage refuses the write (the client then reports `STORAGE`).
+   * An answer to a rejection that is no longer kept (`options.resolves`; answered or dismissed in
+   * another tab) rejects with {@link RejectionAlreadyResolved}, queues nothing and reports no error.
    */
   async mutate(name: MutatorName, args: Record<string, unknown>, options: MutateOptions = {}): Promise<void> {
     await this.ready;
@@ -614,6 +616,14 @@ export class SyncClient {
         ...(options.resolves === undefined ? {} : { resolves: options.resolves }),
       });
     } catch (err) {
+      if (err instanceof RejectionAlreadyResolved) {
+        // Answered or dismissed elsewhere: this tab stops showing it too. The storage wrote nothing.
+        if (!this.disposed && this.rejected.all.some((r) => r.seq === err.seq)) {
+          this.rejected.remove(err.seq);
+          this.emit();
+        }
+        throw err;
+      }
       const failure = new StorageFailure(err);
       this.lastError = syncErrorOf(failure);
       this.setStatus('error');

@@ -23,3 +23,14 @@ export class ClientDisposed extends Error {
     this.name = 'ClientDisposed';
   }
 }
+
+/**
+ * An answer to a kept rejection (`MutateOptions.resolves`) when the rejection is no longer kept: it
+ * was answered or dismissed already, perhaps in another tab. Nothing was queued.
+ */
+export class RejectionAlreadyResolved extends Error {
+  constructor(readonly seq: number) {
+    super(`The rejection ${seq} was already answered or dismissed`);
+    this.name = 'RejectionAlreadyResolved';
+  }
+}

@@ -1351,8 +1351,10 @@ refused it, and with what can be done, acting on the data as it is now:
 | any, after a revocation | The reason is withheld ([3.3.4](#partial-replication-and-access-334)) | dismiss |
 
 An action queues another change that names the rejection (`mutate(…, { resolves: seq })`): the
-rejection is removed in the transaction that queues it, so an answer is queued once whatever the
-page does in between. Rejections are keyed by their storage `seq`, since mutation ids start again
+rejection is removed in the transaction that queues it, and the same transaction checks that it is
+still kept, so an answer is queued once whatever the page does in between, and also when two tabs
+both still show the rejection: the later answer queues nothing and rejects with
+`RejectionAlreadyResolved`, and the panel says it was already answered in another tab. Rejections are keyed by their storage `seq`, since mutation ids start again
 from 1 under a new client id.
 
 **Subscriptions.** Components read the client through `useSyncExternalStore` with a `subscribe`

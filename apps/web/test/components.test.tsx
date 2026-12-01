@@ -91,6 +91,31 @@ describe('the rejections panel', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('could not store your answer');
     expect(screen.getAllByRole('group')).toHaveLength(1);
   });
+
+  it('says that another tab already answered a rejection, and does not offer it again', async () => {
+    const server = new FakeServer();
+    server.answer = () => ({ code: 'INTERNAL', message: 'boom' });
+    const storage = new MemoryStorage();
+    const client = clientOf(server, storage);
+    await client.mutate('ticket.create', { id: T, siteId: NORTH, title: 'Pump', description: '' });
+    await client.sync();
+    const [rejection] = client.rejections;
+    if (!rejection) throw new Error('rejected');
+    // Another tab of the user dismisses it; this tab has not heard of that yet.
+    await storage.commit({ rejections: { delete: [rejection.seq] } });
+    const user = userEvent.setup();
+    render(<RejectionsPanel client={client} />);
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+
+    expect(await screen.findByRole('status')).toHaveTextContent('already answered in another tab');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryAllByRole('group')).toHaveLength(0);
+    expect((await storage.loadQueue()).pending).toEqual([]);
+    expect(client.syncError).toBeUndefined();
+
+    await user.click(screen.getByRole('button', { name: 'OK' }));
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
 });
 
 describe('the ticket list', () => {
