@@ -1,3 +1,4 @@
+import { REJECTION_CODES } from '@fieldsync/sync-core';
 import { Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { NextFunction, Request, Response } from 'express';
@@ -115,6 +116,10 @@ export class Metrics {
     private readonly dataSource: DataSource,
   ) {
     collectDefaultMetrics({ register: this.registry });
+    // prom-client exports a labelled series only once it is incremented, so the first rejection of a
+    // code would appear already at 1 and `increase()` would not see it (an alert on INTERNAL would
+    // stay silent). Every code is exported from 0 instead (Prometheus "Avoid missing metrics").
+    for (const code of REJECTION_CODES) this.rejections.inc({ code }, 0);
     // prom-client calls a gauge's collect with the gauge as `this`, so the figures are reached
     // through these.
     const stats = () => this.databaseStats();

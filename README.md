@@ -2362,7 +2362,7 @@ series).
 | `fieldsync_change_delivery_seconds` | histogram | | Task 3.3.8, write to delivery to another client: for every change a pull returns, the time since it was written (the server's clock stamped both), except the changes of the pulling client's own mutations (`change_log.client_id`, never sent to clients). An offline client's pull counts its time offline; changes a device wrote under a client id it then gave up (after a 409 or a 403) count as delivered to another client when it pulls them under the new id |
 | `fieldsync_poke_delay_seconds` | histogram | | From a change being announced in its transaction to the poke being written to a stream, on every instance |
 | `fieldsync_mutations_total` | counter | `outcome`: applied, rejected, duplicate | Mutations handled; a copy counts as a copy, whatever its original outcome |
-| `fieldsync_mutations_rejected_total` | counter | `code` | Task 3.3.8: rejections by code, each mutation once |
+| `fieldsync_mutations_rejected_total` | counter | `code` | Task 3.3.8: rejections by code, each mutation once. Every code is exported from 0 at start-up, so `increase()` sees the first rejection of a code (an alert on `INTERNAL` fires on one) |
 | `fieldsync_streams_open` | gauge | | Task 3.3.8: open notification streams of the instance |
 | `fieldsync_change_log_entries` | gauge | | Task 3.3.8: size of the change log, `head − floor` (versions have no gaps and the GC removes a prefix, so no rows are counted) |
 | `fieldsync_change_log_head_version`, `…_floor_version`, `fieldsync_change_log_bytes` | gauge | | The log's version range, and its size with its indexes |
