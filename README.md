@@ -2444,9 +2444,13 @@ here; it becomes worth it once requests cross several services.
   change and the full test suite as the safety net.
 - `typeorm` is flagged (moderate) through its `glob` dependency's command-line tool, which is never
   run: migrations are listed explicitly, not globbed.
-- Docker base images use the `node:20.19-alpine` and `nginxinc/nginx-unprivileged:1.28-alpine` tags, not digests. CI reports the images' known
-  vulnerabilities (Trivy, HIGH and CRITICAL) in the job summary without failing the build; most of
-  them come from the kept runtime versions and from the npm copy in the Node base image.
+- Docker base images use tags, not digests: `node:20.19-alpine` and
+  `nginxinc/nginx-unprivileged:1.30-alpine`, the stable branch of nginx, which its maintainers
+  rebuild with Alpine's fixes. CI reports the images' known vulnerabilities (Trivy, HIGH and
+  CRITICAL) in the job summary without failing the build. In the server image they come from the
+  kept Node.js version: the `node:20.19-alpine` tag is no longer rebuilt, so its Alpine packages
+  and its copy of npm (`cross-spawn`, `tar`) keep theirs; the server does not run npm. In the web
+  image they are the Alpine packages fixed after the tag's last rebuild.
 - The web app must be served from a secure context (HTTPS, or `localhost`): like the original
   code, it creates client, ticket and part ids with `crypto.randomUUID`, which browsers expose only
   there.

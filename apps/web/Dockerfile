@@ -2,7 +2,7 @@
 # Web image: the files of the Next.js static export, served by nginx as an unprivileged user. No
 # Next.js server runs: every page reads its data in the browser. Node 20 builds it; see "Limitations".
 ARG NODE_IMAGE=node:20.19-alpine
-ARG NGINX_IMAGE=nginxinc/nginx-unprivileged:1.28-alpine
+ARG NGINX_IMAGE=nginxinc/nginx-unprivileged:1.30-alpine
 
 FROM ${NODE_IMAGE} AS build
 WORKDIR /app
