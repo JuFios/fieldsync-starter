@@ -9,14 +9,16 @@ import {
   type Session,
   type StorageClosedReason,
 } from '@fieldsync/sync-core';
-import { API, browserLocks } from './browser';
+import { API, browserLocks, sessions, signedOutOf } from './browser';
 
 /**
- * Why the app cannot work right now, other than being signed out. `blocked` passes: the other tab
- * keeps an older local schema open, and the app goes on once it is closed. `outdated`: this app is
- * older than the data on the device, which it leaves as it is for the current app.
+ * Why the app cannot work right now, other than being signed out. `storage`: the browser lets the app
+ * keep no data. `blocked` passes: the other tab keeps an older local schema open, and the app goes on
+ * once it is closed. `outdated`: this app is older than the data on the device, which it leaves as it
+ * is for the current app. `closed`: the browser closed the open database (its site data was cleared,
+ * or a disk error), which a reload opens again.
  */
-export type Problem = 'storage' | 'superseded' | 'blocked' | 'outdated';
+export type Problem = 'storage' | 'superseded' | 'blocked' | 'outdated' | 'closed';
 
 /** The open database of a session: its name, its storage and its client. */
 export interface Opened {
@@ -61,7 +63,7 @@ export function openClient(session: Session, events: OpenEvents): () => Opened |
       // Without its storage the client can do nothing, but it would keep leading the user's tabs
       // (its lock and its stream): disposed, it lets a tab that can sync take over.
       mine?.client.dispose();
-      events.problem(reason === 'superseded' ? 'superseded' : 'storage');
+      events.problem(reason === 'superseded' ? 'superseded' : 'closed');
     }
   };
   void (async () => {
@@ -70,6 +72,7 @@ export function openClient(session: Session, events: OpenEvents): () => Opened |
       // Nothing of the original client's localStorage entries is taken (they may be another user's);
       // they are removed once the database exists.
       const name = await databaseOf(session);
+      if (stopped) return;
       const storage = await IdbSyncStorage.open(name, {
         legacy: localStorageLegacy(localStorage),
         // Changes are queued holding the queue's lock shared, so signing out can count them for sure.
@@ -81,8 +84,26 @@ export function openClient(session: Session, events: OpenEvents): () => Opened |
       });
       // The open is through; a newer app may have closed the database again meanwhile.
       events.unblocked();
-      if (stopped) {
+      // Another tab may have signed out after this one read the session and deleted the database
+      // before this open, which then created it anew: no client fills it with the data of a user who
+      // signed out, and the database goes again (this tab may have left the session meanwhile, after
+      // its deletion of the databases listed none such). A sign-out that has not reached this tab's
+      // `localStorage` yet is told by its `storage` event instead (see `useSyncSession`).
+      let out: boolean;
+      try {
+        out = await signedOutOf(name, sessions().current());
+      } catch (err) {
         storage.close();
+        throw err;
+      }
+      if (out || stopped) {
+        storage.close();
+        if (out) {
+          // Its user signed out, so it goes as the sign-out's deletion would have it; a failure here is
+          // left to the deletion of the signed-out tab (see `useSyncSession`), which runs next.
+          void IdbSyncStorage.delete(name).catch(() => undefined);
+          if (!stopped) events.signedOutElsewhere();
+        }
         return;
       }
       // Ask the browser not to evict the queue under storage pressure (it decides; Firefox asks the

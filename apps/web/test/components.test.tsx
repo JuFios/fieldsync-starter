@@ -10,6 +10,7 @@ import {
 import { RejectionsPanel } from '../app/_components/rejections-panel';
 import { StatusBar } from '../app/_components/status-bar';
 import { RenewContext, type RenewOutcome } from '../app/_lib/sync-context';
+import { SignInForm } from '../app/_session/screens';
 import { TicketCard } from '../app/ticket/_components/ticket-card';
 import { NewTicketForm, TicketList } from '../app/_components/tickets';
 import { CLIENT, clientOf, FakeServer, NORTH, ticket } from './support';
@@ -403,6 +404,36 @@ describe('the ticket card', () => {
       description: 'Fixed',
       base: { description: 'Leaks' },
     });
+  });
+});
+
+describe('signing in', () => {
+  it('says that a token no request can carry is no token, instead of signing in with it', async () => {
+    const signIn = jest.fn();
+    render(<SignInForm onSignIn={signIn} />);
+    const input = screen.getByPlaceholderText('token');
+    // tech-a-token typed with the Ukrainian keyboard layout.
+    await userEvent.type(input, 'еуср-ф-ещлут');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/check the keyboard layout/);
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+    expect(input).toHaveAccessibleDescription(/check the keyboard layout/);
+    expect(input).toHaveValue('еуср-ф-ещлут');
+    expect(signIn).not.toHaveBeenCalled();
+  });
+
+  it('signs in with the token without surrounding spaces, and takes no empty one', async () => {
+    const signIn = jest.fn();
+    render(<SignInForm onSignIn={signIn} />);
+    const input = screen.getByPlaceholderText('token');
+    await userEvent.type(input, '   ');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(signIn).not.toHaveBeenCalled();
+    await userEvent.clear(input);
+    await userEvent.type(input, ' tech-a-token ');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(signIn).toHaveBeenCalledWith('tech-a-token');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });
 

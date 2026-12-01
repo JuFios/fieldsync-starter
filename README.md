@@ -880,7 +880,15 @@ the user signed in again: it takes up the session stored by then instead of sign
 deletion first checks, right before it starts, that nobody is signed in. Tabs see each other's
 `localStorage` writes asynchronously, so every sign-in stores an id of its own next to the token
 (`BrowserSession`): a tab that still reads the session it was told is signed out takes that for a
-late read, not for the same user signing in again, and signs out too.
+late read, not for the same user signing in again, and signs out too. A signed-in tab follows the
+stored session as well (the `storage` event): once nobody is signed in, or a sign-in since uses
+another database, it leaves its session at once instead of waiting for the deletion to close its
+database. A tab that read the session but opens its database only after the deletion (busy in
+between) would create that database anew: it checks the stored session once the database is open,
+starts no client in it, deletes it and leaves. A tab that took up another user's session deletes the
+database of the session it left as well, in case it filled one created anew before it was told
+(component tests, e2e "a tab that opens the database only after another tab signed out keeps
+nothing of the user").
 
 | Point a page can close at | What the client does after the reload |
 |---|---|
@@ -970,7 +978,11 @@ database keeps (a token of another user, or a database that never learned its us
 the reason; the other user signs in after signing out). The session is then renewed with the new
 token and the name of the database it keeps (`BrowserSession.renew`, `fs_database`); every tab of
 the session reopens that database with the new token and sends the queue (component tests,
-e2e "says the token is not accepted"). A fresh sign-in uses the database named after its token. The pages get
+e2e "says the token is not accepted"); what was typed into a form of an open page and not saved yet
+is lost then, while everything saved stays queued (see [Limitations](#limitations--what-wed-do-differently)).
+A token that no request header can carry (a letter typed in another keyboard layout) is refused on the
+sign-in form, saying why: `fetch` refuses such a header as if the network failed, which would show
+`offline` for good. A fresh sign-in uses the database named after its token. The pages get
 the client once it has loaded the stored state, so signing out can ask the queue; a change
 the browser refuses to store goes back into its form, to be saved again (e2e
 `offline-client.spec.ts`).
@@ -1316,8 +1328,9 @@ style attributes and no `<style>` elements, which lets the CSP refuse inline sty
 line, ticket statuses and rejections carry colour and an icon, never colour alone: the words stay.
 
 **States.** Before anyone is signed in: "Starting", then the sign-in form. The app: the storage
-cannot be used (private mode), another tab keeps an older local schema open, the data is newer than
-the app, a newer app is open in another tab, each with what to do. The list: loading, not on this
+cannot be used (private mode, or site data blocked), another tab keeps an older local schema open, the
+data is newer than the app, a newer app is open in another tab, the browser closed the database
+(its site data cleared, or a disk error; a reload opens it again), each with what to do. The list: loading, not on this
 device yet (before the first snapshot, with what loading waits for: the network, a sign-in the
 server accepts, an update, or storage), empty, the tickets. The card: no ticket chosen, loading, not
 on this device yet (the same reasons), not on this device (deleted, moved to another site, or access revoked), the ticket. A page
@@ -2439,7 +2452,10 @@ here; it becomes worth it once requests cross several services.
   asserted, since an objective needs the servers and the database on hardware of their own.
 - Offline client (see [3.3.3](#offline-first-client-333) and [3.3.7](#schema-evolution-337)): it
   needs IndexedDB, Web Locks and BroadcastChannel (secure contexts); signing out with unsynced
-  changes discards them after a confirmation; the original client, which sends no protocol version, cannot understand "update
+  changes discards them after a confirmation; signing in again with a new token reopens the database
+  in every tab of the user, and what was typed into a form there and not saved yet is lost (what was
+  saved stays queued): keeping it would take swapping the token inside a running client instead of
+  reopening it; the original client, which sends no protocol version, cannot understand "update
   required". Every deletion keeps a tombstone for good.
 - Log lifecycle (see [3.3.6](#change-log-lifecycle-336)): a snapshot must finish within the
   retention; a

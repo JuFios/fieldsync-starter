@@ -1,9 +1,16 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { databaseOf, deleteSyncDatabases, sessionAfter, type Session, type SyncClient } from '@fieldsync/sync-core';
+import {
+  databaseOf,
+  deleteSyncDatabases,
+  IdbSyncStorage,
+  sessionAfter,
+  type Session,
+  type SyncClient,
+} from '@fieldsync/sync-core';
 import type { RenewOutcome } from '../_lib/sync-context';
-import { sessions } from './browser';
+import { sessions, signedOutOf } from './browser';
 import { openClient, type Opened, type Problem } from './open-client';
 import { renewSession } from './renew';
 import { signOutOf } from './sign-out';
@@ -39,7 +46,13 @@ export function useSyncSession(): SyncSession {
   const opened = useRef<Opened | null>(null);
 
   useEffect(() => {
-    setSession(sessions().current());
+    try {
+      setSession(sessions().current());
+    } catch {
+      // The browser lets this site keep no data: `localStorage` throws a SecurityError where site data
+      // is blocked, or is null where storage is turned off. IndexedDB is refused the same way.
+      setProblem('storage');
+    }
   }, []);
 
   // A tab that shows the sign-in form takes up a session signed in in another tab, as a reload would
@@ -55,25 +68,34 @@ export function useSyncSession(): SyncSession {
     return () => window.removeEventListener('storage', onStorage);
   }, [session]);
 
-  // Another tab signed the user in again with a new token into the database of this tab's session (see
-  // `renew`): this tab goes on with it too. Matched by the session's database name, not by the database
-  // this tab has open: one still opening (or blocked by another tab) would miss the renewal for good,
-  // and then neither sign in again nor sign out, since both see the session changed. Taken up once the
-  // token changed: a renewal always changes it and writes it last, so a read between the other tab's
-  // writes (a new id, the old token) is not taken for the renewed session, which would reopen the
-  // database with a token the server refuses. Checked once on start too, for a renewal written before
-  // the listener was added.
+  // Follows the session stored in `localStorage` (MDN: the `storage` event reaches the other documents
+  // of the origin). Another tab signed the user in again with a new token into the database of this
+  // tab's session (see `renew`): this tab goes on with it too. Matched by the session's database, not
+  // by the database this tab has open: one still opening (or blocked by another tab) would miss the
+  // renewal for good, and then neither sign in again nor sign out, since both see the session changed.
+  // Taken up once the token changed: a renewal always changes it and writes it last, so a read between
+  // the other tab's writes (a new id, the old token) is not taken for the renewed session, which would
+  // reopen the database with a token the server refuses. Nobody signed in, or a sign-in into another
+  // database: another tab signed out, and this tab leaves the session as when the deletion closes its
+  // database, also when it holds none (still opening, or open after the deletion, which created it
+  // anew). Checked once on start too, for a change written before the listener was added.
   useEffect(() => {
     if (!session) return;
     let stopped = false;
     const database = databaseOf(session);
     const check = () => {
+      const stored = sessions().current();
       void database.then(
-        (name) => {
+        async (name) => {
+          const out = await signedOutOf(name, stored);
           if (stopped) return;
-          const stored = sessions().current();
-          if (stored?.database === undefined || stored.database !== name) return;
-          if (stored.token !== session.token) setSession(stored);
+          if (out) {
+            stopped = true;
+            left.current = session;
+            setSession(null);
+          } else if (stored && stored.token !== session.token) {
+            setSession(stored);
+          }
         },
         // The name cannot be made without Web Crypto; opening the database fails the same way and
         // reports it (see `openClient`).
@@ -98,12 +120,22 @@ export function useSyncSession(): SyncSession {
       // that a closed page interrupted after removing the token. A tab that learned of a sign-out late
       // may run this after the user signed in again in another tab: what is stored decides, right
       // before deleting, and that session is taken up instead. What this tab left does not count:
-      // still reading it is the sign-out not having reached this tab's localStorage yet.
+      // still reading it is the sign-out not having reached this tab's localStorage yet. The session
+      // taken up keeps its own database; the one of the session this tab left goes, if it is another:
+      // this tab may have created it anew after the sign-out deleted it (see `openClient`).
       let stopped = false;
       const now = () => sessionAfter(left.current, sessions().current());
       void deleteSyncDatabases({ signedOut: () => now() === null })
-        .then((deleted) => {
-          if (!deleted && !stopped) setSession(now());
+        .then(async (deleted) => {
+          if (deleted || stopped) return;
+          const next = now();
+          const previous = left.current;
+          if (previous && next) {
+            const [gone, kept] = await Promise.all([databaseOf(previous), databaseOf(next)]);
+            // A tab that still holds it closes it when the deletion asks (and leaves that session).
+            if (gone !== kept) void IdbSyncStorage.delete(gone).catch(() => setProblem('storage'));
+          }
+          if (!stopped) setSession(next);
         })
         .catch(() => {
           if (!stopped) setProblem('storage');

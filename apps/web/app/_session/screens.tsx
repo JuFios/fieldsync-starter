@@ -1,9 +1,10 @@
 'use client';
 
 import { ArrowRight, LogOut, RotateCw, Sparkles, TriangleAlert } from 'lucide-react';
-import type { FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { Brand, CenteredCard } from '../_components/ui';
 import type { AppUpdate } from '../_lib/use-app-update';
+import { isSendableToken } from './browser';
 import type { Problem } from './open-client';
 
 /** What each problem means for the user; the ones a reload solves come with a Reload button. */
@@ -15,6 +16,8 @@ const PROBLEMS = {
     'This device has data from a newer version of FieldSync. Reload to get that version; your changes are kept.',
   superseded:
     'A newer version of FieldSync is open in another tab. Reload this page to continue; your changes are kept.',
+  closed:
+    'The browser closed the data FieldSync keeps on this device (its site data was cleared, or storing failed). Reload to continue.',
 } as const satisfies Record<Problem, string>;
 
 function ReloadButton({ reload }: { reload: () => void }) {
@@ -42,10 +45,18 @@ export function ProblemCard({ problem, reload }: { problem: Problem; reload: () 
 }
 
 export function SignInForm({ onSignIn }: { onSignIn: (token: string) => void }) {
+  // A token no request can carry signs nobody in: said here, since the app would only find the
+  // server unreachable (`fetch` refuses such a header as if the network failed).
+  const [unsendable, setUnsendable] = useState(false);
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const value = new FormData(e.currentTarget).get('token');
-    if (typeof value === 'string' && value) onSignIn(value);
+    // Surrounding spaces are no part of a token, as when signing in again (`RenewForm`).
+    const token = typeof value === 'string' ? value.trim() : '';
+    if (!token) return;
+    const sendable = isSendableToken(token);
+    setUnsendable(!sendable);
+    if (sendable) onSignIn(token);
   };
   return (
     <CenteredCard>
@@ -57,10 +68,24 @@ export function SignInForm({ onSignIn }: { onSignIn: (token: string) => void }) 
             Enter an access token (demo: admin-token, tech-a-token, tech-b-token).
           </p>
         </div>
-        <label className="block">
-          <span className="field-label">Access token</span>
-          <input name="token" placeholder="token" autoComplete="off" className="field" />
-        </label>
+        <div>
+          <label className="block">
+            <span className="field-label">Access token</span>
+            <input
+              name="token"
+              placeholder="token"
+              autoComplete="off"
+              aria-invalid={unsendable}
+              aria-describedby={unsendable ? 'token-problem' : undefined}
+              className="field aria-invalid:border-rose-400 aria-invalid:focus:ring-rose-500"
+            />
+          </label>
+          {unsendable && (
+            <p id="token-problem" role="alert" className="mt-1.5 text-sm text-rose-600">
+              No access token has these characters: check the keyboard layout.
+            </p>
+          )}
+        </div>
         <button type="submit" className="btn btn-primary w-full">
           Sign in
           <ArrowRight aria-hidden="true" />

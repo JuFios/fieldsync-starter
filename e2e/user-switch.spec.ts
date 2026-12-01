@@ -373,6 +373,57 @@ test('a tab that still reads the old token when it learns of a sign-out signs ou
   }
 });
 
+test('a tab that opens the database only after another tab signed out keeps nothing of the user', async ({
+  browser,
+  world,
+}) => {
+  const site = await world.site('Opened after sign-out');
+  const tech = await world.technician(site);
+  const context = await browser.newContext();
+  try {
+    const here = await context.newPage();
+    await signIn(here, tech.token);
+    await new TicketsPage(here).create('Signed-out user ticket', site);
+    await expect(here.getByText('synced · 0 pending')).toBeVisible();
+
+    // The other tab reads the session as it starts, but names its database (a SHA-256 of the
+    // token) and so opens it only once let through: a tab busy between the two, which another
+    // tab's sign-out overtakes.
+    const late = await context.newPage();
+    await late.addInitScript(() => {
+      const subtle = crypto.subtle;
+      const digest = subtle.digest.bind(subtle);
+      const gate = new Promise<void>((resolve) => {
+        Object.assign(window, { letOpen: resolve });
+      });
+      Object.defineProperty(subtle, 'digest', {
+        value: async (...args: Parameters<SubtleCrypto['digest']>) => {
+          await gate;
+          return digest(...args);
+        },
+      });
+    });
+    await goto(late, '/');
+    await expect(late.getByText('Opening the data on this device')).toBeVisible();
+
+    await here.getByRole('button', { name: 'Sign out' }).click();
+    await expect(here.getByRole('button', { name: 'Sign in' })).toBeVisible();
+    const databases = () =>
+      here.evaluate(async () =>
+        (await indexedDB.databases()).map((d) => d.name).filter((n) => n?.startsWith('fieldsync')),
+      );
+    await expect.poll(databases).toEqual([]);
+
+    // Opened now, the database is created anew: the tab leaves the session instead of filling it.
+    await late.evaluate(() => (window as unknown as { letOpen: () => void }).letOpen());
+    await expect(late.getByRole('button', { name: 'Sign in' })).toBeVisible();
+    await expect(late.getByRole('link', { name: 'Signed-out user ticket' })).toHaveCount(0);
+    await expect.poll(databases).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
 test('says the token is not accepted, instead of offline, and keeps a change made meanwhile', async ({
   browser,
   world,
