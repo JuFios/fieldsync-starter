@@ -27,10 +27,10 @@ export function describeViolation(v: Violation): string {
   }
 }
 
-/** The command that replays a scenario: its fast-check seed and path (and replay hint). */
+/** The command that replays a scenario without shrinking it again. */
 export function replayCommand(profile: string, failure: Pick<Failure, 'seed' | 'path' | 'replayPath'>): string {
   const hint = failure.replayPath ? ` --replay-path '${failure.replayPath}'` : '';
-  return `npm run sim -- --profile ${profile} --seed ${failure.seed} --path ${failure.path}${hint} --trace`;
+  return `npm run sim -- --profile ${profile} --seed ${failure.seed} --path ${failure.path}${hint} --shrink-ms 0 --trace`;
 }
 
 /** A readable account of a failure: what broke, how to replay it, the steps and the end of the trace. */

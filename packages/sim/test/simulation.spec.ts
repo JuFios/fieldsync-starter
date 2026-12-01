@@ -216,7 +216,10 @@ describe('simulation engine (against the in-memory reference server)', () => {
 
       const text = formatFailure(failure);
       expect(text).toContain(`profile baseline, seed ${SEED}, path ${failure.path}`);
-      expect(text).toContain(`npm run sim -- --profile baseline --seed ${SEED} --path ${failure.path}`);
+      expect(text).toContain(
+        `Replay: npm run sim -- --profile baseline --seed ${SEED} --path ${failure.path} ` +
+          `--replay-path '${failure.replayPath}' --shrink-ms 0 --trace`,
+      );
       expect(text).toContain(`shrunk from ${failure.foundSteps} to ${failure.result.script.length} steps`);
     }, 60_000);
   });

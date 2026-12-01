@@ -2042,7 +2042,7 @@ first violation that the profile does not tolerate, shrinks it for up to `--shri
 ```text
 Simulation failed: profile <name>, seed <seed>, path <path> (trace <hash>)
   - <signature> at <client>: missing=… unexpected=… different=…
-Replay: npm run sim -- --profile <name> --seed <seed> --path <path> --replay-path '<hint>' --trace
+Replay: npm run sim -- --profile <name> --seed <seed> --path <path> --replay-path '<hint>' --shrink-ms 0 --trace
 Scenario (shrunk from <n> to <m> steps in <k> shrinks):
   0. act c1 edit-ticket
   1. deliver #0 fault=duplicate
@@ -2051,9 +2051,10 @@ Last 60 trace lines:
   …
 ```
 
-The `Replay` line runs exactly that scenario again and prints its full trace (`--trace`). As soon
-as a profile is done, its summary follows: how many runs showed each signature, with their paths,
-and the average run statistics; a later failure or Ctrl+C does not lose it. Progress goes to stderr
+The `Replay` line runs exactly that scenario again, skips further shrinking (`--shrink-ms 0`), and
+prints its full trace (`--trace`). As soon as a profile is done, its summary shows how many runs
+showed each signature, their paths and the average run statistics. A later failure or Ctrl+C does
+not lose it. Progress goes to stderr
 with the runs per second and the estimated time left. Profiles are independent, so a long search
 can run one process per profile (`--profile`) in parallel; each uses its own database. Exit codes: 0 no unexpected violation, 1 unexpected violations, 2 invalid options,
 130 interrupted (Ctrl+C finishes the current scenario and cleans up; a second Ctrl+C quits at once).
@@ -2070,9 +2071,9 @@ once they are older than six hours).
   `DATABASE_URL=postgres://fieldsync:fieldsync@localhost:5432/fieldsync`.
 - *`--path needs the --seed it was found with`*: a path means nothing without its seed; copy the
   whole `Replay` line.
-- *A replay passes although the search failed*: the run reports `failed once but passed on replay`
-  and stops; that is a determinism defect in the code under test or the harness, and must be
-  investigated, not retried.
+- *A replay passes although the search failed*: compare its trace with the original. If this happens
+  during automatic shrinking, the search stops with `failed once but passed on replay`. Investigate
+  the difference in the code under test or the harness.
 
 ### CI corpus and budget
 
@@ -2136,15 +2137,15 @@ truncated bodies, 1.6 links down, 0.5 one-way partitions, 0.7 reloads, 0.7 tab c
 of granted ones, fails the `access` profile within its first ten runs from seed 1
 (`foreign-site-rows`, `divergence`).
 
-**Seeds that found defects of the starter code.** Each was found by a search of 1000 runs per
-profile; a found run replays on the commit before the fix with
-`npm run sim -- --profile <name> --seed <seed> --path <path> --trace`.
+**Seeds that found defects of the starter code.** The counts are from the original searches of
+1000 runs per profile. The listed paths were verified on the parent of the corresponding fix with
+`npm run sim -- --profile <name> --seed <seed> --path <path> --shrink-ms 0 --trace`.
 
-| Defect | Signature | Seed | Runs that showed it | First paths | Fix |
+| Defect | Signature | Seed | Runs that showed it | Verified paths | Fix |
 |---|---|---|---|---|---|
 | F-23: a rejected mutation fails the push | `rejected-mutation-500` | 1 | `rejections` 703 / 1000, `full` 644 / 1000 | 0 | `0abb406` |
 | F-07: incremental pull returns other sites' changes | `foreign-site-rows` | 20261126 | `multi-site` 877 / 1000, `full` 777 / 1000 | 0, 1, 2 | `fa7ffb0` |
-| The original client has no request timeout | `stuck-request` | 20261126 | `full` 415 / 1000 | 0, 1, 3 | `c1605bb` |
+| The original client has no request timeout | `stuck-request` | 20261126 | `full` 415 / 1000 | 1 | `c1605bb` |
 
 ### Limitations
 
