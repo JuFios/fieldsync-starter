@@ -494,7 +494,11 @@ export class SyncClient {
         if (this.leader && message.kind === 'enqueued') void this.start();
         return;
       case 'sync':
-        if (this.leader) void this.sync();
+        if (!this.leader) return;
+        // The tab asking may have opened since the last change of status, which is all that is sent
+        // otherwise: while the server asked to wait, the sync below sends nothing and changes nothing.
+        this.announceStatus();
+        void this.sync();
         return;
       case 'status':
         // A tab that cannot sync keeps its own status, whatever the one that leads now reports.
@@ -1292,11 +1296,14 @@ export class SyncClient {
   private setStatus(status: SyncStatus): void {
     if (this.currentStatus === status) return;
     this.currentStatus = status;
-    if (this.leader) {
-      const error = this.lastError ? { status: this.lastError.status, code: this.lastError.code } : null;
-      this.tabs.post({ kind: 'status', status, error });
-    }
+    if (this.leader) this.announceStatus();
     this.emit();
+  }
+
+  /** Tells the other tabs this tab's status and why the last sync failed (see `onTabMessage`). */
+  private announceStatus(): void {
+    const error = this.lastError ? { status: this.lastError.status, code: this.lastError.code } : null;
+    this.tabs.post({ kind: 'status', status: this.currentStatus, error });
   }
 
   /**

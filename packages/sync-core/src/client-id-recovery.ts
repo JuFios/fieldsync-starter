@@ -82,9 +82,9 @@ async function restart(port: RecoveryPort, handled: LastMutationId): Promise<Res
   const id = port.newClientId();
   try {
     await port.storage.restartClient(id, handled);
+    const state = await port.storage.load();
+    return { id, pending: state.pending };
   } catch (err) {
     throw new StorageFailure(err);
   }
-  const state = await port.storage.load();
-  return { id, pending: state.pending };
 }
