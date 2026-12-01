@@ -902,9 +902,10 @@ the others at once, so they show it and count it as pending while nothing is syn
 `Retry-After`, an expired token). Messages carry no data and no token and are checked as untrusted
 input. The leader reads the queue as stored right before each push, in the
 same step as it takes the batch, so a mutation another tab queued meanwhile never leaves a gap. A
-read of the queue under way while the tab itself stores a mutation, or removes a rejection, is read
-again: it may have started before that write, and taking it would hide the mutation, which would
-then wait unsent, or show the rejection again.
+read of the queue under way while the tab itself stores a change of the queue or the rejections (a
+mutation, an answer or a dismissal, what its own sync stores, a restart under a new client id) is
+read again: it may have started before that write, and taking it would hide a queued mutation, which
+would then wait unsent, show an applied one as pending, or hide or bring back a rejection.
 
 A tab that can no longer sync gives up the lead, or its place in line, once the next tab can read
 the reason: it was told to update, or the queue holds a format newer than its own; and the web app

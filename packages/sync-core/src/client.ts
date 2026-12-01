@@ -84,6 +84,19 @@ const MAX_SNAPSHOT_ATTEMPTS = 3;
 /** How long a request may take before the client gives up on it and retries later. */
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
+/** Whether a change of the stored state changes the queue or the kept rejections. */
+function changesQueue(change: StateChange): boolean {
+  const { pending, rejections } = change;
+  return Boolean(
+    pending?.put?.length ||
+    pending?.delete?.length ||
+    rejections?.clear ||
+    rejections?.add?.length ||
+    rejections?.update?.length ||
+    rejections?.delete?.length,
+  );
+}
+
 /** What the client reports for a failed sync. */
 function syncErrorOf(err: unknown): SyncError {
   if (err instanceof TransportError) {
@@ -321,8 +334,9 @@ export class SyncClient {
   private lastError: SyncError | undefined;
   private changeCount = 0;
   /**
-   * Changes this tab made to the queue or the rejections in memory after storing them (see
-   * `readFresh`): a read that started before such a write may not hold it.
+   * Changes of the queue or the rejections this tab stored and then made in memory: its own
+   * mutations and answers, dismissals, and what its syncs store (see `readFresh`). A read that
+   * started before such a write may not hold it.
    */
   private ownQueueWrites = 0;
   private retryTimer: TimerHandle | undefined;
@@ -682,7 +696,6 @@ export class SyncClient {
     await this.ready;
     if (this.rejected.all.length === 0) return;
     await this.commit({ rejections: { clear: true } });
-    this.ownQueueWrites += 1;
     this.rejected.clear();
     this.emit();
   }
@@ -692,7 +705,6 @@ export class SyncClient {
     await this.ready;
     if (this.broken) throw this.broken;
     await this.commit({ rejections: { delete: [seq] } });
-    this.ownQueueWrites += 1;
     this.rejected.remove(seq);
     this.emit();
   }
@@ -840,6 +852,7 @@ export class SyncClient {
       throw new StorageFailure(err);
     }
     if (this.disposed) throw new ClientDisposed();
+    if (changesQueue(change)) this.ownQueueWrites += 1;
     this.tabs.post({ kind: 'changed' });
   }
 
@@ -965,6 +978,8 @@ export class SyncClient {
   }
 
   private continueAs({ id, pending }: Restarted): void {
+    // The queue was renumbered as stored: a read from before must not bring the old ids back.
+    this.ownQueueWrites += 1;
     this.id = id;
     this.retiring = null;
     this.pending = pending;
