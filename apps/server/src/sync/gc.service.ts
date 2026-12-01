@@ -182,7 +182,7 @@ export class GcService implements OnModuleInit, OnModuleDestroy {
           pruned: total.pruned,
           floor: total.floor,
         },
-        'The GC removed change-log entries and mutation results',
+        'The GC collected change-log entries and mutation results, and cleared the reasons of expired rejections',
       );
     }
     return total;
