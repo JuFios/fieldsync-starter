@@ -200,6 +200,79 @@ describeWithDb('server startup', () => {
         await server.close();
       }
     });
+
+    it('describes every answer with the media type the server sends it in', async () => {
+      type Response = { description: string; content?: Record<string, { schema?: unknown }> };
+      type Document = {
+        paths: Record<string, Record<string, { responses: Record<string, Response> }>>;
+        components: {
+          securitySchemes: Record<string, Record<string, unknown>>;
+          schemas: Record<string, { properties: Record<string, Record<string, unknown>> }>;
+        };
+      };
+      const server = await startApp((await database()).url, { API_DOCS_ENABLED: 'true' });
+      try {
+        const doc = (await new Api(server.app).get<Document>('/docs-json')).body;
+        const answers = Object.entries(doc.paths).flatMap(([path, operations]) =>
+          Object.entries(operations).flatMap(([method, op]) =>
+            Object.entries(op.responses).map(([status, response]) => ({ at: `${method} ${path} ${status}`, response })),
+          ),
+        );
+        expect(answers.filter((a) => !a.response.description).map((a) => a.at)).toEqual([]);
+        // The error filter answers every error as application/problem+json (problems.spec.ts); /health/ready
+        // answers 503 with the health check's own JSON.
+        const errors = answers.filter((a) => Number(a.at.split(' ')[2]) >= 400 && !a.at.startsWith('get /health'));
+        expect(errors.length).toBeGreaterThan(0);
+        for (const { at, response } of errors) {
+          expect([at, response.content]).toEqual([
+            at,
+            { 'application/problem+json': { schema: { $ref: '#/components/schemas/ProblemDto' } } },
+          ]);
+        }
+        expect(Object.keys(doc.paths['/sync/stream']?.get?.responses['200']?.content ?? {})).toEqual([
+          'text/event-stream',
+        ]);
+
+        // Every route of the sync controller answers an unsupported protocol version, also those that
+        // describe their own 400 and 503.
+        for (const [path, method] of [
+          ['/me', 'get'],
+          ['/sync/push', 'post'],
+          ['/sync/clients/{clientId}', 'delete'],
+          ['/sync/pull', 'get'],
+          ['/sync/snapshot', 'get'],
+          ['/sync/stream', 'get'],
+        ] as const) {
+          const responses = doc.paths[path]?.[method]?.responses;
+          expect([path, responses?.['400']?.description]).toEqual([
+            path,
+            expect.stringContaining('CLIENT_UPDATE_REQUIRED'),
+          ]);
+          expect([path, responses?.['503']?.description]).toEqual([
+            path,
+            expect.stringContaining('SERVER_UPDATE_REQUIRED'),
+          ]);
+        }
+
+        // The last snapshot page has `next: null`. OpenAPI 3.0 adds null only to a schema with a type,
+        // so a $ref (or an allOf of one) beside `nullable` would refuse it.
+        const next = doc.components.schemas['SnapshotPageDto']?.properties['next'];
+        expect(next).toMatchObject({ type: 'object', nullable: true, required: ['siteId', 'entity', 'id'] });
+        expect(next).not.toHaveProperty('allOf');
+        expect(next).not.toHaveProperty('$ref');
+
+        // Ids, versions and cursors are integers: the server refuses 1.5 (request-validation.spec.ts).
+        expect(JSON.stringify(doc)).not.toContain('"type":"number"');
+        // The token is an opaque random value, not a JWT.
+        expect(doc.components.securitySchemes['bearer']).toEqual({
+          type: 'http',
+          scheme: 'bearer',
+          description: expect.any(String),
+        });
+      } finally {
+        await server.close();
+      }
+    });
   });
 
   it('runs the GC on its interval while the server runs and stops it when the server closes', async () => {

@@ -68,7 +68,8 @@ export function configureApp(app: NestExpressApplication): NestExpressApplicatio
     const document = new DocumentBuilder()
       .setTitle('FieldSync API')
       .setDescription('Sync protocol of the offline-first field service platform')
-      .addBearerAuth({ type: 'http', scheme: 'bearer', description: 'Access token of the user' })
+      // addSecurity, not addBearerAuth: the latter marks the token as a JWT, and it is an opaque random value.
+      .addSecurity('bearer', { type: 'http', scheme: 'bearer', description: 'Access token of the user (opaque)' })
       .build();
     SwaggerModule.setup(API_DOCS_PATH, app, () => SwaggerModule.createDocument(app, document));
   }

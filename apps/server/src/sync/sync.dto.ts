@@ -1,5 +1,5 @@
 import { applyDecorators } from '@nestjs/common';
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, getSchemaPath, type ApiResponseOptions } from '@nestjs/swagger';
 import { Transform, Type, type TransformFnParams } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -27,7 +27,7 @@ import {
   type ClientId,
   type ReceivedMutation,
 } from '@fieldsync/sync-core';
-import { PROBLEM_CODES } from '../common/problem';
+import { PROBLEM_CODES, PROBLEM_JSON } from '../common/problem';
 import { IntegerIn } from '../common/validation';
 
 /** Most changes one pull returns. */
@@ -63,7 +63,13 @@ function UntouchedArguments(): PropertyDecorator {
  * bound it cannot have ("must be an array", not "must contain no more than 100 elements").
  */
 export class MutationDto {
-  @ApiProperty({ description: 'Per-client mutation id: 1, 2, 3, … without gaps.', minimum: 1, example: 1 })
+  @ApiProperty({
+    type: 'integer',
+    description: 'Per-client mutation id: 1, 2, 3, … without gaps.',
+    minimum: 1,
+    maximum: MAX_WIRE_INTEGER,
+    example: 1,
+  })
   @Max(MAX_WIRE_INTEGER)
   @Min(1)
   @IsInt()
@@ -116,6 +122,7 @@ export function pushRequestOf(body: PushRequestDto): { clientId: ClientId; mutat
 
 export class PullQueryDto {
   @ApiPropertyOptional({
+    type: 'integer',
     description: 'Cursor returned by the previous pull; 0 to start.',
     minimum: 0,
     maximum: MAX_WIRE_INTEGER,
@@ -124,7 +131,13 @@ export class PullQueryDto {
   @IntegerIn(0, MAX_WIRE_INTEGER)
   cursor: number = 0;
 
-  @ApiPropertyOptional({ description: 'Most changes to return.', minimum: 1, maximum: MAX_PULL_LIMIT, default: 500 })
+  @ApiPropertyOptional({
+    type: 'integer',
+    description: 'Most changes to return.',
+    minimum: 1,
+    maximum: MAX_PULL_LIMIT,
+    default: MAX_PULL_LIMIT,
+  })
   @IntegerIn(1, MAX_PULL_LIMIT)
   limit: number = MAX_PULL_LIMIT;
 
@@ -143,6 +156,7 @@ const hasKey = (o: SnapshotQueryDto): boolean =>
 
 export class SnapshotQueryDto {
   @ApiPropertyOptional({
+    type: 'integer',
     description:
       'The watermark of the first page of this snapshot; omit it for the first page. Required with a page key.',
     minimum: 0,
@@ -168,7 +182,13 @@ export class SnapshotQueryDto {
   @IsUUID()
   afterId?: string;
 
-  @ApiPropertyOptional({ description: 'Most rows to return.', minimum: 1, maximum: MAX_SNAPSHOT_LIMIT, default: 500 })
+  @ApiPropertyOptional({
+    type: 'integer',
+    description: 'Most rows to return.',
+    minimum: 1,
+    maximum: MAX_SNAPSHOT_LIMIT,
+    default: MAX_SNAPSHOT_LIMIT,
+  })
   @IntegerIn(1, MAX_SNAPSHOT_LIMIT)
   limit: number = MAX_SNAPSHOT_LIMIT;
 
@@ -191,13 +211,14 @@ export class SnapshotQueryDto {
 // Answers, for the OpenAPI description (the services return the sync-core types they mirror).
 
 export class MutationResultDto {
-  @ApiProperty({ example: 1 })
+  @ApiProperty({ type: 'integer', example: 1 })
   id!: number;
 
   @ApiProperty({ enum: ['applied', 'duplicate', 'rejected'] })
   status!: 'applied' | 'duplicate' | 'rejected';
 
   @ApiPropertyOptional({
+    type: 'integer',
     description: 'Applied and duplicate: change-log version of the last change; absent when nothing changed.',
   })
   version?: number;
@@ -227,12 +248,12 @@ export class PushResponseDto {
   @ApiProperty({ type: [MutationResultDto], description: 'One result per mutation, in order.' })
   results!: MutationResultDto[];
 
-  @ApiProperty({ description: 'The last mutation id the server handled for the client.' })
+  @ApiProperty({ type: 'integer', description: 'The last mutation id the server handled for the client.' })
   lastMutationId!: number;
 }
 
 export class ChangeDto {
-  @ApiProperty()
+  @ApiProperty({ type: 'integer' })
   version!: number;
 
   @ApiProperty({ enum: ['ticket', 'part'] })
@@ -255,16 +276,20 @@ export class PullResponseDto {
   @ApiProperty({ type: [ChangeDto] })
   changes!: ChangeDto[];
 
-  @ApiProperty({ description: 'The cursor for the next pull.' })
+  @ApiProperty({ type: 'integer', description: 'The cursor for the next pull.' })
   nextCursor!: number;
 
   @ApiProperty({ description: 'True when changes follow this page.' })
   hasMore!: boolean;
 
-  @ApiProperty({ description: 'The last mutation id the server handled for clientId (0 without one).' })
+  @ApiProperty({
+    type: 'integer',
+    description: 'The last mutation id the server handled for clientId (0 without one).',
+  })
   lastMutationId!: number;
 
   @ApiProperty({
+    type: 'integer',
     description:
       'Head of the change log in the snapshot this page was read from (lastMutationId is from the same one). ' +
       'Pull until the cursor reaches the head of the first page, then stop until the next sync.',
@@ -295,24 +320,22 @@ export class SnapshotRowDto {
   data!: Record<string, unknown>;
 }
 
-export class SnapshotKeyDto {
-  @ApiProperty({ format: 'uuid' })
-  siteId!: string;
-
-  @ApiProperty({ enum: ['ticket', 'part'] })
-  entity!: string;
-
-  @ApiProperty({ format: 'uuid' })
-  id!: string;
+/** The key of a snapshot row, which the next page starts after. */
+export interface SnapshotKey {
+  siteId: string;
+  entity: string;
+  id: string;
 }
 
 export class SnapshotPageDto {
   @ApiProperty({
+    type: 'integer',
     description: 'Head of the change log when the snapshot started; pull from it after the last page.',
   })
   watermark!: number;
 
   @ApiProperty({
+    type: 'integer',
     description:
       'Head of the change log when this page was read; no row of the page holds a later change. After pulling ' +
       'the log up to the highest head of the pages, the rows and the log are one state of the server.',
@@ -322,13 +345,21 @@ export class SnapshotPageDto {
   @ApiProperty({ type: [SnapshotRowDto], description: "Live rows of the user's sites, ordered by siteId, entity, id." })
   rows!: SnapshotRowDto[];
 
+  // Inline, not a $ref: OpenAPI 3.0 lets `nullable` add null only next to a `type`, and a referenced
+  // schema allows no null, so `nullable` beside a $ref would refuse the null of the last page.
   @ApiProperty({
-    type: SnapshotKeyDto,
+    type: 'object',
     nullable: true,
+    properties: {
+      siteId: { type: 'string', format: 'uuid' },
+      entity: { type: 'string', enum: ['ticket', 'part'] },
+      id: { type: 'string', format: 'uuid' },
+    },
+    required: ['siteId', 'entity', 'id'],
     description:
       'Key of the last row; pass it as afterSite, afterEntity, afterId for the next page. Null on the last page.',
   })
-  next!: SnapshotKeyDto | null;
+  next!: SnapshotKey | null;
 
   @ApiProperty({ type: [String], format: 'uuid', description: 'Sites the user can access, as in the pull answer.' })
   sites!: string[];
@@ -364,6 +395,7 @@ export class MeResponseDto {
 
 export class RetiredClientDto {
   @ApiProperty({
+    type: 'integer',
     description:
       'The last mutation id the server handled under the retired id; final, since nothing more is applied under it.',
   })
@@ -377,7 +409,7 @@ export class ProblemDto {
   @ApiProperty({ example: 'Conflict' })
   title!: string;
 
-  @ApiProperty({ example: 409 })
+  @ApiProperty({ type: 'integer', example: 409 })
   status!: number;
 
   @ApiProperty({ example: 'Mutation 3 does not follow the last applied one; expected 2' })
@@ -391,4 +423,13 @@ export class ProblemDto {
 
   @ApiPropertyOptional({ type: [String], description: 'One message per invalid field (400).' })
   errors?: string[];
+}
+
+/**
+ * An error answer for the OpenAPI description: a problem document (RFC 9457) under its own media type,
+ * `application/problem+json`, which is what the error filter sends. The controller declares
+ * ProblemDto with `@ApiExtraModels`, since a schema named only by `getSchemaPath` is not collected.
+ */
+export function problemResponse(description: string): ApiResponseOptions {
+  return { description, content: { [PROBLEM_JSON]: { schema: { $ref: getSchemaPath(ProblemDto) } } } };
 }

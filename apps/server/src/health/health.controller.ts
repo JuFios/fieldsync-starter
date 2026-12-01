@@ -56,7 +56,14 @@ export class HealthController {
 
   @Get()
   @ApiOperation({ summary: 'Liveness of the server process (the same as /health/live)' })
-  @ApiOkResponse({ description: 'The process is running; `streams` is the number of open notification streams.' })
+  @ApiOkResponse({
+    description: 'The process is running; `streams` is the number of open notification streams.',
+    schema: {
+      type: 'object',
+      properties: { status: { type: 'string', enum: ['ok'] }, streams: { type: 'integer', minimum: 0 } },
+      required: ['status', 'streams'],
+    },
+  })
   check() {
     return { status: 'ok', streams: this.streams.count };
   }
