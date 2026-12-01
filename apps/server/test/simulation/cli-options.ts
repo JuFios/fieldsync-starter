@@ -47,8 +47,9 @@ export function defaultSeed(): number {
 export function createProgram(version: string) {
   return new Command('sim')
     .description(
-      'Runs the deterministic simulation (fast-check model-based tests) against the real server on a\n' +
-        'throw-away Postgres database (created from DATABASE_URL, migrated, dropped at the end) and reports\n' +
+      // One paragraph: commander wraps it to the terminal's width (80 columns when not a terminal).
+      'Runs the deterministic simulation (fast-check model-based tests) against the real server on a ' +
+        'throw-away Postgres database (created from DATABASE_URL, migrated, dropped at the end) and reports ' +
         'violations by signature. Results go to stdout, progress to stderr.',
     )
     .version(version, '-v, --version', 'show the version')
