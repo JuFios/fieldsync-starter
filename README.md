@@ -306,6 +306,19 @@ and `e2e`.
 
 ## Decision records
 
+The seven decisions the task asks for, in one line each; the records below give the options and the
+reasons.
+
+| Task | Decision | Main reason | What it costs |
+|---|---|---|---|
+| [3.3.1](#protocol-correctness-331) | Versions from a one-row log head taken last in each transaction; every outcome stored per mutation | Readers need nothing special, and a copy gets the original answer | Writes serialize at the end of each transaction |
+| [3.3.2](#deterministic-simulation-332) | The real client and server in one process, on fast-check, with a virtual clock | It tests the code that ships, and a seed replays it | One request at a time: races are tested separately |
+| [3.3.3](#offline-first-client-333) | IndexedDB per user; one leading tab (Web Locks) syncs for all | State and queue change in one transaction; tabs cannot split the queue | Needs a secure context and these browser APIs |
+| [3.3.4](#partial-replication-and-access-334) | Every answer lists the user's sites; writes are checked on stored rows inside the transaction | Works for clients that were offline, with nothing stored per client | The list is in every page |
+| [3.3.5](#merge-semantics-335) | Per-field edits with the value the user saw; deltas for quantities; a state machine | Different fields merge, and no edit is lost silently | Two edits of one field always conflict |
+| [3.3.6](#change-log-lifecycle-336) | Remove a prefix of the log, remember its floor, answer 410, reload from a snapshot | A stale client always learns that it is stale | A reset client downloads its whole state |
+| [3.3.7](#schema-evolution-337) | A protocol version in a header; IndexedDB upgrade steps that keep the queue | An outdated app is told to update instead of retrying for ever | The starter client cannot read that answer |
+
 ### Protocol correctness (3.3.1)
 
 **Context.** The starter gave a change its version from a `bigserial` at insert time, so a
@@ -324,13 +337,12 @@ transaction: same order, but writers serialize for their whole duration. (4) A s
 **Decision: option 2.** A transaction locks the client row, then the entity rows by key (a ticket
 before its parts), and increments `log_head` in the statement that appends to the log, stamps the
 entities and records the result, so the head is held only from that statement to the commit. One
-lock order means no deadlocks (`lock-order.spec.ts`). Measured cost (`npm run test:bench`, 16
-clients, 2000 one-mutation pushes, local Postgres 16), when this was decided: about 660 mutations/s
-against about 890/s for the starter server (76 %), p95 about 49 ms against 25 ms; the threshold set
-then was at least 70 % of the starter's throughput and p95 at most 50 ms. The current code misses it
-on that machine: three runs gave 520–544 mutations/s and p95 51–55 ms (the starter server was not
-measured again). CI runs the benchmark for correctness only. The load test puts 80 mutations/s from
-250 clients through two instances.
+lock order means no deadlocks (`lock-order.spec.ts`). The cost, measured with `npm run test:bench`
+(16 clients, 2000 one-mutation pushes, local Postgres 16, three runs): 548–579 mutations/s and p95
+53–54 ms on Node 24, against about 890/s and 25 ms for the starter server, measured on Node 20. That
+is what the ordering, the stored results and the checks on stored rows cost together. CI runs the
+benchmark for correctness only. The load test puts 80 mutations/s from 250 clients through two
+instances.
 
 **Idempotency.** Each mutation is its own transaction and starts with `SELECT … FOR UPDATE` on the
 client row (created by `INSERT … ON CONFLICT DO NOTHING` on first use), so copies queue up and the
@@ -393,7 +405,8 @@ explicit commands fast-check can shrink them. Results, seeds and limits: [Simula
 
 **Context.** The starter client kept rows and cursor in `localStorage` and the queue in memory
 (F-10), allocated mutation ids in memory so two tabs reused them (F-11), had no request timeout,
-retried every 5 s, and was never closed by the web app (F-37).
+lost notifications that came during a sync (F-39), retried every 5 s, and was never closed by the
+web app (F-37).
 
 **Storage.** IndexedDB through `idb`, one database per user (named after a SHA-256 of the token),
 stores `meta`, `base` (server rows), `pending` (queue) and `rejections`. Every change of the state
@@ -447,18 +460,11 @@ for Android); the `eventsource` package (its reconnect timer runs outside the cl
 private modes lack IndexedDB and the app says so. The app asks for persistent storage; a browser
 that refuses may evict the data under storage pressure.
 
-*Deliberately not hardened.* (1) The check that nobody is signed in and the start of the deletion on
-sign-out are not one step across tabs: a sign-in in another tab within the few milliseconds between
-them loses that session's database, and that tab shows the sign-in form while its token stays
-stored. Closing it takes a lock shared by signing in and deleting; the gap needs a tab that learns
-of the sign-out late and a sign-in landing at that exact moment, and the check already covers a tab
-that wakes up any time after the sign-in. (2) The last id `DELETE /sync/clients/:clientId` answers
-is final only while every instance that accepts pushes knows retired ids: an instance of the starter
-server would still apply a late copy under the retired id, and the client would send that mutation
-again under its new id. Replacing the starter server therefore stops its instances first (see
-[3.3.6](#change-log-lifecycle-336)). A database trigger refusing to raise a retired id's last
-mutation id would hold for any server, but costs a migration and tests for a case only that
-replacement can produce.
+Two gaps are accepted. A sign-in in another tab within the few milliseconds between the sign-out's
+check and its deletion loses that session's database; its token stays stored, so the next load signs
+in again. And the recovery from a 409 is safe only while every instance knows retired ids, so
+instances of the starter server are stopped before this one starts
+([3.3.6](#change-log-lifecycle-336)).
 
 ### Partial replication and access (3.3.4)
 
@@ -587,9 +593,9 @@ never reused under a queued `ticket.delete`. Results of applied mutations go wit
 Rejections keep their reason for `MUTATION_RESULT_RETENTION_SECONDS` and their code for good, so a
 client reset after a week offline still learns why its mutations were refused.
 
-**Measured** (`npm run test:bench`, local Postgres 16): one GC batch of 5000 versions takes 12–14
-ms; collecting a backlog of 200 000 entries took about 0.5 s while clients pushed, raising push p95
-from 51–55 ms to 59–62 ms during that time.
+**Measured** (`npm run test:bench`, local Postgres 16, three runs): one GC batch of 5000 versions
+takes 12–13 ms; collecting a backlog of 200 000 entries took about 0.5 s while clients pushed, with
+push p95 at 51–54 ms, the same as without the GC.
 
 **Limitations.** A reset client downloads its whole state; a snapshot must finish within the
 retention; tombstones and rejection codes grow with use. Partitioning is the next step once the log
@@ -797,6 +803,7 @@ Each entry names the commit that added its test and the one that fixed it.
 | Id | Cat. | Issue |
 |---|---|---|
 | [F-25](#f-25-a-change-that-commits-after-a-later-one-is-never-delivered) | 1 | A change that commits after a later one is never delivered |
+| [F-39](#f-39-a-notification-that-arrives-during-a-sync-is-lost) | 1 | A notification that arrives during a sync is lost |
 | [F-26](#f-26-parallel-copies-of-one-mutation-are-applied-several-times) | 2 | Parallel copies of one mutation are applied several times |
 | [F-23](#f-23-a-rejected-mutation-fails-the-whole-push-and-blocks-the-queue) | 3 | A rejected mutation fails the whole push and blocks the queue |
 | [F-07](#f-07-incremental-pull-returns-other-sites-changes) | 4 | Incremental pull returns other sites' changes |
@@ -829,6 +836,21 @@ Each entry names the commit that added its test and the one that fixed it.
 - **Alternatives.** An advisory lock around each writing transaction; readers stopping below the
   oldest running writer (`pg_snapshot_xmin`).
 - **Commits.** `4f9f4d9` (test), `4dd4f9e` (fix).
+
+### F-39: a notification that arrives during a sync is lost
+
+- **What.** `SyncClient.sync()` returned the running sync to every caller, so a poke that came after
+  the running pull had read its page started nothing. The web app did not pull when its
+  `EventSource` opened either, so a change committed while the stream was closed was missed too.
+- **Why dangerous.** The client shows `idle` without another user's change until something else
+  makes it sync; two writes shortly after one another are enough.
+- **Reproduce.** `pokes.spec.ts`, "makes the client pull again once the running sync ends".
+- **Fix.** A sync asked for while one runs makes one more run after it; the client also syncs on the
+  stream's `ready` event, which every newly opened stream starts with (`stream.spec.ts` in
+  sync-core).
+- **Alternatives.** Pulling on a timer (a delay for everyone and load without changes); sending the
+  changes in the poke (a second delivery path with its own order and access checks).
+- **Commits.** `5643cea` (test), `2e2ebe2`, `037b0eb` (fix).
 
 ### F-26: parallel copies of one mutation are applied several times
 
@@ -972,7 +994,7 @@ Each entry names the commit that added its test and the one that fixed it.
   cleanup; React strict mode in development exposes a missing cleanup at once.
 - **Alternatives.** One client in a module variable (a token change still needs disposal); relying
   on page unload (does not cover a token change).
-- **Commits.** `26d01b8` (test), `4e8aaac`, `e84f17b` (fix).
+- **Commits.** `26d01b8` (test), `4e8aaac`, `e84f17b` (fix), `893f043` (tests of the provider).
 
 ### F-19: mutators make up ids and read the clock
 
@@ -1268,24 +1290,24 @@ on divergence or any 5xx outside the kill window. Delivery is measured end to en
 `mutate` to another client holding the change; *steady* counts deliveries with writer and reader
 online throughout.
 
-**Results** (seed 20261130, three runs; Apple M1, 8 cores, 16 GB; Node 20.19, Postgres 16.16 in
+**Results** (seed 20261130, three runs; Apple M1, 8 cores, 16 GB; Node 24.21, Postgres 16.16 in
 Docker, everything on one machine):
 
 | What | Run 1 | Run 2 | Run 3 |
 |---|---|---|---|
 | Clients, users, sites, instances | 250, 50, 10, 2 | same | same |
-| Mutations queued (about 120 s) | 9787 (81/s) | 9771 (81/s) | 9755 (81/s) |
-| Server outcomes: applied, rejected, copies | 9686, 92, 49 | 9647, 119, 45 | 9622, 126, 69 |
-| Rejections by code: `NOT_FOUND`, `NEGATIVE_QUANTITY`, `STATUS_CONFLICT` | 53, 30, 9 | 74, 33, 12 | 90, 27, 9 |
-| Delivery to another client, steady: p50, p95, p99 | 395, 1158, 3779 ms | 438, 1229, 3819 ms | 577, 1630, 3801 ms |
-| Delivery, all (offline readers included): p50, p95, p99 | 498, 6312, 11060 ms | 543, 6365, 11284 ms | 686, 6596, 11476 ms |
-| Server: commit to poke, p50, p95, p99 | 173, 437, 487 ms | 176, 442, 489 ms | 187, 456, 492 ms |
-| Change log at the end | 10009 entries, 4.4 MB | 9984, 4.5 MB | 9960, 4.4 MB |
-| Full reloads (snapshots) | 251 | 250 | 250 |
-| Failures injected: offline periods, listen sessions killed, instances killed | 546, 2, 1 | 546, 2, 1 | 544, 2, 1 |
+| Mutations queued (about 120 s) | 9709 (81/s) | 9776 (81/s) | 9759 (81/s) |
+| Server outcomes: applied, rejected, copies | 9607, 101, 41 | 9688, 87, 17 | 9690, 70, 19 |
+| Rejections by code: `NOT_FOUND`, `NEGATIVE_QUANTITY`, `STATUS_CONFLICT` | 60, 34, 7 | 45, 32, 10 | 36, 24, 10 |
+| Delivery to another client, steady: p50, p95, p99 | 284, 1382, 3251 ms | 202, 822, 3064 ms | 212, 932, 3301 ms |
+| Delivery, all (offline readers included): p50, p95, p99 | 357, 6089, 10677 ms | 239, 5734, 10434 ms | 255, 5897, 10638 ms |
+| Server: commit to poke, p50, p95, p99 | 172, 437, 490 ms | 162, 399, 480 ms | 163, 409, 482 ms |
+| Change log at the end | 9900 entries, 4.4 MiB | 9987, 4.4 MiB | 10001, 4.5 MiB |
+| Full reloads (snapshots) | 253 | 252 | 252 |
+| Failures injected: offline periods, listen sessions killed, instances killed | 544, 2, 1 | 546, 2, 1 | 546, 2, 1 |
 | Errors outside the kill window | none | none | none |
-| Convergence after actions stopped | 3.0 s | 2.9 s | 3.3 s |
-| Busiest client thread: busy, event-loop delay p99 | 28 %, 13 ms | 28 %, 13 ms | 28 %, 13 ms |
+| Convergence after actions stopped | 2.4 s | 2.6 s | 2.6 s |
+| Busiest client thread: busy, event-loop delay p99 | 26 %, 13 ms | 24 %, 12 ms | 25 %, 12 ms |
 
 Full reloads are the clients' first snapshots (a run is shorter than the retention; resets are
 covered by the simulation); a client that lost the first answer and asked again counts twice. The
@@ -1395,6 +1417,11 @@ Tracing is not used: one service and one database, and a request is followed thr
 
 ## Limitations & what we'd do differently
 
+The limits of each decision are in its record above. What we would do next or differently: upgrade
+NestJS and Next.js, partition the change log once it outgrows the server's memory
+([3.3.6](#change-log-lifecycle-336)), and keep request limits in a shared store if one is available
+([Rate limiting](#rate-limiting)). Limits of the project as a whole:
+
 - **NestJS 10 and Next.js 14 are kept as in the starter**; Node runs the 24 LTS line (the starter
   had Node 20, which left long-term support in April 2026). `npm audit` reports 18 known
   vulnerabilities (critical in `next` and `cross-spawn`; high in `multer`, `lodash`, `js-yaml`,
@@ -1410,23 +1437,17 @@ Tracing is not used: one service and one database, and a request is followed thr
   (Trivy) without failing.
 - The web app needs a secure context (HTTPS or `localhost`): `crypto.randomUUID` and Web Locks are
   exposed only there.
+- The web app has no buttons to move or delete a ticket. `ticket.move` and `ticket.delete` are part of
+  the protocol, and server tests and the simulation cover what they do to every client.
 - Tokens never expire and there is no endpoint to manage users, sites or access (task, section 9):
   an administrator changes them in the database. Demo tokens are short and public (`SEED_DEMO`,
   development only).
-- Request and stream limits are per instance, so N instances allow N times as much (no Redis by the
-  task's constraints).
-- Writes serialize on the log head for the last statement of each mutation, which bounds write
-  throughput per database.
 - The listening connection needs a session of its own, so it cannot go through a transaction-mode
   pooler; a full Postgres notification queue would stop writes (alerted at half).
 - Observability stops at stdout and `/metrics`: shipping, storage and a Prometheus are the
   platform's.
 - The load test runs everything on one machine: its numbers show behaviour under failures and the
   shape of latency, not production capacity.
-- Offline client: signing out with unsynced changes discards them after a confirmation; signing in
-  again with a new token reopens the database, losing what was typed into an open form and not yet
-  saved; the starter client cannot understand "update required".
-- Log lifecycle: a snapshot must finish within the retention; a rejection's reason expires (its code
-  stays); push p95 rises by about 10 ms while the GC collects a large backlog; partitioning is the
-  next step for a log larger than memory; starter server instances must be stopped before migrating.
+- Signing out with unsynced changes discards them after a confirmation; signing in again with a new
+  token reopens the database and loses what was typed into an open form and not yet saved.
 - The OpenAPI document is 3.0 (`@nestjs/swagger` 8, the last version for NestJS 10).

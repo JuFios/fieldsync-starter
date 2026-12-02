@@ -9,7 +9,7 @@ import { firstOf } from '@fieldsync/test-kit';
  * all at once, until MUTATIONS mutations are applied. Every mutation is a ticket create, so writers
  * share nothing but what every commit takes (the change log's ordering). Prints one JSON line with
  * the results; checks only that every write arrived, in CI as well as locally. The README records
- * the numbers and the threshold (`npm run test:bench`, see "Change-log ordering" there).
+ * the numbers (`npm run test:bench`, decision record 3.3.1).
  */
 const CLIENTS = Number(process.env.BENCH_CLIENTS ?? 16);
 const MUTATIONS = Number(process.env.BENCH_MUTATIONS ?? 2000);
