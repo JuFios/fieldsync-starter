@@ -1,7 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { Clock } from './clock';
-import type { EnvironmentVariables } from './config';
+import { AppConfig } from './config';
 import { Db, onlyRow, type TxSql } from './db';
 import { withLogContext } from './logging';
 
@@ -86,23 +85,20 @@ export class GcService implements OnModuleInit, OnModuleDestroy {
 
   constructor(
     private readonly db: Db,
-    private readonly config: ConfigService<EnvironmentVariables, true>,
+    private readonly config: AppConfig,
     private readonly clock: Clock,
   ) {}
 
   /** Starts the GC every GC_INTERVAL_MS; `onModuleDestroy` stops it. */
   onModuleInit(): void {
-    this.timer = setInterval(
-      () => {
-        // A run that takes longer than the interval is not started twice, and none starts on shutdown.
-        if (this.running || this.stopping) return;
-        // Every record of the run says it is the GC's.
-        void withLogContext({ task: 'gc' }, () =>
-          this.collect().catch((err: unknown) => this.logger.error({ event: 'gc.failed', err }, 'A GC run failed')),
-        );
-      },
-      this.config.get('GC_INTERVAL_MS', { infer: true }),
-    );
+    this.timer = setInterval(() => {
+      // A run that takes longer than the interval is not started twice, and none starts on shutdown.
+      if (this.running || this.stopping) return;
+      // Every record of the run says it is the GC's.
+      void withLogContext({ task: 'gc' }, () =>
+        this.collect().catch((err: unknown) => this.logger.error({ event: 'gc.failed', err }, 'A GC run failed')),
+      );
+    }, this.config.GC_INTERVAL_MS);
   }
 
   /**
@@ -135,9 +131,9 @@ export class GcService implements OnModuleInit, OnModuleDestroy {
     if (this.stopping) return { log: 0, results: 0, pruned: 0, floor: 0, skipped: true };
     // The cutoffs come from the same clock that stamps created_at, see Clock.
     const now = this.clock.now().getTime();
-    const logCutoff = new Date(now - this.config.get('CHANGELOG_RETENTION_SECONDS', { infer: true }) * 1000);
-    const resultCutoff = new Date(now - this.config.get('MUTATION_RESULT_RETENTION_SECONDS', { infer: true }) * 1000);
-    const size = this.config.get('GC_BATCH_SIZE', { infer: true });
+    const logCutoff = new Date(now - this.config.CHANGELOG_RETENTION_SECONDS * 1000);
+    const resultCutoff = new Date(now - this.config.MUTATION_RESULT_RETENTION_SECONDS * 1000);
+    const size = this.config.GC_BATCH_SIZE;
 
     const total: GcRun = { log: 0, results: 0, pruned: 0, floor: await this.floor(), skipped: false };
     for (;;) {

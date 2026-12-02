@@ -1,5 +1,4 @@
 import type { NestApplicationOptions } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { NextFunction, Request, Response } from 'express';
@@ -7,8 +6,7 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module';
-import type { ServerConfig } from './config';
-import type { EnvOverride } from './config.module';
+import { AppConfig, type EnvOverride } from './config';
 import { REQUEST_ID_HEADER } from './logging';
 import { Metrics } from './metrics';
 
@@ -24,7 +22,7 @@ export const APP_OPTIONS = { bodyParser: false } as const satisfies NestApplicat
 
 /** Application settings shared by the entry point, the tests and the simulation's server binding. */
 export function configureApp(app: NestExpressApplication): NestExpressApplication {
-  const config = app.get<ServerConfig>(ConfigService);
+  const config = app.get(AppConfig);
   // Nest's own messages and every `Logger` of the application go to pino as JSON (nestjs-pino,
   // "Usage as NestJS app logger"); messages buffered while the application was built are flushed.
   app.useLogger(app.get(Logger));
@@ -51,20 +49,20 @@ export function configureApp(app: NestExpressApplication): NestExpressApplicatio
       : apiHeaders)(req, res, next),
   );
   // The only body parser (see APP_OPTIONS), with its size limit instead of Express's 100 KB default.
-  app.useBodyParser('json', { limit: config.get('JSON_BODY_LIMIT_BYTES', { infer: true }) });
+  app.useBodyParser('json', { limit: config.JSON_BODY_LIMIT_BYTES });
   // The client's address behind trusted proxies, for the per-address request limit (NestJS "Rate
   // limiting", Proxies; Express "Behind proxies").
-  app.set('trust proxy', config.get('TRUST_PROXY', { infer: true }));
+  app.set('trust proxy', config.TRUST_PROXY);
   // Only the configured origins (NestJS "CORS"; without `origin` every origin gets `*`). The API
   // authenticates with a bearer header, never cookies, so no credentials are allowed. `Retry-After`
   // and `X-Request-Id` are not CORS-safelisted response headers: without exposing them the web app
   // cannot read them.
   app.enableCors({
-    origin: config.get('CORS_ORIGINS', { infer: true }),
+    origin: config.CORS_ORIGINS,
     exposedHeaders: ['Retry-After', REQUEST_ID_HEADER],
   });
   app.enableShutdownHooks();
-  if (config.get('API_DOCS_ENABLED', { infer: true })) {
+  if (config.API_DOCS_ENABLED) {
     const document = new DocumentBuilder()
       .setTitle('FieldSync API')
       .setDescription('Sync protocol of the offline-first field service platform')
@@ -83,7 +81,7 @@ export async function createApp(
 ): Promise<NestExpressApplication> {
   // bufferLogs: Nest's start-up messages wait for the JSON logger instead of going out as plain text.
   return configureApp(
-    await NestFactory.create<NestExpressApplication>(await AppModule.forRoot(env), {
+    await NestFactory.create<NestExpressApplication>(AppModule.forRoot(env), {
       ...APP_OPTIONS,
       bufferLogs: true,
       ...options,

@@ -1,7 +1,6 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { DataSource, type QueryRunner } from 'typeorm';
-import type { EnvironmentVariables } from './config';
+import { AppConfig } from './config';
 import { pendingMigrations } from './database/migrator';
 import { seedDemo } from './seed';
 
@@ -109,7 +108,7 @@ export class Db implements Sql, OnModuleInit {
 
   constructor(
     readonly dataSource: DataSource,
-    private readonly config: ConfigService<EnvironmentVariables, true>,
+    private readonly config: AppConfig,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -120,7 +119,7 @@ export class Db implements Sql, OnModuleInit {
           `Run "npm run migrate" before starting the server.`,
       );
     }
-    if (this.config.get('SEED_DEMO', { infer: true })) {
+    if (this.config.SEED_DEMO) {
       // Loud on purpose: the demo users' tokens are published in the README, so anyone who reaches
       // this server can sign in as them.
       this.logger.warn(

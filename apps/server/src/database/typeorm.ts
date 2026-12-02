@@ -1,13 +1,12 @@
-import type { TypeOrmModuleAsyncOptions } from '@nestjs/typeorm';
-import type { ServerConfig } from '../config';
-import { ConfigService } from '@nestjs/config';
+import type { TypeOrmModuleOptions } from '@nestjs/typeorm';
+import type { AppConfig } from '../config';
 import { dataSourceOptions } from './data-source';
 
 /** Who opens the DataSource: the server, or the migration command (`npm run migrate`). */
 export type DataSourceRole = 'server' | 'migrate';
 
 /**
- * `TypeOrmModule.forRootAsync` options from the validated configuration. The module's own
+ * `TypeOrmModule.forRoot` options from the validated configuration. The module's own
  * connection retries are switched off: by default it retries any error, a wrong password
  * included, 9 times 3 s apart. A process that cannot reach its database fails at once with the
  * driver's error, and the process manager (compose `restart`, an orchestrator) restarts it.
@@ -28,21 +27,18 @@ export type DataSourceRole = 'server' | 'migrate';
  *   wait is a lock wait: behind a long transaction it fails the same way, and the next run drops
  *   the invalid index it left and builds it again.
  */
-export function typeOrmOptions(role: DataSourceRole): TypeOrmModuleAsyncOptions {
+export function typeOrmOptions(config: AppConfig, role: DataSourceRole): TypeOrmModuleOptions {
   return {
-    inject: [ConfigService],
-    useFactory: (config: ServerConfig) => ({
-      ...dataSourceOptions({
-        url: config.get('DATABASE_URL', { infer: true }),
-        poolSize: role === 'server' ? config.get('DB_POOL_MAX', { infer: true }) : 1,
-        applicationName: `fieldsync-${role}`,
-        sessionSettings: {
-          lock_timeout: config.get('DB_LOCK_TIMEOUT_MS', { infer: true }),
-          ...(role === 'server' ? { statement_timeout: config.get('DB_STATEMENT_TIMEOUT_MS', { infer: true }) } : {}),
-          idle_in_transaction_session_timeout: config.get('DB_IDLE_IN_TRANSACTION_TIMEOUT_MS', { infer: true }),
-        },
-      }),
-      toRetry: () => false,
+    ...dataSourceOptions({
+      url: config.DATABASE_URL,
+      poolSize: role === 'server' ? config.DB_POOL_MAX : 1,
+      applicationName: `fieldsync-${role}`,
+      sessionSettings: {
+        lock_timeout: config.DB_LOCK_TIMEOUT_MS,
+        ...(role === 'server' ? { statement_timeout: config.DB_STATEMENT_TIMEOUT_MS } : {}),
+        idle_in_transaction_session_timeout: config.DB_IDLE_IN_TRANSACTION_TIMEOUT_MS,
+      },
     }),
+    toRetry: () => false,
   };
 }

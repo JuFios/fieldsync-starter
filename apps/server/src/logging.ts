@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Params } from 'nestjs-pino';
 import { stdTimeFunctions, type DestinationStream, type LevelWithSilent } from 'pino';
 import { isLowerCaseUuid } from '@fieldsync/sync-core';
-import type { ServerConfig } from './config';
+import type { AppConfig } from './config';
 
 /**
  * The response header that names the request's id, which every record about the request carries.
@@ -123,9 +123,9 @@ function isProbe(req: IncomingMessage): boolean {
  * are allow-lists, and `redact` removes the known secret paths again in case a record carries a raw
  * request or error anyway (OWASP Logging Cheat Sheet: never log session ids or access tokens).
  */
-export function loggerParams(config: ServerConfig, destination?: DestinationStream): Params {
+export function loggerParams(config: AppConfig, destination?: DestinationStream): Params {
   const options = {
-    level: config.get('LOG_LEVEL', { infer: true }),
+    level: config.LOG_LEVEL,
     timestamp: stdTimeFunctions.isoTime,
     formatters: { level: (label: string) => ({ level: label }) },
     mixin: currentLogContext,

@@ -1,5 +1,4 @@
 import { HttpStatus, Injectable, Logger, type MessageEvent, type OnModuleDestroy } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import {
   asyncScheduler,
   catchError,
@@ -14,7 +13,7 @@ import {
   takeUntil,
   throttleTime,
 } from 'rxjs';
-import type { EnvironmentVariables } from './config';
+import { AppConfig } from './config';
 import { Metrics } from './metrics';
 import { ProblemException } from './problem';
 
@@ -96,12 +95,12 @@ export class StreamService implements OnModuleDestroy {
   private readonly perUser = new Map<string, number>();
 
   constructor(
-    config: ConfigService<EnvironmentVariables, true>,
+    config: AppConfig,
     private readonly metrics: Metrics,
   ) {
     metrics.watchStreams(() => this.subscribers.size);
-    this.heartbeatMs = config.get('STREAM_HEARTBEAT_MS', { infer: true });
-    this.perUserLimit = config.get('STREAMS_PER_USER', { infer: true });
+    this.heartbeatMs = config.STREAM_HEARTBEAT_MS;
+    this.perUserLimit = config.STREAMS_PER_USER;
   }
 
   /** Open streams of one user on this instance. */

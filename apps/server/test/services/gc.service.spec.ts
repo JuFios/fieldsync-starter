@@ -1,9 +1,9 @@
-import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { Clock } from '../../src/clock';
+import { AppConfig } from '../../src/config';
 import { Db } from '../../src/db';
 import { GcService } from '../../src/gc.service';
-import { mockConfig, mockDb, result, type MockDb } from './support';
+import { mockDb, result, type MockDb, testConfig } from './support';
 
 const NOW = new Date('2026-11-26T12:00:00.000Z');
 const SETTINGS = {
@@ -41,7 +41,7 @@ describe('GcService', () => {
         GcService,
         { provide: Db, useValue: db },
         { provide: Clock, useValue: { now: () => NOW } },
-        { provide: ConfigService, useValue: mockConfig(SETTINGS) },
+        { provide: AppConfig, useValue: testConfig(SETTINGS) },
       ],
     }).compile();
     gc = moduleRef.get(GcService);

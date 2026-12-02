@@ -1,10 +1,10 @@
 import { Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
+import { AppConfig } from '../../src/config';
 import { Db, SavepointRollbackError } from '../../src/db';
 import { isTransient } from '../../src/db-errors';
-import { mockConfig } from './support';
+import { testConfig } from './support';
 
 /**
  * A QueryRunner double that records the transaction calls in order. Like TypeORM's, a nested
@@ -70,7 +70,7 @@ describe('Db', () => {
       providers: [
         Db,
         { provide: DataSource, useValue: dataSource },
-        { provide: ConfigService, useValue: mockConfig(settings) },
+        { provide: AppConfig, useValue: testConfig(settings) },
       ],
     }).compile();
     return moduleRef.get(Db);

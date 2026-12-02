@@ -1,11 +1,12 @@
 import { EventEmitter } from 'node:events';
 import { REJECTION_CODES } from '@fieldsync/sync-core';
-import { ConfigService } from '@nestjs/config';
 import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { NextFunction, Request, Response } from 'express';
 import { DataSource } from 'typeorm';
+import { AppConfig } from '../../src/config';
 import { Db } from '../../src/db';
+import { testConfig } from './support';
 import { Metrics, MetricsServer } from '../../src/metrics';
 
 /** The value of one series in the registry's text, or undefined when it is not there. */
@@ -148,8 +149,8 @@ describe('MetricsServer', () => {
         { provide: Db, useValue: { tx: () => Promise.reject(new Error('no database')) } },
         { provide: DataSource, useValue: { isInitialized: false } },
         {
-          provide: ConfigService,
-          useValue: { get: (key: string) => ({ METRICS_PORT: 0, METRICS_HOST: '127.0.0.1' })[key] },
+          provide: AppConfig,
+          useValue: testConfig({ METRICS_PORT: 0, METRICS_HOST: '127.0.0.1' }),
         },
       ],
     }).compile();

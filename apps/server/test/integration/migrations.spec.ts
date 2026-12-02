@@ -1,5 +1,4 @@
 import { Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -328,9 +327,7 @@ describeWithDb('database migrations', () => {
     env: Record<string, string>,
     migrations: Array<new () => unknown>,
   ): Promise<DataSource> {
-    const factory = typeOrmOptions('migrate').useFactory;
-    if (factory === undefined) throw new Error('typeOrmOptions has no factory');
-    const options = (await factory(new ConfigService(validate({ DATABASE_URL: db.url, ...env })))) as DataSourceOptions;
+    const options = typeOrmOptions(validate({ DATABASE_URL: db.url, ...env }), 'migrate') as DataSourceOptions;
     const ds = new DataSource({ ...options, migrations });
     sources.push(ds);
     await ds.initialize();

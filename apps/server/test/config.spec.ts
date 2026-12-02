@@ -1,11 +1,9 @@
 import 'reflect-metadata';
-import { ConfigService } from '@nestjs/config';
-import { Test } from '@nestjs/testing';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ConfigError, validate, type EnvironmentVariables } from '../src/config';
-import { configModule } from '../src/config.module';
+import { AppModule } from '../src/app.module';
+import { AppConfig, ConfigError, loadConfig, validate } from '../src/config';
 
 const SECRET_URL = 'postgres://fieldsync:s3cret-password@db.internal:5432/fieldsync';
 
@@ -253,82 +251,97 @@ describe('validate', () => {
   });
 });
 
-describe('configModule', () => {
-  async function configFrom(env?: Record<string, string>): Promise<ConfigService<EnvironmentVariables, true>> {
-    const moduleRef = await Test.createTestingModule({ imports: [await configModule(env)] }).compile();
-    return moduleRef.get(ConfigService);
-  }
-
-  it('serves the validated, typed settings through ConfigService', async () => {
-    const config = await configFrom({ DATABASE_URL: SECRET_URL, GC_INTERVAL_MS: '5000' });
-    expect(config.get('GC_INTERVAL_MS', { infer: true })).toBe(5000);
-    expect(config.get('SEED_DEMO', { infer: true })).toBe(false);
-  });
-
-  it('rejects an invalid environment before any module is built', async () => {
-    await expect(configModule({ DATABASE_URL: SECRET_URL, GC_INTERVAL_MS: '1h' })).rejects.toThrow(ConfigError);
-  });
-
-  it('reads .env from the working directory, and the process environment wins over it', async () => {
+describe('loadConfig', () => {
+  /** Runs `fn` in a fresh directory with a `.env` of `content`, restoring the directory and process.env after. */
+  function withDotEnv<T>(content: string, fn: (dir: string) => T): T {
     const dir = mkdtempSync(join(tmpdir(), 'fs-env-'));
     const cwd = process.cwd();
     const saved = { ...process.env };
     try {
-      writeFileSync(join(dir, '.env'), `# comment\nDATABASE_URL=${SECRET_URL}\nGC_INTERVAL_MS=2000\nDB_POOL_MAX=7\n`);
+      writeFileSync(join(dir, '.env'), content);
       process.chdir(dir);
-      process.env.GC_INTERVAL_MS = '3000';
-      delete process.env.DB_POOL_MAX;
-      delete process.env.DATABASE_URL;
-      const config = await configFrom();
-      expect(config.get('GC_INTERVAL_MS', { infer: true })).toBe(3000);
-      expect(config.get('DB_POOL_MAX', { infer: true })).toBe(7);
-      expect(config.get('DATABASE_URL', { infer: true })).toBe(SECRET_URL);
+      return fn(dir);
     } finally {
       process.chdir(cwd);
       process.env = saved;
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+
+  it('returns the validated, typed settings as an AppConfig', () => {
+    const config = loadConfig({ DATABASE_URL: SECRET_URL, GC_INTERVAL_MS: '5000' });
+    expect(config).toBeInstanceOf(AppConfig);
+    expect(config.GC_INTERVAL_MS).toBe(5000);
+    expect(config.SEED_DEMO).toBe(false);
+    expect(Object.isFrozen(config)).toBe(true);
   });
 
-  it('ignores the process environment when the settings are given', async () => {
-    const saved = process.env.GC_INTERVAL_MS;
-    process.env.GC_INTERVAL_MS = '1h';
+  it('rejects an invalid environment before any module is built', () => {
+    expect(() => AppModule.forRoot({ DATABASE_URL: SECRET_URL, GC_INTERVAL_MS: '1h' })).toThrow(ConfigError);
+  });
+
+  it('reads .env from the working directory, and the process environment wins over it', () => {
+    const config = withDotEnv(`# comment\nDATABASE_URL=${SECRET_URL}\nGC_INTERVAL_MS=2000\nDB_POOL_MAX=7\n`, () => {
+      process.env.GC_INTERVAL_MS = '3000';
+      delete process.env.DB_POOL_MAX;
+      delete process.env.DATABASE_URL;
+      return loadConfig();
+    });
+    expect(config.GC_INTERVAL_MS).toBe(3000);
+    expect(config.DB_POOL_MAX).toBe(7);
+    expect(config.DATABASE_URL).toBe(SECRET_URL);
+  });
+
+  it('reads .env from the given directory', () => {
+    const config = withDotEnv(`DATABASE_URL=${SECRET_URL}\nDB_POOL_MAX=7\n`, (dir) => {
+      delete process.env.DB_POOL_MAX;
+      delete process.env.DATABASE_URL;
+      process.chdir(tmpdir());
+      return loadConfig(undefined, dir);
+    });
+    expect(config.DB_POOL_MAX).toBe(7);
+  });
+
+  it('reads the process environment alone when there is no .env', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fs-env-'));
+    const saved = process.env.DATABASE_URL;
+    process.env.DATABASE_URL = SECRET_URL;
     try {
-      const config = await configFrom({ DATABASE_URL: SECRET_URL });
-      expect(config.get('GC_INTERVAL_MS', { infer: true })).toBe(3_600_000);
+      expect(loadConfig(undefined, dir).DATABASE_URL).toBe(SECRET_URL);
     } finally {
-      if (saved === undefined) delete process.env.GC_INTERVAL_MS;
-      else process.env.GC_INTERVAL_MS = saved;
+      if (saved === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = saved;
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it('leaves the process environment untouched when the settings are given', async () => {
+  it('ignores the process environment and .env when the settings are given', () => {
+    const config = withDotEnv('GC_INTERVAL_MS=2000\n', () => {
+      process.env.GC_INTERVAL_MS = '1h';
+      return loadConfig({ DATABASE_URL: SECRET_URL });
+    });
+    expect(config.GC_INTERVAL_MS).toBe(3_600_000);
+  });
+
+  it('leaves the process environment untouched when the settings are given', () => {
     const saved = { ...process.env };
     try {
       for (const name of Object.keys(validate({ DATABASE_URL: SECRET_URL }))) delete process.env[name];
       const before = { ...process.env };
-      await configFrom({ DATABASE_URL: SECRET_URL, GC_INTERVAL_MS: '5000', SEED_DEMO: 'true' });
+      loadConfig({ DATABASE_URL: SECRET_URL, GC_INTERVAL_MS: '5000', SEED_DEMO: 'true' });
       expect(process.env).toEqual(before);
     } finally {
       process.env = saved;
     }
   });
 
-  it('reads only the settings from .env: other entries, PG* included, do not reach the process', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'fs-env-'));
-    const cwd = process.cwd();
-    const saved = { ...process.env };
-    try {
-      writeFileSync(join(dir, '.env'), `DATABASE_URL=${SECRET_URL}\nPGSSLMODE=require\n`);
-      process.chdir(dir);
+  it('reads only the settings from .env and changes nothing in the process environment, PG* included', () => {
+    withDotEnv(`DATABASE_URL=${SECRET_URL}\nPGSSLMODE=require\n`, () => {
       delete process.env.DATABASE_URL;
       delete process.env.PGSSLMODE;
-      await configFrom();
-      expect(process.env.PGSSLMODE).toBeUndefined();
-    } finally {
-      process.chdir(cwd);
-      process.env = saved;
-      rmSync(dir, { recursive: true, force: true });
-    }
+      const before = { ...process.env };
+      expect(loadConfig().DATABASE_URL).toBe(SECRET_URL);
+      expect(process.env).toEqual(before);
+    });
   });
 });

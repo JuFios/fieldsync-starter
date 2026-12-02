@@ -3,8 +3,7 @@ import { Logger, Module, type DynamicModule } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
-import { ConfigError } from '../config';
-import { configModule } from '../config.module';
+import { ConfigError, loadConfig } from '../config';
 import { parseMigrateCommand, type MigrateCommand, MIGRATE_USAGE } from './migrate-command';
 import { revertLastMigration, runMigrations } from './migrator';
 import { typeOrmOptions } from './typeorm';
@@ -17,11 +16,8 @@ import { typeOrmOptions } from './typeorm';
  */
 @Module({})
 class MigrationModule {
-  static async forRoot(): Promise<DynamicModule> {
-    return {
-      module: MigrationModule,
-      imports: [await configModule(), TypeOrmModule.forRootAsync(typeOrmOptions('migrate'))],
-    };
+  static forRoot(): DynamicModule {
+    return { module: MigrationModule, imports: [TypeOrmModule.forRoot(typeOrmOptions(loadConfig(), 'migrate'))] };
   }
 }
 
@@ -44,7 +40,7 @@ async function main(): Promise<void> {
     console.log(MIGRATE_USAGE);
     return;
   }
-  const app = await NestFactory.createApplicationContext(await MigrationModule.forRoot(), {
+  const app = await NestFactory.createApplicationContext(MigrationModule.forRoot(), {
     logger: ['error', 'warn', 'log'],
     abortOnError: false,
   });

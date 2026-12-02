@@ -1,12 +1,11 @@
 import { REJECTION_CODES } from '@fieldsync/sync-core';
 import { Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import type { NextFunction, Request, Response } from 'express';
 import { createServer, type Server } from 'node:http';
 import { collectDefaultMetrics, Counter, Gauge, Histogram, Registry } from 'prom-client';
 import { DataSource } from 'typeorm';
 import type { Pool } from 'pg';
-import type { EnvironmentVariables } from './config';
+import { AppConfig } from './config';
 import { Db } from './db';
 
 /** Tables whose dead rows are reported: the ones every write updates or that the GC deletes from. */
@@ -340,7 +339,7 @@ export class MetricsServer implements OnApplicationBootstrap, OnModuleDestroy {
 
   constructor(
     private readonly metrics: Metrics,
-    private readonly config: ConfigService<EnvironmentVariables, true>,
+    private readonly config: AppConfig,
   ) {}
 
   /** The port it listens on (METRICS_PORT, or the one the system chose for 0). */
@@ -363,8 +362,8 @@ export class MetricsServer implements OnApplicationBootstrap, OnModuleDestroy {
           res.writeHead(500, { 'Content-Type': 'text/plain' }).end('The metrics could not be collected\n');
         });
     });
-    const port = this.config.get('METRICS_PORT', { infer: true });
-    const host = this.config.get('METRICS_HOST', { infer: true });
+    const port = this.config.METRICS_PORT;
+    const host = this.config.METRICS_HOST;
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(port, host, () => {
