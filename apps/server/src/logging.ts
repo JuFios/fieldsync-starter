@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Params } from 'nestjs-pino';
 import { stdTimeFunctions, type DestinationStream, type LevelWithSilent } from 'pino';
+import { pinoHttp, type HttpLogger, type Options } from 'pino-http';
 import { isLowerCaseUuid } from '@fieldsync/sync-core';
 import type { AppConfig } from './config';
 
@@ -42,7 +43,6 @@ export function currentLogContext(): LogContext {
 type LoggedRequest = IncomingMessage & {
   id?: unknown;
   originalUrl?: string;
-  route?: { path?: unknown };
   user?: { id?: unknown };
   query?: Record<string, unknown>;
   body?: unknown;
@@ -59,13 +59,7 @@ function pathOf(req: LoggedRequest): string | undefined {
  * (`authorization` holds the token) and the URL with its query string; neither is kept.
  */
 export function serializeRequest(req: LoggedRequest): Record<string, unknown> {
-  const route = req.route?.path;
-  return {
-    id: req.id,
-    method: req.method,
-    path: pathOf(req),
-    ...(typeof route === 'string' ? { route } : {}),
-  };
+  return { id: req.id, method: req.method, path: pathOf(req) };
 }
 
 export function serializeResponse(res: ServerResponse): Record<string, unknown> {
@@ -164,5 +158,19 @@ export function loggerParams(config: AppConfig, destination?: DestinationStream)
     customLogLevel: requestLogLevel,
     autoLogging: { ignore: isProbe },
   };
-  return { pinoHttp: destination === undefined ? options : [options, destination] };
+  return {
+    pinoHttp: destination === undefined ? options : [options, destination],
+    // The application registers the request logger itself, ahead of the body parser (see
+    // requestLogger); nestjs-pino then takes the request's logger from it instead of adding its own.
+    useExisting: true,
+  };
+}
+
+/**
+ * The middleware that names a request and writes its final record, with the settings the
+ * application's logger has. nestjs-pino would register it as a module middleware, which Nest runs
+ * after every `app.use`, the body parser included.
+ */
+export function requestLogger({ pinoHttp: settings }: Params): HttpLogger {
+  return Array.isArray(settings) ? pinoHttp(...settings) : pinoHttp(settings as Options);
 }

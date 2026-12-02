@@ -292,15 +292,8 @@ describeWithDb('server startup', () => {
           ),
         );
         const headersOf = (r: Response) => Object.keys(r.headers ?? {}).sort();
-        // The server names every request (logging.ts), refusals included, except a body the body parser
-        // refuses before the request logger runs.
-        expect(
-          answers
-            .filter((a) => headersOf(a.response).includes('X-Request-Id') === (a.status === '413'))
-            .map((a) => a.path),
-        ).toEqual([]);
-        const tooLarge = await api.post('/sync/push', { padding: 'x'.repeat(70_000_000) });
-        expect([tooLarge.status, tooLarge.headers['x-request-id']]).toEqual([413, undefined]);
+        // The server names every request (logging.ts), refusals included (request-log.spec.ts).
+        expect(answers.filter((a) => !headersOf(a.response).includes('X-Request-Id')).map((a) => a.path)).toEqual([]);
         // 429 and 503 say when to retry, whichever check refused; a 410 must reach the client every time.
         for (const { path, method, status, response } of answers) {
           if (status === '429' || (status === '503' && !path.startsWith('/health'))) {

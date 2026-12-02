@@ -4,10 +4,10 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { NextFunction, Request, Response } from 'express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
-import { Logger } from 'nestjs-pino';
+import { Logger, PARAMS_PROVIDER_TOKEN, type Params } from 'nestjs-pino';
 import { AppModule } from './app.module';
 import { AppConfig, type EnvOverride } from './config';
-import { REQUEST_ID_HEADER } from './logging';
+import { REQUEST_ID_HEADER, requestLogger } from './logging';
 import { Metrics } from './metrics';
 
 /** Where the OpenAPI description and Swagger UI are served when API_DOCS_ENABLED is true. */
@@ -48,19 +48,23 @@ export function configureApp(app: NestExpressApplication): NestExpressApplicatio
       ? docsHeaders
       : apiHeaders)(req, res, next),
   );
-  // The only body parser (see APP_OPTIONS), with its size limit instead of Express's 100 KB default.
-  app.useBodyParser('json', { limit: config.JSON_BODY_LIMIT_BYTES });
   // The client's address behind trusted proxies, for the per-address request limit (NestJS "Rate
   // limiting", Proxies; Express "Behind proxies").
   app.set('trust proxy', config.TRUST_PROXY);
   // Only the configured origins (NestJS "CORS"; without `origin` every origin gets `*`). The API
   // authenticates with a bearer header, never cookies, so no credentials are allowed. `Retry-After`
   // and `X-Request-Id` are not CORS-safelisted response headers: without exposing them the web app
-  // cannot read them.
+  // cannot read them. Before the body parser, so the answer to a body it refuses has them too.
   app.enableCors({
     origin: config.CORS_ORIGINS,
     exposedHeaders: ['Retry-After', REQUEST_ID_HEADER],
   });
+  // Names and logs every request. Before the body parser: a body it refuses (too large, or not JSON)
+  // goes straight to the error filter, past every later middleware. After CORS, which answers
+  // preflight requests itself, so they are not logged.
+  app.use(requestLogger(app.get<Params>(PARAMS_PROVIDER_TOKEN)));
+  // The only body parser (see APP_OPTIONS), with its size limit instead of Express's 100 KB default.
+  app.useBodyParser('json', { limit: config.JSON_BODY_LIMIT_BYTES });
   app.enableShutdownHooks();
   if (config.API_DOCS_ENABLED) {
     const document = new DocumentBuilder()

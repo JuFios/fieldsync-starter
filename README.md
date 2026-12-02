@@ -1327,10 +1327,11 @@ it.
 
 One JSON record per line on stdout (pino through `nestjs-pino`) at `LOG_LEVEL` and above. Every
 request record carries its `requestId` (returned in `X-Request-Id`, always the server's own); the
-request's end is logged with route, status, duration, `userId` and `clientId` (`warn` for 4xx,
-`error` for 5xx; `/health` probes are not logged). Every record written while a mutation is handled,
-the database layer's included, carries `clientId`, `mutationId` and `mutation` (an
-`AsyncLocalStorage` context); a rejection is logged as `mutation.rejected` with its code. Records
+request's end is logged with path, status, duration, `userId` and `clientId` (`warn` for 4xx,
+`error` for 5xx; `/health` probes and CORS preflights are not logged). The request logger runs before
+the body parser, so a body that is too large or not JSON is logged too. Every record written while a
+mutation is handled, the database layer's included, carries `clientId`, `mutationId` and `mutation`
+(an `AsyncLocalStorage` context); a rejection is logged as `mutation.rejected` with its code. Records
 have a fixed `msg` and an `event` name (`client.refused`, `stream.token_invalid`, `db.query_failed`,
 `listen.lost`, `gc.collected`, …) with facts as fields.
 

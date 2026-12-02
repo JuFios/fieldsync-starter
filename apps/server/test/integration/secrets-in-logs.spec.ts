@@ -1,7 +1,9 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import type { Server } from 'node:http';
 import { inspect } from 'node:util';
 import { asMutationId, type Mutation } from '@fieldsync/sync-core';
 import { precondition } from '@fieldsync/test-kit';
+import request from 'supertest';
 import type { TestUser } from '../support/fixtures';
 import { LogCapture } from '../support/log-capture';
 import { describeWithDb, useIntegration } from '../support/integration';
@@ -72,6 +74,14 @@ describeWithDb('secrets in the log', () => {
     const unknown = randomBytes(24).toString('hex');
     expect((await ctx.api.get('/me', unknown)).status).toBe(401);
     expect((await ctx.api.get(`/me?token=${owner.token}`)).status).toBe(401);
+
+    // A token sent as the body, which is not JSON: refused by the body parser, and logged.
+    const malformed = await request(ctx.server.app.getHttpServer() as Server)
+      .post('/sync/push')
+      .set('content-type', 'application/json')
+      .send(owner.token);
+    expect(malformed.status).toBe(400);
+    expect(log.records.filter((r) => r.requestId === malformed.headers['x-request-id'])).toHaveLength(1);
 
     // A request id the caller chose (here its token) is never taken: the server names it, in the log
     // and in the answer.
