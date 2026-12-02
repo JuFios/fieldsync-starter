@@ -141,8 +141,9 @@ macOS and Windows; e2e; the Docker check.
 
 ## Configuration
 
-The server reads its settings once at startup (`@nestjs/config`) and validates all of them before
-any other module is built; an invalid value stops it with a list of every problem:
+The server reads its settings once at startup into `AppConfig` (`config.ts`), a provider of the
+application module, and validates all of them before any module is built; an invalid value stops it
+with a list of every problem:
 
 ```
 Invalid configuration:
@@ -559,7 +560,8 @@ worthwhile only for tables larger than memory, and it makes retention coarse.
 floor, cut before the first change younger than the cutoff, deletes the results of the applied
 mutations they cover and raises `log_floor`, in one transaction that first locks the floor row with
 `SKIP LOCKED`, so a second GC (another instance) stops instead of waiting. On shutdown the GC stops
-between batches.
+between batches. The GC runs every `GC_INTERVAL_MS` on a plain `setInterval`, as in the starter; a
+tick that comes while a run is still going is skipped.
 
 A pull with a cursor below the floor gets **410 Gone** `RESET_REQUIRED` with `details.floor` (RFC
 9110 15.5.11: the history is gone for good; Google Calendar and Microsoft Graph signal a full resync
@@ -639,7 +641,10 @@ and migration layer, queries in SQL. (3) TypeORM with entities and repositories.
 with an opt-out (needed for `CREATE INDEX CONCURRENTLY`), `QueryRunner` transactions and savepoints,
 and a pool that survives dropped connections. No entities: the protocol depends on exact SQL (row
 locks, `ON CONFLICT`, `RETURNING`, savepoints, keyset pages), the index tests check those
-statements' plans, and entities would describe the schema twice. On top: one result shape for raw
+statements' plans, and entities would describe the schema twice. `Db` creates the DataSource, opens
+it once on startup (no retries: a server that cannot reach its database fails, and the process
+manager restarts it) and closes it after the streams and the GC have stopped; `migrate` is a plain
+script with a DataSource of its own, built from the same settings. On top: one result shape for raw
 queries, `Db.tx` that never hides the original error and always releases (`transactions.spec.ts`),
 connection error listeners (`connection-loss.spec.ts`), an advisory lock so two `migrate` runs never
 apply the same migration, and a logger that never writes query parameters. The first migration is
@@ -679,9 +684,16 @@ Authentication is a global guard: every route needs a bearer token unless marked
 `transform`) validates DTOs; a global filter answers every error as an RFC 9457 problem document.
 Helmet sets security headers first (`Content-Security-Policy: default-src 'none'; frame-ancestors
 'none'`, `nosniff`, HSTS); CORS answers only `CORS_ORIGINS` and exposes `Retry-After` and
-`X-Request-Id`. Configuration is `@nestjs/config` with a `class-validator` `validate` function, the
-library already used by the DTOs (Joi would add one more), keeping the starter's strict integer
-parsing (the starter's `Number(env)` turned `GC_INTERVAL_MS=1h` into a GC every millisecond).
+`X-Request-Id`. Settings are validated with `class-validator`, the library already used by the DTOs
+(Joi would add one more), keeping the starter's strict integer parsing (the starter's `Number(env)`
+turned `GC_INTERVAL_MS=1h` into a GC every millisecond).
+
+The server's infrastructure keeps the starter's plain approach on purpose: settings are a provider
+of its own (`AppConfig`), `Db` owns the database pool and the GC runs on `setInterval`, rather than
+`@nestjs/config`, `@nestjs/typeorm` and `@nestjs/schedule`, although the NestJS documentation
+recommends `ConfigModule` for configuration. The task lists rewriting the provided code without
+explicit need as a non-goal (§9), and the behaviour is the same either way: every setting validated
+before startup, the `.env` rules, one connection attempt, the shutdown order.
 
 ### Rate limiting
 
