@@ -366,8 +366,11 @@ export function loadConfig(env?: EnvOverride, cwd: string = process.cwd()): AppC
  * The entries of `.env` in `cwd`, or none when there is no such file (Node.js `util.parseEnv`).
  * Entries that are not settings, PG* included, are dropped by {@link validate}: none of them reaches
  * the process environment, where the database driver would read it.
+ *
+ * Trailing spaces and tabs are cut first: `parseEnv` reads on past a value of nothing else, so
+ * `PORT= ` would take the next line as its value.
  */
 function readDotEnv(cwd: string): Record<string, string | undefined> {
   const file = resolve(cwd, '.env');
-  return existsSync(file) ? parseEnv(readFileSync(file, 'utf8')) : {};
+  return existsSync(file) ? parseEnv(readFileSync(file, 'utf8').replace(/[ \t]+$/gm, '')) : {};
 }

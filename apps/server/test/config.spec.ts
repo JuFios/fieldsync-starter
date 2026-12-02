@@ -302,6 +302,20 @@ describe('loadConfig', () => {
     expect(config.DB_POOL_MAX).toBe(7);
   });
 
+  it.each([
+    ['a space', 'PORT= \n'],
+    ['a tab', 'PORT=\t\n'],
+    ['a space and a Windows line end', 'PORT= \r\n'],
+  ])('takes a .env value of only %s as unset, and keeps the next line', (_case, line) => {
+    const config = withDotEnv(`${line}DATABASE_URL=${SECRET_URL}\n`, (dir) => {
+      delete process.env.PORT;
+      delete process.env.DATABASE_URL;
+      return loadConfig(undefined, dir);
+    });
+    expect(config.PORT).toBe(3001);
+    expect(config.DATABASE_URL).toBe(SECRET_URL);
+  });
+
   it('reads the process environment alone when there is no .env', () => {
     const dir = mkdtempSync(join(tmpdir(), 'fs-env-'));
     const saved = process.env.DATABASE_URL;
