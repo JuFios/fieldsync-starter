@@ -157,6 +157,27 @@ describe('tabs of one user', () => {
     expect(b.view().get(`ticket/${id}`)).toMatchObject({ title: 'queued offline' });
   });
 
+  it('sends what another tab queued before it is told of it, so the server sees no gap in the ids', async () => {
+    const server = new StrictServer();
+    const storage = new MemoryStorage();
+    const group = new TabGroup();
+    const a = tab('a', server, storage, group);
+    // Messages between tabs arrive later than the writes they tell of; these never arrive.
+    const unheard = group.tab();
+    unheard.post = () => undefined;
+    const b = new SyncClient({ transport: server.transport('b'), storage, tabs: unheard, live: false });
+    clients.push(b);
+    await Promise.all([a.ready, b.ready]);
+    await a.sync();
+
+    await b.mutate('ticket.create', { id: newTicket(), siteId: SITE, title: 'from b', description: '' });
+    await a.mutate('ticket.create', { id: newTicket(), siteId: SITE, title: 'from a', description: '' });
+    await settle();
+
+    expect(server.applied.map((m) => m.title)).toEqual(['from b', 'from a']);
+    expect(server.gaps).toBe(0);
+  });
+
   it('keeps a mutation it queues while a read of the queue it started before is under way', async () => {
     const server = new StrictServer();
     /** Holds the next read of the queue until `release`, with what it read before the hold. */
