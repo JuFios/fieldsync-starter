@@ -31,11 +31,9 @@ used) without connectivity; changes sync to an authoritative Postgres-backed ser
 | `ops/prometheus` | Alerting rules and their unit tests |
 | `scripts` | `docker-smoke.sh`, `scan-images.sh`, `sim-cli-smoke.sh`, `audit-starter-tests.sh` |
 
-The server's NestJS modules live in `apps/server/src/<module>/`: `sync` (sync routes, push, pull,
-snapshot, GC, protocol version guard), `notifications` (event streams and the cross-instance
-listener), `access` (authentication, accessible sites), `health`, `observability`, `database` (SQL
-access, migrations, seed), `config`; `common` holds problem answers, validation, logging and request
-limits.
+The server keeps the starter's layout: one NestJS application module (`app.module.ts`) and its
+controllers, services and guards side by side in `apps/server/src`, the starter's files where they
+were; `apps/server/src/database` holds the TypeORM data source and the migrations.
 
 Protocol in brief:
 
@@ -1074,7 +1072,7 @@ Each entry names the commit that added its test and the one that fixed it.
 | `client.spec.ts` `OfflineTransport` | Implements `snapshot` | A `Transport` reads snapshots (F-34) |
 | `client.spec.ts` two tests | Clients disposed in `afterEach`; `await client.mutate(...)` | A failing assertion skipped `dispose()` and Jest hung; `mutate` stores before showing (F-10) |
 | `client.spec.ts` `makeClient` | Client id `c1` becomes a UUID constant | The server accepts only UUID client ids |
-| `apps/server/test/access.spec.ts` | Tests `accessibleSites` for technician and admin with a per-query fake; `authorize` tests removed with `authorize`; import path `src/access/access` | F-04, F-08 |
+| `apps/server/test/access.spec.ts` | Tests `accessibleSites` for technician and admin with a per-query fake; `authorize` tests removed with `authorize` | F-04, F-08 |
 | `apps/server/test/pull.spec.ts` | Replaced by `test/integration/pull-access.spec.ts` | F-01 |
 | `apps/server/test/sync.integration.spec.ts` | Replaced by `test/integration/sync.characterization.spec.ts` | F-05 |
 | Jest configuration | Server tests resolve workspace packages from source; integration tests are a separate project | Tests could pass against a stale `sync-core` build |

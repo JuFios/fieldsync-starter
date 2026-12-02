@@ -1,8 +1,8 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DataSource, type QueryRunner } from 'typeorm';
-import type { EnvironmentVariables } from '../config/config';
-import { pendingMigrations } from './migrator';
+import type { EnvironmentVariables } from './config';
+import { pendingMigrations } from './database/migrator';
 import { seedDemo } from './seed';
 
 export interface SqlResult<T> {

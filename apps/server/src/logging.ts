@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Params } from 'nestjs-pino';
 import { stdTimeFunctions, type DestinationStream, type LevelWithSilent } from 'pino';
 import { isLowerCaseUuid } from '@fieldsync/sync-core';
-import type { ServerConfig } from '../config/config';
+import type { ServerConfig } from './config';
 
 /**
  * The response header that names the request's id, which every record about the request carries.

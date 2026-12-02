@@ -2,9 +2,9 @@ import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@ne
 import { ConfigService } from '@nestjs/config';
 import { Client, type Notification } from 'pg';
 import { CHANGES_CHANNEL, decodeNotice } from './change-notifications';
-import type { EnvironmentVariables } from '../config/config';
-import { withLogContext } from '../common/logging';
-import { Metrics } from '../observability/metrics';
+import type { EnvironmentVariables } from './config';
+import { withLogContext } from './logging';
+import { Metrics } from './metrics';
 import { StreamService } from './stream.service';
 
 /** Shown in pg_stat_activity, so the listening session can be told apart from the pool's. */

@@ -17,12 +17,12 @@ import {
 } from '@nestjs/terminus';
 import type { Response } from 'express';
 import { DataSource } from 'typeorm';
-import { ChangeListener } from '../notifications/change-listener.service';
-import { pendingMigrations } from '../database/migrator';
+import { ChangeListener } from './change-listener.service';
+import { pendingMigrations } from './database/migrator';
 import { HttpShutdownService } from './http-shutdown.service';
-import { answerHeaders, ProblemDto, problemResponse } from '../common/api-docs';
-import { Public } from '../common/public.decorator';
-import { StreamService } from '../notifications/stream.service';
+import { answerHeaders, ProblemDto, problemResponse } from './api-docs';
+import { Public } from './public.decorator';
+import { StreamService } from './stream.service';
 
 /** Longest a readiness check waits for the database. */
 const CHECK_TIMEOUT_MS = 1_000;

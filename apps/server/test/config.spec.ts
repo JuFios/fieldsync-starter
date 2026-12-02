@@ -4,8 +4,8 @@ import { Test } from '@nestjs/testing';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ConfigError, validate, type EnvironmentVariables } from '../src/config/config';
-import { configModule } from '../src/config/config.module';
+import { ConfigError, validate, type EnvironmentVariables } from '../src/config';
+import { configModule } from '../src/config.module';
 
 const SECRET_URL = 'postgres://fieldsync:s3cret-password@db.internal:5432/fieldsync';
 

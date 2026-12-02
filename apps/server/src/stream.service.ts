@@ -14,9 +14,9 @@ import {
   takeUntil,
   throttleTime,
 } from 'rxjs';
-import type { EnvironmentVariables } from '../config/config';
-import { Metrics } from '../observability/metrics';
-import { ProblemException } from '../common/problem';
+import type { EnvironmentVariables } from './config';
+import { Metrics } from './metrics';
+import { ProblemException } from './problem';
 
 /**
  * Pokes for one stream within this window are merged: the first goes out at once, every later one

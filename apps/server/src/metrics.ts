@@ -6,8 +6,8 @@ import { createServer, type Server } from 'node:http';
 import { collectDefaultMetrics, Counter, Gauge, Histogram, Registry } from 'prom-client';
 import { DataSource } from 'typeorm';
 import type { Pool } from 'pg';
-import type { EnvironmentVariables } from '../config/config';
-import { Db } from '../database/db';
+import type { EnvironmentVariables } from './config';
+import { Db } from './db';
 
 /** Tables whose dead rows are reported: the ones every write updates or that the GC deletes from. */
 export const WATCHED_TABLES = ['log_head', 'log_floor', 'change_log', 'clients', 'mutation_results'] as const;

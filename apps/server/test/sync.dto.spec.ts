@@ -1,6 +1,6 @@
 import { BadRequestException, ValidationPipe, type ArgumentMetadata } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { PullQueryDto, PushRequestDto, SnapshotQueryDto } from '../src/sync/sync.dto';
+import { PullQueryDto, PushRequestDto, SnapshotQueryDto } from '../src/sync.dto';
 
 /** The pipe exactly as AppModule registers it. */
 const pipe = new ValidationPipe({ whitelist: true, transform: true, stopAtFirstError: true });

@@ -1,4 +1,4 @@
-import { GcService } from '../../src/sync/gc.service';
+import { GcService } from '../../src/gc.service';
 import { startApp, type RunningApp } from '../support/app';
 import { createTestDatabase, type TestDatabase } from '../support/database';
 import { describeWithDb } from '../support/integration';

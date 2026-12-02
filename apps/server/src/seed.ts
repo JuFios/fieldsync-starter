@@ -1,4 +1,4 @@
-import { tokenHash } from '../access/token';
+import { tokenHash } from './token';
 import type { Sql } from './db';
 
 export const DEMO = {

@@ -1,10 +1,10 @@
 import { DataSource } from 'typeorm';
-import { Metrics } from '../../src/observability/metrics';
+import { Metrics } from '../../src/metrics';
 import { Test } from '@nestjs/testing';
-import { AccessService } from '../../src/access/access';
-import { Db } from '../../src/database/db';
-import { ProblemException } from '../../src/common/problem';
-import { SnapshotService } from '../../src/sync/snapshot.service';
+import { AccessService } from '../../src/access';
+import { Db } from '../../src/db';
+import { ProblemException } from '../../src/problem';
+import { SnapshotService } from '../../src/snapshot.service';
 import { mockDb, result, type MockDb } from './support';
 
 const TECH = { id: 'user-1', role: 'technician' as const };

@@ -1,12 +1,12 @@
 import { Injectable } from '@nestjs/common';
 import { asVersion, type EntityName, type Row, type SnapshotKey, type SnapshotPage } from '@fieldsync/sync-core';
-import { AccessService } from '../access/access';
-import type { AuthUser } from '../access/auth';
-import { Db, type TxSql } from '../database/db';
-import { isTransient } from '../database/db-errors';
-import { retryLater } from '../common/problem';
+import { AccessService } from './access';
+import type { AuthUser } from './auth';
+import { Db, type TxSql } from './db';
+import { isTransient } from './db-errors';
+import { retryLater } from './problem';
 import { assertServable, readLogEnds } from './log-floor';
-import { Metrics } from '../observability/metrics';
+import { Metrics } from './metrics';
 
 /** The first page of a snapshot of the sites $1, at most $2 rows (index `entities_snapshot_idx`). */
 export const SNAPSHOT_FIRST_PAGE_SQL = `SELECT entity, id, site_id, data FROM entities

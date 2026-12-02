@@ -1,4 +1,4 @@
-import type { Sql } from '../database/db';
+import type { Sql } from './db';
 
 /** The Postgres channel on which every committed change of a site is announced to every instance. */
 export const CHANGES_CHANNEL = 'fieldsync_changes';

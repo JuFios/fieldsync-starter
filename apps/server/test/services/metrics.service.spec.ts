@@ -5,8 +5,8 @@ import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { NextFunction, Request, Response } from 'express';
 import { DataSource } from 'typeorm';
-import { Db } from '../../src/database/db';
-import { Metrics, MetricsServer } from '../../src/observability/metrics';
+import { Db } from '../../src/db';
+import { Metrics, MetricsServer } from '../../src/metrics';
 
 /** The value of one series in the registry's text, or undefined when it is not there. */
 async function valueOf(metrics: Metrics, series: string): Promise<number | undefined> {

@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { asMutationId } from '@fieldsync/sync-core';
 import type { Mutation, PushResponse } from '@fieldsync/sync-core';
 import { firstOf, precondition } from '@fieldsync/test-kit';
-import type { Problem } from '../../src/common/problem';
+import type { Problem } from '../../src/problem';
 import type { TestUser } from '../support/fixtures';
 import type { ApiResponse } from '../support/http';
 import { describeWithDb, useIntegration } from '../support/integration';

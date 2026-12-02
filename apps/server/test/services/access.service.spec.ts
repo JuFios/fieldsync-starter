@@ -1,8 +1,8 @@
 import { Test } from '@nestjs/testing';
-import { AccessService } from '../../src/access/access';
-import type { AuthUser } from '../../src/access/auth';
-import { Db, type Sql } from '../../src/database/db';
-import { tokenHash } from '../../src/access/token';
+import { AccessService } from '../../src/access';
+import type { AuthUser } from '../../src/auth';
+import { Db, type Sql } from '../../src/db';
+import { tokenHash } from '../../src/token';
 import { mockDb, result, type MockDb } from './support';
 
 const NORTH = '00000000-0000-4000-8000-0000000000a1';

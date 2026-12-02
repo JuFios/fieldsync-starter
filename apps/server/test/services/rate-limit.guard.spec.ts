@@ -3,10 +3,10 @@ import { Reflector } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import { ThrottlerModule } from '@nestjs/throttler';
 import type { ConfigService } from '@nestjs/config';
-import type { AuthUser } from '../../src/access/auth';
-import type { EnvironmentVariables } from '../../src/config/config';
-import { ProblemException } from '../../src/common/problem';
-import { RateLimit, RateLimitGuard, rateLimitOptions } from '../../src/common/rate-limit';
+import type { AuthUser } from '../../src/auth';
+import type { EnvironmentVariables } from '../../src/config';
+import { ProblemException } from '../../src/problem';
+import { RateLimit, RateLimitGuard, rateLimitOptions } from '../../src/rate-limit';
 import { mockConfig } from './support';
 
 /** Routes as the guard sees them: two in the write group, one in the read group, one in no group. */

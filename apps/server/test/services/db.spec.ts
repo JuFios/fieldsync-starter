@@ -2,8 +2,8 @@ import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
-import { Db, SavepointRollbackError } from '../../src/database/db';
-import { isTransient } from '../../src/database/db-errors';
+import { Db, SavepointRollbackError } from '../../src/db';
+import { isTransient } from '../../src/db-errors';
 import { mockConfig } from './support';
 
 /**

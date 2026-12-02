@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Db } from '../../src/database/db';
+import { Db } from '../../src/db';
 import { describeWithDb, terminateServerConnections, useIntegration } from '../support/integration';
 
 describeWithDb('Db.tx', () => {

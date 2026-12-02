@@ -1,8 +1,8 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import type { ClientId, Profile } from '@fieldsync/sync-core';
 import type { AuthUser } from './auth';
-import { Db, type Sql } from '../database/db';
-import { ProblemException } from '../common/problem';
+import { Db, type Sql } from './db';
+import { ProblemException } from './problem';
 
 /**
  * Site ids the user may read and write, read through `q`. Admins can access every site; anyone else

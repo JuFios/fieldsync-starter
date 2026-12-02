@@ -7,8 +7,8 @@ import {
   type ThrottlerModuleOptions,
   type ThrottlerRequest,
 } from '@nestjs/throttler';
-import type { AuthedRequest } from '../access/auth';
-import type { EnvironmentVariables } from '../config/config';
+import type { AuthedRequest } from './auth';
+import type { EnvironmentVariables } from './config';
 import { ProblemException } from './problem';
 
 /** Which limits a route counts against (see {@link RateLimit}). */

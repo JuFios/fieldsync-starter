@@ -19,15 +19,15 @@ import {
 } from '@nestjs/swagger';
 import type { Observable } from 'rxjs';
 import { PROTOCOL_HEADER } from '@fieldsync/sync-core';
-import { AccessService } from '../access/access';
-import type { AuthedRequest } from '../access/auth';
-import { Db } from '../database/db';
+import { AccessService } from './access';
+import type { AuthedRequest } from './auth';
+import { Db } from './db';
 import { PullService } from './pull.service';
-import { RateLimit } from '../common/rate-limit';
+import { RateLimit } from './rate-limit';
 import { SUPPORTED_PROTOCOL } from './protocol.guard';
 import { PushService } from './push.service';
 import { SnapshotService } from './snapshot.service';
-import { StreamService } from '../notifications/stream.service';
+import { StreamService } from './stream.service';
 import {
   clientIdOf,
   ClientParamsDto,
@@ -41,7 +41,7 @@ import {
   SnapshotPageDto,
   SnapshotQueryDto,
 } from './sync.dto';
-import { answerHeaders, ProblemDto, problemResponse } from '../common/api-docs';
+import { answerHeaders, ProblemDto, problemResponse } from './api-docs';
 
 /**
  * Answers of the protocol version guard, which runs on every route of this controller. A route that

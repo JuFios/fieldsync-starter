@@ -27,7 +27,7 @@ import {
   type ClientId,
   type ReceivedMutation,
 } from '@fieldsync/sync-core';
-import { IntegerIn } from '../common/validation';
+import { IntegerIn } from './validation';
 
 /** Most changes one pull returns. */
 export const MAX_PULL_LIMIT = 500;

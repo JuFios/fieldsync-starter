@@ -7,8 +7,8 @@ import {
   type PushResponse,
 } from '@fieldsync/sync-core';
 import { precondition } from '@fieldsync/test-kit';
-import { GcService } from '../../src/sync/gc.service';
-import { MetricsServer } from '../../src/observability/metrics';
+import { GcService } from '../../src/gc.service';
+import { MetricsServer } from '../../src/metrics';
 import type { TestUser } from '../support/fixtures';
 import { startApp } from '../support/app';
 import { describeWithDb, useIntegration } from '../support/integration';

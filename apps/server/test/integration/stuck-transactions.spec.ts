@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { MUTATORS, type MutatorDef, type PushResponse } from '@fieldsync/sync-core';
-import { Db } from '../../src/database/db';
+import { Db } from '../../src/db';
 import type { TestUser } from '../support/fixtures';
 import { describeWithDb, useIntegration } from '../support/integration';
 

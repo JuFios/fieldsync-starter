@@ -1,6 +1,6 @@
 import { HttpStatus } from '@nestjs/common';
-import { onlyRow, type Sql } from '../database/db';
-import { ProblemException } from '../common/problem';
+import { onlyRow, type Sql } from './db';
+import { ProblemException } from './problem';
 
 /** The two ends of the change log: the highest version given out, and the highest one collected. */
 export interface LogEnds {
