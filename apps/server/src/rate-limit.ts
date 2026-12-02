@@ -99,7 +99,7 @@ export function rateLimitOptions(config: AppConfig, reflector: Reflector): Throt
  * do. Requests are counted per user once the user is known (RFC 6585, section 4, leaves the key to
  * the server: "authentication credentials" are one), per address before: behind a proxy the address
  * is the client's only with TRUST_PROXY set. Limits are kept in this instance's memory, so with N
- * instances behind a balancer a user gets up to N times the limit (README, Limitations).
+ * instances behind a balancer a user gets up to N times the limit (README, Rate limiting).
  */
 @Injectable()
 export class RateLimitGuard extends ThrottlerGuard {
