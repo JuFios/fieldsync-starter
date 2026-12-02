@@ -1,4 +1,3 @@
-import type { DataSource } from 'typeorm';
 import type { AppConfig } from '../../src/config';
 import type { Db } from '../../src/db';
 import { Metrics } from '../../src/metrics';
@@ -31,5 +30,5 @@ export function testConfig(values: Partial<Record<keyof AppConfig, unknown>>): A
 
 /** Metrics for a service under test: real counters, no database behind the database figures. */
 export function testMetrics(): Metrics {
-  return new Metrics({} as Db, { isInitialized: false } as DataSource);
+  return new Metrics({ dataSource: { isInitialized: false } } as Db);
 }

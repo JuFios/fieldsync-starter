@@ -11,14 +11,13 @@ import {
   HealthCheck,
   HealthCheckService,
   HealthIndicatorService,
-  TypeOrmHealthIndicator,
   type HealthCheckResult,
   type HealthIndicatorResult,
 } from '@nestjs/terminus';
 import type { Response } from 'express';
-import { DataSource } from 'typeorm';
 import { ChangeListener } from './change-listener.service';
 import { pendingMigrations } from './database/migrator';
+import { Db } from './db';
 import { HttpShutdownService } from './http-shutdown.service';
 import { answerHeaders, ProblemDto, problemResponse } from './api-docs';
 import { Public } from './public.decorator';
@@ -27,11 +26,14 @@ import { StreamService } from './stream.service';
 /** Longest a readiness check waits for the database. */
 const CHECK_TIMEOUT_MS = 1_000;
 
+/** A check that took longer than its limit. */
+class CheckTimeoutError extends Error {}
+
 /** Rejects after `ms`, so a check of a database that does not answer ends. */
 function within<T>(ms: number, work: Promise<T>): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`timeout of ${ms}ms exceeded`)), ms);
+    timer = setTimeout(() => reject(new CheckTimeoutError(`timeout of ${ms}ms exceeded`)), ms);
   });
   return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
 }
@@ -99,8 +101,7 @@ export class HealthController {
   constructor(
     private readonly health: HealthCheckService,
     private readonly indicator: HealthIndicatorService,
-    private readonly database: TypeOrmHealthIndicator,
-    private readonly dataSource: DataSource,
+    private readonly db: Db,
     private readonly listener: ChangeListener,
     private readonly shutdown: HttpShutdownService,
     private readonly streams: StreamService,
@@ -159,7 +160,7 @@ export class HealthController {
   async ready(@Res({ passthrough: true }) res: Response): Promise<HealthCheckResult> {
     try {
       return await this.health.check([
-        () => this.database.pingCheck('database', { timeout: CHECK_TIMEOUT_MS }),
+        () => this.database(),
         () => this.migrations(),
         () => this.listening(),
         () => this.running(),
@@ -172,10 +173,24 @@ export class HealthController {
     }
   }
 
+  /**
+   * Up when the database answers `SELECT 1` within the limit. Down without the driver's message, which
+   * can name the database, its host or its user; only an expired limit is named.
+   */
+  private async database(): Promise<HealthIndicatorResult<'database'>> {
+    const check = this.indicator.check('database');
+    try {
+      await within(CHECK_TIMEOUT_MS, this.db.query('SELECT 1'));
+      return check.up();
+    } catch (err) {
+      return err instanceof CheckTimeoutError ? check.down(err.message) : check.down();
+    }
+  }
+
   private async migrations(): Promise<HealthIndicatorResult<'migrations'>> {
     const check = this.indicator.check('migrations');
     try {
-      const pending = await within(CHECK_TIMEOUT_MS, pendingMigrations(this.dataSource));
+      const pending = await within(CHECK_TIMEOUT_MS, pendingMigrations(this.db.dataSource));
       return pending.length === 0 ? check.up() : check.down({ pending: pending.length });
     } catch {
       return check.down();

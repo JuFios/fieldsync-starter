@@ -61,9 +61,8 @@ export class ChangeListener implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Connects before the application starts serving. A failure does not stop the start-up (the
-   * database answered the migration check a moment ago): the service keeps trying, and readiness
-   * says it is not listening meanwhile.
+   * Connects before the application starts serving. A failure does not stop the start-up: the
+   * service keeps trying, and readiness says it is not listening meanwhile.
    */
   async onModuleInit(): Promise<void> {
     await this.connect();

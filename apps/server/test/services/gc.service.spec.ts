@@ -234,7 +234,7 @@ describe('GcService', () => {
   describe('after onModuleDestroy', () => {
     it('starts no run and touches no database', async () => {
       script({ floor: 0, batches: [] });
-      gc.onModuleInit();
+      gc.onApplicationBootstrap();
       await gc.onModuleDestroy();
       await expect(gc.collect()).resolves.toMatchObject({ log: 0, skipped: true });
       await jest.advanceTimersByTimeAsync(120_000);
@@ -243,7 +243,7 @@ describe('GcService', () => {
     });
   });
 
-  describe('onModuleInit', () => {
+  describe('onApplicationBootstrap', () => {
     it('runs the GC every configured period', async () => {
       script({
         floor: 0,
@@ -252,7 +252,7 @@ describe('GcService', () => {
           { stop: null, full: false, young: false },
         ],
       });
-      gc.onModuleInit();
+      gc.onApplicationBootstrap();
       await jest.advanceTimersByTimeAsync(59_999);
       expect(db.tx).not.toHaveBeenCalled();
       await jest.advanceTimersByTimeAsync(1);
@@ -264,7 +264,7 @@ describe('GcService', () => {
     it('skips a tick while the previous run is still going', async () => {
       script({ floor: 0, batches: [{ stop: null, full: false, young: false }] });
       db.tx.mockImplementation(() => new Promise(() => undefined));
-      gc.onModuleInit();
+      gc.onApplicationBootstrap();
       await jest.advanceTimersByTimeAsync(180_000);
       expect(db.tx).toHaveBeenCalledTimes(1);
     });
@@ -274,7 +274,7 @@ describe('GcService', () => {
       db.tx.mockRejectedValueOnce(new Error('connection reset'));
       const error = jest.spyOn(Reflect.get(gc, 'logger') as { error: (m: string) => void }, 'error');
       error.mockImplementation(() => undefined);
-      gc.onModuleInit();
+      gc.onApplicationBootstrap();
       await jest.advanceTimersByTimeAsync(60_000);
       expect(error).toHaveBeenCalledWith(
         { event: 'gc.failed', err: expect.objectContaining({ message: 'connection reset' }) },

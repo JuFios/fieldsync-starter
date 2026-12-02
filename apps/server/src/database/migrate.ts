@@ -1,30 +1,16 @@
 import 'reflect-metadata';
-import { Logger, Module, type DynamicModule } from '@nestjs/common';
-import { NestFactory } from '@nestjs/core';
-import { TypeOrmModule } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
+import { Logger } from '@nestjs/common';
 import { ConfigError, loadConfig } from '../config';
+import { createDataSource, dataSourceSettings } from './data-source';
 import { parseMigrateCommand, type MigrateCommand, MIGRATE_USAGE } from './migrate-command';
 import { revertLastMigration, runMigrations } from './migrator';
-import { typeOrmOptions } from './typeorm';
-
-/**
- * The migration command's own module: the server's configuration (same variables, same validation)
- * and a DataSource of one connection with the server's lock and idle-transaction timeouts but not
- * its statement timeout (see typeOrmOptions).
- * Migrations run one after another on it; the lock has a connection of its own (see runMigrations).
- */
-@Module({})
-class MigrationModule {
-  static forRoot(): DynamicModule {
-    return { module: MigrationModule, imports: [TypeOrmModule.forRoot(typeOrmOptions(loadConfig(), 'migrate'))] };
-  }
-}
 
 /**
  * `npm run migrate`: applies pending migrations (or reverts the last one) and exits. Run before
- * starting the server. A Nest standalone application, so configuration and the DataSource come from
- * the same modules as in the server.
+ * starting the server. It reads the server's configuration (same variables, same validation) and
+ * opens a DataSource of one connection with the server's lock and idle-transaction timeouts but not
+ * its statement timeout (see dataSourceSettings). Migrations run one after another on it; the lock
+ * has a connection of its own (see runMigrations).
  */
 async function main(): Promise<void> {
   let command: MigrateCommand;
@@ -40,21 +26,22 @@ async function main(): Promise<void> {
     console.log(MIGRATE_USAGE);
     return;
   }
-  const app = await NestFactory.createApplicationContext(MigrationModule.forRoot(), {
-    logger: ['error', 'warn', 'log'],
-    abortOnError: false,
-  });
+  const config = loadConfig();
+  // Errors, warnings and progress on the console (Nest's default logger), no debug output.
+  Logger.overrideLogger(['error', 'warn', 'log']);
+  const ds = createDataSource(dataSourceSettings(config, 'migrate'));
+  await ds.initialize();
   try {
     const logger = new Logger('Migrations');
     if (command === 'revert') {
-      const reverted = await revertLastMigration(app.get(DataSource));
+      const reverted = await revertLastMigration(ds);
       logger.log(reverted ? `Reverted migration: ${reverted}` : 'No migration is applied; nothing to revert');
     } else {
-      const applied = await runMigrations(app.get(DataSource));
+      const applied = await runMigrations(ds);
       logger.log(applied.length ? `Applied migrations: ${applied.join(', ')}` : 'Database schema is up to date');
     }
   } finally {
-    await app.close();
+    await ds.destroy();
   }
 }
 

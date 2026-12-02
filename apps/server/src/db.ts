@@ -1,6 +1,7 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
-import { DataSource, type QueryRunner } from 'typeorm';
+import { Injectable, Logger, type OnApplicationShutdown, type OnModuleInit } from '@nestjs/common';
+import type { DataSource, QueryRunner } from 'typeorm';
 import { AppConfig } from './config';
+import { createDataSource, dataSourceSettings } from './database/data-source';
 import { pendingMigrations } from './database/migrator';
 import { seedDemo } from './seed';
 
@@ -99,35 +100,54 @@ function messageOf(err: unknown): string {
 }
 
 /**
- * The server's SQL access over the DataSource that `TypeOrmModule` creates, initializes and closes
- * on shutdown. On startup it refuses an out-of-date schema and seeds the demo data if configured.
+ * The server's SQL access over its TypeORM DataSource, which it creates, opens on startup and
+ * closes on shutdown. On startup it refuses an out-of-date schema and seeds the demo data if
+ * configured.
  */
 @Injectable()
-export class Db implements Sql, OnModuleInit {
+export class Db implements Sql, OnModuleInit, OnApplicationShutdown {
   private readonly logger = new Logger(Db.name);
+  readonly dataSource: DataSource;
 
-  constructor(
-    readonly dataSource: DataSource,
-    private readonly config: AppConfig,
-  ) {}
+  constructor(private readonly config: AppConfig) {
+    this.dataSource = createDataSource(dataSourceSettings(config, 'server'));
+  }
 
+  /**
+   * Opens the pool, once: a database that cannot be reached fails the startup at once. A startup
+   * that fails after it (an out-of-date schema) closes the pool again.
+   */
   async onModuleInit(): Promise<void> {
-    const pending = await pendingMigrations(this.dataSource);
-    if (pending.length > 0) {
-      throw new Error(
-        `The database schema is not up to date (pending migrations: ${pending.join(', ')}). ` +
-          `Run "npm run migrate" before starting the server.`,
-      );
+    await this.dataSource.initialize();
+    try {
+      const pending = await pendingMigrations(this.dataSource);
+      if (pending.length > 0) {
+        throw new Error(
+          `The database schema is not up to date (pending migrations: ${pending.join(', ')}). ` +
+            `Run "npm run migrate" before starting the server.`,
+        );
+      }
+      if (this.config.SEED_DEMO) {
+        // Loud on purpose: the demo users' tokens are published in the README, so anyone who reaches
+        // this server can sign in as them.
+        this.logger.warn(
+          { event: 'seed.demo' },
+          'SEED_DEMO is on: demo users with well-known tokens exist. Never use it in production.',
+        );
+        await seedDemo(this);
+      }
+    } catch (err) {
+      await this.dataSource.destroy().catch(() => undefined);
+      throw err;
     }
-    if (this.config.SEED_DEMO) {
-      // Loud on purpose: the demo users' tokens are published in the README, so anyone who reaches
-      // this server can sign in as them.
-      this.logger.warn(
-        { event: 'seed.demo' },
-        'SEED_DEMO is on: demo users with well-known tokens exist. Never use it in production.',
-      );
-      await seedDemo(this);
-    }
+  }
+
+  /**
+   * Closes the pool in the last lifecycle hook, after every `onModuleDestroy` (the streams have
+   * ended, the GC has stopped) and after the HTTP server has closed (NestJS lifecycle events).
+   */
+  async onApplicationShutdown(): Promise<void> {
+    if (this.dataSource.isInitialized) await this.dataSource.destroy();
   }
 
   async query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<SqlResult<T>> {

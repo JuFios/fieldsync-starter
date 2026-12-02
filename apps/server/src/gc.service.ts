@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { Clock } from './clock';
 import { AppConfig } from './config';
 import { Db, onlyRow, type TxSql } from './db';
@@ -76,7 +76,7 @@ interface Batch {
  * new one created under the same id, however long the client was away.
  */
 @Injectable()
-export class GcService implements OnModuleInit, OnModuleDestroy {
+export class GcService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(GcService.name);
   /** The run in progress, if any: `setInterval` does not wait for a run to finish. */
   private running: Promise<GcRun> | undefined;
@@ -89,8 +89,11 @@ export class GcService implements OnModuleInit, OnModuleDestroy {
     private readonly clock: Clock,
   ) {}
 
-  /** Starts the GC every GC_INTERVAL_MS; `onModuleDestroy` stops it. */
-  onModuleInit(): void {
+  /**
+   * Runs the GC every GC_INTERVAL_MS from the start of the application, once `Db` has opened its
+   * pool (in `onModuleInit`); `onModuleDestroy` stops it.
+   */
+  onApplicationBootstrap(): void {
     this.timer = setInterval(() => {
       // A run that takes longer than the interval is not started twice, and none starts on shutdown.
       if (this.running || this.stopping) return;

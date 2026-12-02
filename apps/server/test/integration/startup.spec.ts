@@ -64,7 +64,7 @@ describeWithDb('server startup', () => {
     url.password = 'wrong-password';
     const started = Date.now();
     await expect(startApp(url.toString())).rejects.toThrow(/password authentication failed/);
-    // @nestjs/typeorm retries 9 times, 3 s apart, unless told not to.
+    // One attempt: the server does not retry its connection, the process manager restarts it.
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 

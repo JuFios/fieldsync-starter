@@ -3,7 +3,6 @@ import { Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy }
 import type { NextFunction, Request, Response } from 'express';
 import { createServer, type Server } from 'node:http';
 import { collectDefaultMetrics, Counter, Gauge, Histogram, Registry } from 'prom-client';
-import { DataSource } from 'typeorm';
 import type { Pool } from 'pg';
 import { AppConfig } from './config';
 import { Db } from './db';
@@ -110,10 +109,7 @@ export class Metrics {
   /** The read in progress: the gauges of one scrape share it (prom-client collects them all at once). */
   private stats: Promise<DatabaseStats | undefined> | undefined;
 
-  constructor(
-    private readonly db: Db,
-    private readonly dataSource: DataSource,
-  ) {
+  constructor(private readonly db: Db) {
     collectDefaultMetrics({ register: this.registry });
     // prom-client exports a labelled series only once it is incremented, so the first rejection of a
     // code would appear already at 1 and `increase()` would not see it (an alert on INTERNAL would
@@ -252,10 +248,11 @@ export class Metrics {
     };
   }
 
-  /** The pg pool under TypeORM's DataSource (PostgresDriver.master), if it is open. */
+  /** The pg pool under the server's TypeORM DataSource (PostgresDriver.master), if it is open. */
   private pool(): Pick<Pool, 'totalCount' | 'idleCount' | 'waitingCount'> | undefined {
-    const driver = this.dataSource.driver as { master?: Pick<Pool, 'totalCount' | 'idleCount' | 'waitingCount'> };
-    return this.dataSource.isInitialized ? driver.master : undefined;
+    const { dataSource } = this.db;
+    const driver = dataSource.driver as { master?: Pick<Pool, 'totalCount' | 'idleCount' | 'waitingCount'> };
+    return dataSource.isInitialized ? driver.master : undefined;
   }
 
   /** The database figures of this scrape: one read-only query with a short statement timeout. */

@@ -3,7 +3,6 @@ import { REJECTION_CODES } from '@fieldsync/sync-core';
 import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { NextFunction, Request, Response } from 'express';
-import { DataSource } from 'typeorm';
 import { AppConfig } from '../../src/config';
 import { Db } from '../../src/db';
 import { testConfig } from './support';
@@ -30,11 +29,7 @@ describe('Metrics', () => {
   beforeEach(async () => {
     tx = jest.fn();
     const moduleRef = await Test.createTestingModule({
-      providers: [
-        Metrics,
-        { provide: Db, useValue: { tx } },
-        { provide: DataSource, useValue: { isInitialized: false } },
-      ],
+      providers: [Metrics, { provide: Db, useValue: { tx, dataSource: { isInitialized: false } } }],
     }).compile();
     metrics = moduleRef.get(Metrics);
   });
@@ -146,8 +141,10 @@ describe('MetricsServer', () => {
       providers: [
         MetricsServer,
         Metrics,
-        { provide: Db, useValue: { tx: () => Promise.reject(new Error('no database')) } },
-        { provide: DataSource, useValue: { isInitialized: false } },
+        {
+          provide: Db,
+          useValue: { tx: () => Promise.reject(new Error('no database')), dataSource: { isInitialized: false } },
+        },
         {
           provide: AppConfig,
           useValue: testConfig({ METRICS_PORT: 0, METRICS_HOST: '127.0.0.1' }),

@@ -2,7 +2,6 @@ import { Module, type DynamicModule } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD, APP_PIPE, Reflector } from '@nestjs/core';
 import { TerminusModule } from '@nestjs/terminus';
 import { ThrottlerModule } from '@nestjs/throttler';
-import { TypeOrmModule } from '@nestjs/typeorm';
 import { LoggerModule } from 'nestjs-pino';
 import type { DestinationStream } from 'pino';
 import { AccessService } from './access';
@@ -10,7 +9,6 @@ import { AuthGuard } from './auth';
 import { ChangeListener } from './change-listener.service';
 import { Clock, SystemClock } from './clock';
 import { AppConfig, loadConfig, type EnvOverride } from './config';
-import { typeOrmOptions } from './database/typeorm';
 import { Db } from './db';
 import { GcService } from './gc.service';
 import { HealthController } from './health.controller';
@@ -77,7 +75,6 @@ export class AppModule {
       module: AppModule,
       imports: [
         LoggerModule.forRoot(loggerParams(config, logDestination)),
-        TypeOrmModule.forRoot(typeOrmOptions(config, 'server')),
         ThrottlerModule.forRootAsync({
           inject: [Reflector],
           useFactory: (reflector: Reflector) => rateLimitOptions(config, reflector),
