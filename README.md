@@ -66,7 +66,8 @@ previous one. Settings and host ports come from the environment or a root `.env`
 data lives in the `postgres-data` volume (`docker compose down -v` removes it).
 
 Demo tokens (`SEED_DEMO=true`, the compose default): `admin-token` (all sites), `tech-a-token`
-(North Plant), `tech-b-token` (South Plant).
+(North Plant), `tech-b-token` (South Plant). Every start of the server adds the demo sites, users and
+their access again where they are missing: access revoked from a demo user lasts until the next start.
 
 Images are multi-stage `npm ci` builds. The server runs as `node` with production dependencies only;
 the web image is the static export served by `nginx-unprivileged` (no Next.js server runs). Both
@@ -82,6 +83,11 @@ cp apps/server/.env.example apps/server/.env
 npm run build
 npm run migrate
 npm start -w @fieldsync/server
+```
+
+and in a second terminal, since the server keeps running in the first:
+
+```bash
 npm run dev -w @fieldsync/web
 ```
 
