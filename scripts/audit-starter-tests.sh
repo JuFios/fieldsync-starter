@@ -22,8 +22,9 @@
 # need are among these). Both versions are temporary git worktrees, removed on exit; this checkout's
 # files, installed packages and build output are neither used nor changed.
 #
-# Needs: git history with both versions (not a shallow clone), Node.js 20, npm with access to the
-# registry or a filled cache, and DATABASE_URL for the Postgres tests.
+# Needs: git history with both versions (not a shallow clone), Node.js 20 (both versions pin it in
+# engines, with engine-strict), npm with access to the registry or a filled cache, and DATABASE_URL
+# for the Postgres tests.
 # Usage: DATABASE_URL=postgres://... scripts/audit-starter-tests.sh
 #        (STARTER_REF and REPLACEMENT_REF override the two versions)
 set -euo pipefail

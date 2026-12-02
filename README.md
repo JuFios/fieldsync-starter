@@ -53,7 +53,7 @@ Protocol in brief:
 
 ## Running
 
-Requirements: Node 20.12 or newer within 20.x (`.nvmrc`), npm 10, Docker.
+Requirements: Node 24.11 or newer within 24.x (`.nvmrc`), npm 11, Docker.
 
 ### With Docker
 
@@ -119,7 +119,7 @@ Bearer <token>` and the `FieldSync-Protocol` header.
 | `npm run test:e2e` | Playwright (Chromium) against the production builds, the web app in the nginx image | `npm run build`, `DATABASE_URL`, `npx playwright install chromium`, Docker |
 | `scripts/docker-smoke.sh` | Builds the images, checks non-root, no `.env` files, limits, restart policies, starts the stack | Docker |
 | `scripts/scan-images.sh IMAGE...` | Known vulnerabilities of the images (Trivy, report only) | Docker |
-| `scripts/audit-starter-tests.sh` | Reproduces the audit of the rewritten starter tests (see [Changes to starter tests](#changes-to-starter-tests)) | `DATABASE_URL`, full git history |
+| `scripts/audit-starter-tests.sh` | Reproduces the audit of the rewritten starter tests (see [Changes to starter tests](#changes-to-starter-tests)) | `DATABASE_URL`, full git history, Node 20 (both audited versions pin it) |
 
 `DATABASE_URL` names a maintenance database, e.g.
 `postgres://fieldsync:fieldsync@localhost:5432/fieldsync` after `docker compose up -d postgres`.
@@ -1384,17 +1384,19 @@ Tracing is not used: one service and one database, and a request is followed thr
 
 ## Limitations & what we'd do differently
 
-- **Runtime and framework versions are kept as in the starter** (Node 20, NestJS 10, Next.js 14);
-  only the lockfile is new. Node 20 left long-term support in April 2026. `npm audit` reports 18
-  known vulnerabilities (critical in `next` and `cross-spawn`; high in `multer`, `lodash`,
-  `js-yaml`, `postcss`, `eslint-config-next`). None is reachable at run time: `body-parser` is
-  raised to 1.20.9 with an npm `overrides` entry (before, one compressed request with trailing bytes
-  crashed the process, GHSA-27r3-jxmh-p828); the API has no multipart endpoints (`multer`); Swagger
-  feeds no input to `lodash`/`js-yaml`; `postcss`, `eslint-config-next` and `cross-spawn` run only
-  in development; no Next.js server runs. The upgrade path is Node 22 or 24 LTS, NestJS 11 and a
-  current Next.js, each as its own change with the full suite as the safety net.
-- Docker base images use tags, not digests; CI reports their known vulnerabilities (Trivy) without
-  failing. The `node:20.19-alpine` tag is no longer rebuilt.
+- **NestJS 10 and Next.js 14 are kept as in the starter**; Node runs the 24 LTS line (the starter
+  had Node 20, which left long-term support in April 2026). `npm audit` reports 18 known
+  vulnerabilities (critical in `next` and `cross-spawn`; high in `multer`, `lodash`, `js-yaml`,
+  `postcss`, `eslint-config-next`). None is reachable at run time: `body-parser` is raised to 1.20.9
+  with an npm `overrides` entry (before, one compressed request with trailing bytes crashed the
+  process, GHSA-27r3-jxmh-p828); the API has no multipart endpoints (`multer`); Swagger feeds no
+  input to `lodash`/`js-yaml`; `postcss`, `eslint-config-next` and `cross-spawn` run only in
+  development; no Next.js server runs. The upgrade path is NestJS 11 or later and a current Next.js,
+  each as its own change with the full suite as the safety net.
+- Docker base images are pinned by tag, not by digest: Node to an exact release
+  (`node:24.23.0-alpine`), nginx to its stable branch (`nginxinc/nginx-unprivileged:1.30-alpine`),
+  which its maintainers rebuild with Alpine's fixes. CI reports the images' known vulnerabilities
+  (Trivy) without failing.
 - The web app needs a secure context (HTTPS or `localhost`): `crypto.randomUUID` and Web Locks are
   exposed only there.
 - Tokens never expire and there is no endpoint to manage users, sites or access (task, section 9):

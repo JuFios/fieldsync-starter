@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Server image; also runs the migrations (see the migrate service in docker-compose.yml).
-# Node 20 is kept on purpose; see "Limitations" in the README.
-ARG NODE_IMAGE=node:20.19-alpine
+# Node 24, the long-term support line, pinned to an exact release.
+ARG NODE_IMAGE=node:24.23.0-alpine
 
 # Workspace manifests only, so dependency layers are cached until a manifest or the lockfile changes.
 FROM ${NODE_IMAGE} AS manifests
