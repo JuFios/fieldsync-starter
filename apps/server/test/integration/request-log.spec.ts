@@ -58,4 +58,15 @@ describeWithDb('the final record of a request', () => {
       expect.objectContaining({ level: 'info', msg: 'request completed', clientId, userId: expect.any(String) }),
     ]);
   });
+
+  it('writes the client of a pull, known from its URL when the request starts, once', async () => {
+    const tech = await ctx.fixtures.technician(await ctx.fixtures.site());
+    const clientId = randomUUID();
+    const res = await ctx.api.get(`/sync/pull?cursor=0&clientId=${clientId}`, tech.token);
+    expect(res.status).toBe(200);
+    // The raw line: JSON.parse keeps one of two equal keys, a strict parser refuses the record.
+    const lines = log.lines.filter((line) => line.includes(String(res.headers['x-request-id'])));
+    expect(lines.map((line) => line.split('"clientId":').length - 1)).toEqual([1]);
+    expect(JSON.parse(lines[0] ?? '')).toMatchObject({ clientId, userId: tech.id });
+  });
 });

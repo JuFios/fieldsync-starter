@@ -147,7 +147,10 @@ export function loggerParams(config: AppConfig, destination?: DestinationStream)
     // Records written while a request is handled carry its id alone; its final record has the rest.
     quietReqLogger: true,
     customAttributeKeys: { reqId: 'requestId' },
-    customProps: (req: LoggedRequest) => {
+    // pino-http asks when the request starts and again when it ends, and writes both answers: a client
+    // id known at the start would be in the record twice. Until the first answer `res.log` is not set.
+    customProps: (req: LoggedRequest, res: { log?: unknown }) => {
+      if (res.log === undefined) return {};
       const userId = req.user?.id;
       const clientId = clientIdOf(req);
       return {
