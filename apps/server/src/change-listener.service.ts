@@ -1,8 +1,7 @@
 import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { Client, type Notification } from 'pg';
 import { CHANGES_CHANNEL, decodeNotice } from './change-notifications';
-import type { EnvironmentVariables } from './config';
+import { AppConfig } from './config';
 import { withLogContext } from './logging';
 import { Metrics } from './metrics';
 import { StreamService } from './stream.service';
@@ -47,13 +46,13 @@ export class ChangeListener implements OnModuleInit, OnModuleDestroy {
   private listenedBefore = false;
 
   constructor(
-    config: ConfigService<EnvironmentVariables, true>,
+    config: AppConfig,
     private readonly streams: StreamService,
     private readonly metrics: Metrics,
   ) {
     metrics.watchListener(() => this.connected);
-    this.url = config.get('DATABASE_URL', { infer: true });
-    this.checkMs = config.get('LISTEN_HEALTHCHECK_MS', { infer: true });
+    this.url = config.DATABASE_URL;
+    this.checkMs = config.LISTEN_HEALTHCHECK_MS;
   }
 
   /** Whether a connection is listening now. */
@@ -62,9 +61,8 @@ export class ChangeListener implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Connects before the application starts serving. A failure does not stop the start-up (the
-   * database answered the migration check a moment ago): the service keeps trying, and readiness
-   * says it is not listening meanwhile.
+   * Connects before the application starts serving. A failure does not stop the start-up: the
+   * service keeps trying, and readiness says it is not listening meanwhile.
    */
   async onModuleInit(): Promise<void> {
     await this.connect();

@@ -124,18 +124,24 @@ function holdTheOpen(): { release: () => Promise<void>; held: () => boolean } {
 }
 
 describe('the provider releases what it starts (F-37)', () => {
-  it('disposes the client and closes its storage on unmount, and stops syncing on `online`', async () => {
+  it('disposes the client and closes its storage on unmount, and stops syncing on `online` and `offline`', async () => {
     signedInAs('token-a');
     const view = render(<Providers>page</Providers>);
     await waitFor(() => expect(clients).toHaveLength(1));
     const [client] = clients as [FakeClient];
     const [storage] = opened as [FakeStorage];
     expect(client.dispose).not.toHaveBeenCalled();
+    // Back online there is something to fetch; offline, the failed sync says so at once.
+    client.sync.mockClear();
+    window.dispatchEvent(new Event('offline'));
+    window.dispatchEvent(new Event('online'));
+    expect(client.sync).toHaveBeenCalledTimes(2);
 
     view.unmount();
     expect(client.dispose).toHaveBeenCalled();
     expect(storage.close).toHaveBeenCalled();
     client.sync.mockClear();
+    window.dispatchEvent(new Event('offline'));
     window.dispatchEvent(new Event('online'));
     expect(client.sync).not.toHaveBeenCalled();
   });

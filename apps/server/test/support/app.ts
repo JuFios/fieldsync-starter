@@ -46,7 +46,7 @@ export async function startApp(
   logDestination?: DestinationStream,
 ): Promise<RunningApp> {
   const moduleRef = await Test.createTestingModule({
-    imports: [await AppModule.forRoot({ ...TEST_ENV, ...env, DATABASE_URL: databaseUrl }, logDestination)],
+    imports: [AppModule.forRoot({ ...TEST_ENV, ...env, DATABASE_URL: databaseUrl }, logDestination)],
   }).compile();
   // abortOnError: false makes Nest reject instead of aborting the Jest worker on a bootstrap error.
   // bufferLogs: Nest's messages wait for the JSON logger, as in production.

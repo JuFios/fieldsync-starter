@@ -1,5 +1,4 @@
 import { HttpStatus, Injectable, SetMetadata, type ExecutionContext } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import {
   ThrottlerGuard,
@@ -8,7 +7,7 @@ import {
   type ThrottlerRequest,
 } from '@nestjs/throttler';
 import type { AuthedRequest } from './auth';
-import type { EnvironmentVariables } from './config';
+import type { AppConfig } from './config';
 import { ProblemException } from './problem';
 
 /** Which limits a route counts against (see {@link RateLimit}). */
@@ -51,20 +50,17 @@ function userOf(context: ExecutionContext): AuthedRequest['user'] | undefined {
  * a short burst and a longer window, so one user's client cannot take the server from the others.
  * Each guard below sees only its own limits (`skipIf`); a route without a group has the IP limit only.
  */
-export function rateLimitOptions(
-  config: ConfigService<EnvironmentVariables, true>,
-  reflector: Reflector,
-): ThrottlerModuleOptions {
+export function rateLimitOptions(config: AppConfig, reflector: Reflector): ThrottlerModuleOptions {
   const perUser = {
     write: {
-      burst: config.get('THROTTLE_WRITE_PER_SECOND', { infer: true }),
-      sustained: config.get('THROTTLE_WRITE_PER_MINUTE', { infer: true }),
+      burst: config.THROTTLE_WRITE_PER_SECOND,
+      sustained: config.THROTTLE_WRITE_PER_MINUTE,
     },
     read: {
-      burst: config.get('THROTTLE_READ_PER_SECOND', { infer: true }),
-      sustained: config.get('THROTTLE_READ_PER_MINUTE', { infer: true }),
+      burst: config.THROTTLE_READ_PER_SECOND,
+      sustained: config.THROTTLE_READ_PER_MINUTE,
     },
-    stream: { burst: undefined, sustained: config.get('THROTTLE_STREAM_PER_MINUTE', { infer: true }) },
+    stream: { burst: undefined, sustained: config.THROTTLE_STREAM_PER_MINUTE },
   } satisfies Record<RateGroup, { burst: number | undefined; sustained: number }>;
   const limitOf = (kind: 'burst' | 'sustained') => (context: ExecutionContext) => {
     const group = groupOf(reflector, context);
@@ -78,7 +74,7 @@ export function rateLimitOptions(
       {
         name: IP,
         ttl: 60_000,
-        limit: config.get('THROTTLE_IP_PER_MINUTE', { infer: true }),
+        limit: config.THROTTLE_IP_PER_MINUTE,
         skipIf: (context) => userOf(context) !== undefined || countedByAddress.has(requestOf(context)),
       },
       {
@@ -103,7 +99,7 @@ export function rateLimitOptions(
  * do. Requests are counted per user once the user is known (RFC 6585, section 4, leaves the key to
  * the server: "authentication credentials" are one), per address before: behind a proxy the address
  * is the client's only with TRUST_PROXY set. Limits are kept in this instance's memory, so with N
- * instances behind a balancer a user gets up to N times the limit (README, Limitations).
+ * instances behind a balancer a user gets up to N times the limit (README, Rate limiting).
  */
 @Injectable()
 export class RateLimitGuard extends ThrottlerGuard {

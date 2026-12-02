@@ -2,12 +2,10 @@ import type { ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import { ThrottlerModule } from '@nestjs/throttler';
-import type { ConfigService } from '@nestjs/config';
 import type { AuthUser } from '../../src/auth';
-import type { EnvironmentVariables } from '../../src/config';
 import { ProblemException } from '../../src/problem';
 import { RateLimit, RateLimitGuard, rateLimitOptions } from '../../src/rate-limit';
-import { mockConfig } from './support';
+import { testConfig } from './support';
 
 /** Routes as the guard sees them: two in the write group, one in the read group, one in no group. */
 class Routes {
@@ -62,7 +60,7 @@ describe('RateLimitGuard', () => {
   const bob: AuthUser = { id: 'bob', role: 'technician' };
 
   beforeEach(async () => {
-    const config = mockConfig(LIMITS) as unknown as ConfigService<EnvironmentVariables, true>;
+    const config = testConfig(LIMITS);
     const moduleRef = await Test.createTestingModule({
       imports: [ThrottlerModule.forRoot(rateLimitOptions(config, new Reflector()))],
       providers: [RateLimitGuard],

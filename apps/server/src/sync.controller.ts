@@ -121,8 +121,7 @@ export class SyncController {
   @ApiForbiddenResponse(
     problemResponse('The client id belongs to another user (CLIENT_FORBIDDEN): nothing was applied.'),
   )
-  // Refused by the body parser, before the request logger names the request: no X-Request-Id.
-  @ApiPayloadTooLargeResponse(problemResponse('The body exceeds JSON_BODY_LIMIT_BYTES.', { requestId: false }))
+  @ApiPayloadTooLargeResponse(problemResponse('The body exceeds JSON_BODY_LIMIT_BYTES.'))
   @ApiUnauthorizedResponse(
     problemResponse(
       'Missing or unknown bearer token, or one replaced or revoked while the batch was applied: the role and the ' +

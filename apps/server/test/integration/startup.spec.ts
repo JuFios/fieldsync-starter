@@ -1,7 +1,6 @@
 import { startApp, type RunningApp } from '../support/app';
 import { createTestDatabase, type TestDatabase } from '../support/database';
-import { SchedulerRegistry } from '@nestjs/schedule';
-import { GC_INTERVAL_NAME, GcService } from '../../src/gc.service';
+import { GcService } from '../../src/gc.service';
 import { Api } from '../support/http';
 import { describeWithDb } from '../support/integration';
 
@@ -65,7 +64,7 @@ describeWithDb('server startup', () => {
     url.password = 'wrong-password';
     const started = Date.now();
     await expect(startApp(url.toString())).rejects.toThrow(/password authentication failed/);
-    // @nestjs/typeorm retries 9 times, 3 s apart, unless told not to.
+    // One attempt: the server does not retry its connection, the process manager restarts it.
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 
@@ -293,15 +292,8 @@ describeWithDb('server startup', () => {
           ),
         );
         const headersOf = (r: Response) => Object.keys(r.headers ?? {}).sort();
-        // The server names every request (logging.ts), refusals included, except a body the body parser
-        // refuses before the request logger runs.
-        expect(
-          answers
-            .filter((a) => headersOf(a.response).includes('X-Request-Id') === (a.status === '413'))
-            .map((a) => a.path),
-        ).toEqual([]);
-        const tooLarge = await api.post('/sync/push', { padding: 'x'.repeat(70_000_000) });
-        expect([tooLarge.status, tooLarge.headers['x-request-id']]).toEqual([413, undefined]);
+        // The server names every request (logging.ts), refusals included (request-log.spec.ts).
+        expect(answers.filter((a) => !headersOf(a.response).includes('X-Request-Id')).map((a) => a.path)).toEqual([]);
         // 429 and 503 say when to retry, whichever check refused; a 410 must reach the client every time.
         for (const { path, method, status, response } of answers) {
           if (status === '429' || (status === '503' && !path.startsWith('/health'))) {
@@ -359,11 +351,9 @@ describeWithDb('server startup', () => {
 
   it('runs the GC on its interval while the server runs and stops it when the server closes', async () => {
     const server = await startApp((await database()).url, { GC_INTERVAL_MS: '1000' });
-    const scheduler = server.app.get(SchedulerRegistry);
     const collect = jest.spyOn(server.app.get(GcService), 'collect');
     let runs: number;
     try {
-      expect(scheduler.getIntervals()).toEqual([GC_INTERVAL_NAME]);
       // The interval started during init, before the spy: wait for a run instead of timing one.
       const deadline = Date.now() + 5_000;
       while (collect.mock.calls.length === 0 && Date.now() < deadline) {
@@ -374,7 +364,6 @@ describeWithDb('server startup', () => {
       await server.close();
       runs = collect.mock.calls.length;
     }
-    expect(scheduler.getIntervals()).toEqual([]);
     // Longer than one period: a timer that survived the close would have run again.
     await new Promise((resolve) => setTimeout(resolve, 1_500));
     expect(collect).toHaveBeenCalledTimes(runs);

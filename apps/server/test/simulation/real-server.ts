@@ -246,7 +246,7 @@ async function startInstance(
     // Requests of the simulation come in real milliseconds, however much virtual time passes.
     ...RATE_LIMITS_OFF,
   };
-  const moduleRef = await Test.createTestingModule({ imports: [await AppModule.forRoot(env)] })
+  const moduleRef = await Test.createTestingModule({ imports: [AppModule.forRoot(env)] })
     .overrideProvider(Clock)
     .useValue(clock)
     .compile();

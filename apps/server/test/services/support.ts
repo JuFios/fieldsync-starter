@@ -1,4 +1,4 @@
-import type { DataSource } from 'typeorm';
+import type { AppConfig } from '../../src/config';
 import type { Db } from '../../src/db';
 import { Metrics } from '../../src/metrics';
 import type { SqlResult, TxOptions } from '../../src/db';
@@ -23,12 +23,12 @@ export function result<T>(rows: T[], rowCount = rows.length): SqlResult<T> {
   return { rows, rowCount };
 }
 
-/** A ConfigService double that serves the given settings. */
-export function mockConfig(values: Record<string, unknown>) {
-  return { get: jest.fn((key: string) => values[key]) };
+/** Settings for a service under test: only the ones it reads. */
+export function testConfig(values: Partial<Record<keyof AppConfig, unknown>>): AppConfig {
+  return values as AppConfig;
 }
 
 /** Metrics for a service under test: real counters, no database behind the database figures. */
 export function testMetrics(): Metrics {
-  return new Metrics({} as Db, { isInitialized: false } as DataSource);
+  return new Metrics({ dataSource: { isInitialized: false } } as Db);
 }

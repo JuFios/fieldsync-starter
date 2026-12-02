@@ -1,4 +1,3 @@
-import { DataSource } from 'typeorm';
 import { Metrics } from '../../src/metrics';
 import { Test } from '@nestjs/testing';
 import { AccessService } from '../../src/access';
@@ -33,13 +32,7 @@ describe('SnapshotService', () => {
       return Promise.reject(new Error(`unexpected query: ${sql}`));
     });
     const moduleRef = await Test.createTestingModule({
-      providers: [
-        SnapshotService,
-        AccessService,
-        Metrics,
-        { provide: Db, useValue: db },
-        { provide: DataSource, useValue: {} },
-      ],
+      providers: [SnapshotService, AccessService, Metrics, { provide: Db, useValue: db }],
     }).compile();
     service = moduleRef.get(SnapshotService);
   });

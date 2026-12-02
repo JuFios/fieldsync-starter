@@ -1,5 +1,7 @@
 import { MAX_PUSH_BODY_BYTES } from '@fieldsync/sync-core';
-import { ConfigService } from '@nestjs/config';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { parseEnv } from 'node:util';
 import { Expose, plainToInstance, Transform, type TransformFnParams } from 'class-transformer';
 import {
   ArrayNotEmpty,
@@ -89,11 +91,11 @@ function IntegerIn(min: number, max: number): PropertyDecorator {
 }
 
 /**
- * The server's environment, validated as a whole when `ConfigModule` loads (see {@link validate}).
- * Property names are the variable names, as in the `@nestjs/config` documentation, so
- * `ConfigService.get('PORT', { infer: true })` is typed.
+ * The server's settings, read once at startup and validated as a whole (see {@link loadConfig}), so
+ * a bad value stops the process with one report instead of misbehaving later. Property names are
+ * the variable names. The class is also the Nest injection token of the validated instance.
  */
-export class EnvironmentVariables {
+export class AppConfig {
   /** HTTP port of the API. */
   @Expose()
   @IntegerIn(1, 65_535)
@@ -303,9 +305,6 @@ export class EnvironmentVariables {
   LISTEN_HEALTHCHECK_MS = 10_000;
 }
 
-/** Typed access to the validated settings: `config.get('PORT', { infer: true })` is a number. */
-export type ServerConfig = ConfigService<EnvironmentVariables, true>;
-
 export class ConfigError extends Error {
   constructor(readonly problems: readonly string[]) {
     super(`Invalid configuration:\n${problems.map((p) => `  - ${p}`).join('\n')}`);
@@ -314,14 +313,13 @@ export class ConfigError extends Error {
 }
 
 /**
- * The `validate` function of `ConfigModule.forRoot`: converts and checks every setting and throws
- * {@link ConfigError} listing all problems at once. Variables that are not settings are dropped.
- * Problems name the variable and never contain the database URL; the validation errors themselves,
- * which carry the values, are not kept.
+ * Converts and checks every setting and throws {@link ConfigError} listing all problems at once.
+ * Variables that are not settings are dropped. Problems name the variable and never contain the
+ * database URL; the validation errors themselves, which carry the values, are not kept.
  */
-export function validate(env: Record<string, unknown>): EnvironmentVariables {
+export function validate(env: Record<string, unknown>): AppConfig {
   const set = Object.fromEntries(Object.entries(env).filter(([, value]) => !isBlank(value)));
-  const config = plainToInstance(EnvironmentVariables, set, {
+  const config = plainToInstance(AppConfig, set, {
     excludeExtraneousValues: true,
     exposeDefaultValues: true,
   });
@@ -349,4 +347,30 @@ export function validate(env: Record<string, unknown>): EnvironmentVariables {
   }
   if (problems.length > 0) throw new ConfigError(problems);
   return Object.freeze(config);
+}
+
+/** Settings for an application built in-process (tests), instead of process.env and `.env`. */
+export type EnvOverride = Record<string, string | undefined>;
+
+/**
+ * The validated settings (see {@link validate}). Without `env` they come from the process
+ * environment and from `.env` in `cwd`, where a variable of the process environment wins over the
+ * file. With `env` only that object is read, so tests can build several applications with
+ * different settings in one process. Neither changes the process environment.
+ */
+export function loadConfig(env?: EnvOverride, cwd: string = process.cwd()): AppConfig {
+  return validate(env ?? { ...readDotEnv(cwd), ...process.env });
+}
+
+/**
+ * The entries of `.env` in `cwd`, or none when there is no such file (Node.js `util.parseEnv`).
+ * Entries that are not settings, PG* included, are dropped by {@link validate}: none of them reaches
+ * the process environment, where the database driver would read it.
+ *
+ * Trailing spaces and tabs are cut first: `parseEnv` reads on past a value of nothing else, so
+ * `PORT= ` would take the next line as its value.
+ */
+function readDotEnv(cwd: string): Record<string, string | undefined> {
+  const file = resolve(cwd, '.env');
+  return existsSync(file) ? parseEnv(readFileSync(file, 'utf8').replace(/[ \t]+$/gm, '')) : {};
 }

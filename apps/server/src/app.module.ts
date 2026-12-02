@@ -1,19 +1,14 @@
 import { Module, type DynamicModule } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD, APP_PIPE, Reflector } from '@nestjs/core';
-import { ConfigService } from '@nestjs/config';
-import { ScheduleModule } from '@nestjs/schedule';
 import { TerminusModule } from '@nestjs/terminus';
 import { ThrottlerModule } from '@nestjs/throttler';
-import { TypeOrmModule } from '@nestjs/typeorm';
 import { LoggerModule } from 'nestjs-pino';
 import type { DestinationStream } from 'pino';
 import { AccessService } from './access';
 import { AuthGuard } from './auth';
 import { ChangeListener } from './change-listener.service';
 import { Clock, SystemClock } from './clock';
-import type { ServerConfig } from './config';
-import { configModule, type EnvOverride } from './config.module';
-import { typeOrmOptions } from './database/typeorm';
+import { AppConfig, loadConfig, type EnvOverride } from './config';
 import { Db } from './db';
 import { GcService } from './gc.service';
 import { HealthController } from './health.controller';
@@ -69,23 +64,23 @@ import { RequestValidationPipe } from './validation';
 })
 export class AppModule {
   /**
-   * The application module with its configuration and infrastructure modules. Resolves only after
-   * the configuration has been validated (see {@link configModule}); `env` replaces the process
-   * environment, for tests. The log goes to stdout unless `logDestination` names another stream.
+   * The application module with its settings and infrastructure modules. Reads and validates the
+   * settings first (see {@link loadConfig}), so a configuration error throws before any module is
+   * built; `env` replaces the process environment and `.env`, for tests. The log goes to stdout
+   * unless `logDestination` names another stream.
    */
-  static async forRoot(env?: EnvOverride, logDestination?: DestinationStream): Promise<DynamicModule> {
+  static forRoot(env?: EnvOverride, logDestination?: DestinationStream): DynamicModule {
+    const config = loadConfig(env);
     return {
       module: AppModule,
       imports: [
-        await configModule(env),
-        LoggerModule.forRootAsync({
-          inject: [ConfigService],
-          useFactory: (config: ServerConfig) => loggerParams(config, logDestination),
+        LoggerModule.forRoot(loggerParams(config, logDestination)),
+        ThrottlerModule.forRootAsync({
+          inject: [Reflector],
+          useFactory: (reflector: Reflector) => rateLimitOptions(config, reflector),
         }),
-        TypeOrmModule.forRootAsync(typeOrmOptions('server')),
-        ScheduleModule.forRoot(),
-        ThrottlerModule.forRootAsync({ inject: [ConfigService, Reflector], useFactory: rateLimitOptions }),
       ],
+      providers: [{ provide: AppConfig, useValue: config }],
     };
   }
 }

@@ -1,7 +1,7 @@
+import { AppConfig } from '../../src/config';
 import { Metrics } from '../../src/metrics';
-import { testMetrics } from './support';
+import { testConfig, testMetrics } from './support';
 import { Logger, type MessageEvent } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import type { Subscription } from 'rxjs';
 import { POKE_WINDOW_MS, StreamService, type StreamClient } from '../../src/stream.service';
@@ -65,8 +65,8 @@ describe('StreamService', () => {
         StreamService,
         { provide: Metrics, useValue: testMetrics() },
         {
-          provide: ConfigService,
-          useValue: { get: (key: string) => ({ STREAM_HEARTBEAT_MS: HEARTBEAT_MS, STREAMS_PER_USER: 3 })[key] },
+          provide: AppConfig,
+          useValue: testConfig({ STREAM_HEARTBEAT_MS: HEARTBEAT_MS, STREAMS_PER_USER: 3 }),
         },
       ],
     }).compile();

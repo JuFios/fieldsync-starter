@@ -1,12 +1,11 @@
 import { EventEmitter } from 'node:events';
 import { Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { ChangeListener } from '../../src/change-listener.service';
-import type { EnvironmentVariables } from '../../src/config';
+import { AppConfig } from '../../src/config';
 import { Metrics } from '../../src/metrics';
 import { StreamService } from '../../src/stream.service';
-import { testMetrics } from './support';
+import { testConfig, testMetrics } from './support';
 
 /** A node-postgres Client in memory: each test decides how its connect and queries answer. */
 class FakeClient extends EventEmitter {
@@ -65,11 +64,8 @@ describe('ChangeListener', () => {
         { provide: StreamService, useValue: streams },
         { provide: Metrics, useValue: testMetrics() },
         {
-          provide: ConfigService,
-          useValue: {
-            get: (key: keyof EnvironmentVariables) =>
-              ({ DATABASE_URL: 'postgres://u:p@db/fieldsync', LISTEN_HEALTHCHECK_MS: CHECK_MS })[key as string],
-          },
+          provide: AppConfig,
+          useValue: testConfig({ DATABASE_URL: 'postgres://u:p@db/fieldsync', LISTEN_HEALTHCHECK_MS: CHECK_MS }),
         },
       ],
     }).compile();

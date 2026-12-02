@@ -10,8 +10,11 @@ export type TabMessage =
   | { kind: 'enqueued' }
   /** The leader stored a change of the state: followers read it again. */
   | { kind: 'changed' }
-  /** The leader's sync status, for the followers' status line. */
-  | { kind: 'status'; status: string; error: { status: number; code: string } | null }
+  /**
+   * The leader's sync status, for the followers' status line, and whether a sync of the leader succeeded
+   * since it took the lead or was last offline. A tab of an app version before `upToDate` leaves it out.
+   */
+  | { kind: 'status'; status: string; error: { status: number; code: string } | null; upToDate?: boolean }
   /** A follower asks for a sync (the user wants one, or the device came online). */
   | { kind: 'sync' };
 
@@ -28,7 +31,8 @@ export function isTabMessage(value: unknown): value is TabMessage {
       const e = m.error as Record<string, unknown> | null;
       const errorOk =
         e === null || (typeof e === 'object' && typeof e.status === 'number' && typeof e.code === 'string');
-      return typeof m.status === 'string' && errorOk;
+      const upToDateOk = m.upToDate === undefined || typeof m.upToDate === 'boolean';
+      return typeof m.status === 'string' && errorOk && upToDateOk;
     }
     default:
       return false;

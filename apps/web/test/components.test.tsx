@@ -151,6 +151,17 @@ describe('the ticket list', () => {
     }
   });
 
+  it('points to the form above only when there is one: not without a site to create tickets in', async () => {
+    const server = new FakeServer();
+    server.sites = [];
+    const client = clientOf(server);
+    render(<TicketList client={client} />);
+    await act(() => client.sync());
+    expect(client.profile?.sites).toEqual([]);
+    expect(screen.getByText('No tickets yet.')).toBeInTheDocument();
+    expect(screen.queryByText(/Create the first one above/)).not.toBeInTheDocument();
+  });
+
   it('says that there are none yet once loaded, and lists them by title with their site and status', async () => {
     const server = new FakeServer();
     const client = clientOf(server);
@@ -497,5 +508,15 @@ describe('signing in again', () => {
     await act(() => client.sync());
     render(<StatusBar client={client} />);
     expect(screen.queryByRole('form', { name: 'Sign in again' })).not.toBeInTheDocument();
+  });
+});
+
+describe('the status line', () => {
+  it('says that it is connecting until the first sync succeeds, then that it is synced', async () => {
+    const client = clientOf(new FakeServer());
+    render(<StatusBar client={client} />);
+    expect(screen.getByRole('status')).toHaveTextContent('connecting · 0 pending');
+    await act(() => client.sync());
+    expect(screen.getByRole('status')).toHaveTextContent('synced · 0 pending');
   });
 });

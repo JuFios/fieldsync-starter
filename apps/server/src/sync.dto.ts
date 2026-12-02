@@ -98,6 +98,8 @@ export class PushRequestDto {
   @ApiProperty({ type: [MutationDto], maxItems: MAX_PUSH_MUTATIONS })
   @ValidateNested({ each: true })
   @Type(() => MutationDto)
+  // `@ValidateNested` goes into a list inside the list, so an empty one would pass as a mutation.
+  @IsObject({ each: true })
   @ArrayMaxSize(MAX_PUSH_MUTATIONS)
   @IsArray()
   mutations!: MutationDto[];

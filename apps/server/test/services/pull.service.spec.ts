@@ -1,4 +1,3 @@
-import { DataSource } from 'typeorm';
 import { Metrics } from '../../src/metrics';
 import { Clock } from '../../src/clock';
 import { asClientId } from '@fieldsync/sync-core';
@@ -69,7 +68,6 @@ describe('PullService', () => {
         Metrics,
         { provide: Db, useValue: db },
         { provide: Clock, useValue: { now: () => new Date() } },
-        { provide: DataSource, useValue: {} },
       ],
     }).compile();
     pull = moduleRef.get(PullService);

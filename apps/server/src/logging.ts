@@ -3,8 +3,9 @@ import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Params } from 'nestjs-pino';
 import { stdTimeFunctions, type DestinationStream, type LevelWithSilent } from 'pino';
+import { pinoHttp, type HttpLogger, type Options } from 'pino-http';
 import { isLowerCaseUuid } from '@fieldsync/sync-core';
-import type { ServerConfig } from './config';
+import type { AppConfig } from './config';
 
 /**
  * The response header that names the request's id, which every record about the request carries.
@@ -42,7 +43,6 @@ export function currentLogContext(): LogContext {
 type LoggedRequest = IncomingMessage & {
   id?: unknown;
   originalUrl?: string;
-  route?: { path?: unknown };
   user?: { id?: unknown };
   query?: Record<string, unknown>;
   body?: unknown;
@@ -59,13 +59,7 @@ function pathOf(req: LoggedRequest): string | undefined {
  * (`authorization` holds the token) and the URL with its query string; neither is kept.
  */
 export function serializeRequest(req: LoggedRequest): Record<string, unknown> {
-  const route = req.route?.path;
-  return {
-    id: req.id,
-    method: req.method,
-    path: pathOf(req),
-    ...(typeof route === 'string' ? { route } : {}),
-  };
+  return { id: req.id, method: req.method, path: pathOf(req) };
 }
 
 export function serializeResponse(res: ServerResponse): Record<string, unknown> {
@@ -123,9 +117,9 @@ function isProbe(req: IncomingMessage): boolean {
  * are allow-lists, and `redact` removes the known secret paths again in case a record carries a raw
  * request or error anyway (OWASP Logging Cheat Sheet: never log session ids or access tokens).
  */
-export function loggerParams(config: ServerConfig, destination?: DestinationStream): Params {
+export function loggerParams(config: AppConfig, destination?: DestinationStream): Params {
   const options = {
-    level: config.get('LOG_LEVEL', { infer: true }),
+    level: config.LOG_LEVEL,
     timestamp: stdTimeFunctions.isoTime,
     formatters: { level: (label: string) => ({ level: label }) },
     mixin: currentLogContext,
@@ -153,7 +147,10 @@ export function loggerParams(config: ServerConfig, destination?: DestinationStre
     // Records written while a request is handled carry its id alone; its final record has the rest.
     quietReqLogger: true,
     customAttributeKeys: { reqId: 'requestId' },
-    customProps: (req: LoggedRequest) => {
+    // pino-http asks when the request starts and again when it ends, and writes both answers: a client
+    // id known at the start would be in the record twice. Until the first answer `res.log` is not set.
+    customProps: (req: LoggedRequest, res: { log?: unknown }) => {
+      if (res.log === undefined) return {};
       const userId = req.user?.id;
       const clientId = clientIdOf(req);
       return {
@@ -164,5 +161,19 @@ export function loggerParams(config: ServerConfig, destination?: DestinationStre
     customLogLevel: requestLogLevel,
     autoLogging: { ignore: isProbe },
   };
-  return { pinoHttp: destination === undefined ? options : [options, destination] };
+  return {
+    pinoHttp: destination === undefined ? options : [options, destination],
+    // The application registers the request logger itself, ahead of the body parser (see
+    // requestLogger); nestjs-pino then takes the request's logger from it instead of adding its own.
+    useExisting: true,
+  };
+}
+
+/**
+ * The middleware that names a request and writes its final record, with the settings the
+ * application's logger has. nestjs-pino would register it as a module middleware, which Nest runs
+ * after every `app.use`, the body parser included.
+ */
+export function requestLogger({ pinoHttp: settings }: Params): HttpLogger {
+  return Array.isArray(settings) ? pinoHttp(...settings) : pinoHttp(settings as Options);
 }

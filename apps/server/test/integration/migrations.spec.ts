@@ -1,16 +1,14 @@
 import { Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from 'pg';
-import { DataSource, type DataSourceOptions, type MigrationInterface, type QueryRunner } from 'typeorm';
+import { DataSource, type MigrationInterface, type QueryRunner } from 'typeorm';
 import { validate } from '../../src/config';
-import { createDataSource, MIGRATIONS_TABLE } from '../../src/database/data-source';
+import { createDataSource, dataSourceSettings, MIGRATIONS_TABLE } from '../../src/database/data-source';
 import { MIGRATIONS } from '../../src/database/migrations';
 import { InitialSchema1795564800000 } from '../../src/database/migrations/1795564800000-initial-schema';
 import { MIGRATION_LOCK_KEY, pendingMigrations, revertLastMigration, runMigrations } from '../../src/database/migrator';
-import { typeOrmOptions } from '../../src/database/typeorm';
 import { createTestDatabase, type TestDatabase } from '../support/database';
 import { describeWithDb } from '../support/integration';
 import { firstOf } from '@fieldsync/test-kit';
@@ -328,10 +326,10 @@ describeWithDb('database migrations', () => {
     env: Record<string, string>,
     migrations: Array<new () => unknown>,
   ): Promise<DataSource> {
-    const factory = typeOrmOptions('migrate').useFactory;
-    if (factory === undefined) throw new Error('typeOrmOptions has no factory');
-    const options = (await factory(new ConfigService(validate({ DATABASE_URL: db.url, ...env })))) as DataSourceOptions;
-    const ds = new DataSource({ ...options, migrations });
+    const ds = createDataSource({
+      ...dataSourceSettings(validate({ DATABASE_URL: db.url, ...env }), 'migrate'),
+      migrations,
+    });
     sources.push(ds);
     await ds.initialize();
     return ds;

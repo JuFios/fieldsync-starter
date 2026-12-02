@@ -100,6 +100,8 @@ describeWithDb('request validation', () => {
       ['a mutation id given as a string', { clientId: randomUUID(), mutations: [{ ...mutation, id: '1' }] }],
       ['arguments given as an array', { clientId: randomUUID(), mutations: [{ ...mutation, args: [] }] }],
       ['a mutation that is not an object', { clientId: randomUUID(), mutations: [1] }],
+      ['an empty list in place of a mutation', { clientId: randomUUID(), mutations: [[]] }],
+      ['a list of mutations in place of a mutation', { clientId: randomUUID(), mutations: [[mutation]] }],
       ['more than 100 mutations', { clientId: randomUUID(), mutations: Array.from({ length: 101 }, () => mutation) }],
     ])('answers %s with 400', async (_case, body) => {
       const res = await ctx.api.post('/sync/push', body, (await tech()).token);

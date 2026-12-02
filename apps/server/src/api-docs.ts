@@ -32,13 +32,8 @@ export class ProblemDto {
   errors?: string[];
 }
 
-/** Which headers an answer carries. */
+/** Which headers an answer carries besides `X-Request-Id`, which every answer has. */
 export interface AnswerHeaders {
-  /**
-   * `X-Request-Id`, on by default. The request logger names a request after the body parser has read
-   * its body, so an answer to a body it refused (too large, or not JSON) has none.
-   */
-  requestId?: boolean;
   /** `Retry-After`: the 429 and 503 answers. */
   retryAfter?: boolean;
   /** `Cache-Control: no-store`: sync answers and every 410. */
@@ -46,22 +41,12 @@ export interface AnswerHeaders {
 }
 
 /** The response headers of an answer, for the OpenAPI description. */
-export function answerHeaders({
-  requestId = true,
-  retryAfter = false,
-  noStore = false,
-}: AnswerHeaders = {}): HeadersObject {
+export function answerHeaders({ retryAfter = false, noStore = false }: AnswerHeaders = {}): HeadersObject {
   return {
-    ...(requestId
-      ? {
-          [REQUEST_ID_HEADER]: {
-            description:
-              'Id the server gave the request; every log record of the request carries it. Missing when the ' +
-              'body could not be read (too large, or not JSON): such a request is refused before it is named.',
-            schema: { type: 'string', format: 'uuid' },
-          },
-        }
-      : {}),
+    [REQUEST_ID_HEADER]: {
+      description: 'Id the server gave the request; every log record of the request carries it.',
+      schema: { type: 'string', format: 'uuid' },
+    },
     ...(retryAfter
       ? {
           'Retry-After': {
