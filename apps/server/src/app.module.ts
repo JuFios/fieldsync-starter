@@ -1,7 +1,6 @@
 import { Module, type DynamicModule } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD, APP_PIPE, Reflector } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
-import { ScheduleModule } from '@nestjs/schedule';
 import { TerminusModule } from '@nestjs/terminus';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -83,7 +82,6 @@ export class AppModule {
           useFactory: (config: ServerConfig) => loggerParams(config, logDestination),
         }),
         TypeOrmModule.forRootAsync(typeOrmOptions('server')),
-        ScheduleModule.forRoot(),
         ThrottlerModule.forRootAsync({ inject: [ConfigService, Reflector], useFactory: rateLimitOptions }),
       ],
     };

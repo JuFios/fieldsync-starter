@@ -1,7 +1,6 @@
 import { startApp, type RunningApp } from '../support/app';
 import { createTestDatabase, type TestDatabase } from '../support/database';
-import { SchedulerRegistry } from '@nestjs/schedule';
-import { GC_INTERVAL_NAME, GcService } from '../../src/gc.service';
+import { GcService } from '../../src/gc.service';
 import { Api } from '../support/http';
 import { describeWithDb } from '../support/integration';
 
@@ -359,11 +358,9 @@ describeWithDb('server startup', () => {
 
   it('runs the GC on its interval while the server runs and stops it when the server closes', async () => {
     const server = await startApp((await database()).url, { GC_INTERVAL_MS: '1000' });
-    const scheduler = server.app.get(SchedulerRegistry);
     const collect = jest.spyOn(server.app.get(GcService), 'collect');
     let runs: number;
     try {
-      expect(scheduler.getIntervals()).toEqual([GC_INTERVAL_NAME]);
       // The interval started during init, before the spy: wait for a run instead of timing one.
       const deadline = Date.now() + 5_000;
       while (collect.mock.calls.length === 0 && Date.now() < deadline) {
@@ -374,7 +371,6 @@ describeWithDb('server startup', () => {
       await server.close();
       runs = collect.mock.calls.length;
     }
-    expect(scheduler.getIntervals()).toEqual([]);
     // Longer than one period: a timer that survived the close would have run again.
     await new Promise((resolve) => setTimeout(resolve, 1_500));
     expect(collect).toHaveBeenCalledTimes(runs);

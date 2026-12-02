@@ -1,6 +1,5 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { SchedulerRegistry } from '@nestjs/schedule';
 import { Clock } from './clock';
 import type { EnvironmentVariables } from './config';
 import { Db, onlyRow, type TxSql } from './db';
@@ -31,9 +30,6 @@ export const EXPIRED_REASONS_SQL = `UPDATE mutation_results SET message = NULL, 
     WHERE version IS NULL AND status = 'rejected' AND message IS NOT NULL AND created_at < $1
     ORDER BY created_at LIMIT $2
  ))`;
-
-/** Name of the change-log GC interval in the SchedulerRegistry. */
-export const GC_INTERVAL_NAME = 'changelog-gc';
 
 /** What one GC run removed, and the floor of the log after it. */
 export interface GcRun {
@@ -83,23 +79,20 @@ interface Batch {
 @Injectable()
 export class GcService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(GcService.name);
-  /** The run in progress, if any: intervals do not wait for a run to finish (NestJS task scheduling). */
+  /** The run in progress, if any: `setInterval` does not wait for a run to finish. */
   private running: Promise<GcRun> | undefined;
   private stopping = false;
+  private timer: NodeJS.Timeout | undefined;
 
   constructor(
     private readonly db: Db,
     private readonly config: ConfigService<EnvironmentVariables, true>,
     private readonly clock: Clock,
-    private readonly scheduler: SchedulerRegistry,
   ) {}
 
-  /**
-   * Registers the GC as a dynamic interval (its period comes from the configuration, which the
-   * static `@Interval()` decorator cannot read). The schedule module clears it on shutdown.
-   */
+  /** Starts the GC every GC_INTERVAL_MS; `onModuleDestroy` stops it. */
   onModuleInit(): void {
-    const timer = setInterval(
+    this.timer = setInterval(
       () => {
         // A run that takes longer than the interval is not started twice, and none starts on shutdown.
         if (this.running || this.stopping) return;
@@ -110,14 +103,16 @@ export class GcService implements OnModuleInit, OnModuleDestroy {
       },
       this.config.get('GC_INTERVAL_MS', { infer: true }),
     );
-    this.scheduler.addInterval(GC_INTERVAL_NAME, timer);
   }
 
   /**
-   * Stops the GC between two batches and waits for the batch in progress, before the database pool
-   * closes (it closes in `onApplicationShutdown`, after this hook; NestJS lifecycle events).
+   * Stops the interval, and the run in progress between two batches, and waits for the batch in
+   * progress, before the database pool closes (it closes in `onApplicationShutdown`, after this hook;
+   * NestJS lifecycle events).
    */
   async onModuleDestroy(): Promise<void> {
+    clearInterval(this.timer);
+    this.timer = undefined;
     this.stopping = true;
     await this.running?.catch(() => undefined);
   }

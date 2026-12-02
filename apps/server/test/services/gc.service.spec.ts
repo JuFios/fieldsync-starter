@@ -1,9 +1,8 @@
 import { ConfigService } from '@nestjs/config';
-import { SchedulerRegistry } from '@nestjs/schedule';
 import { Test } from '@nestjs/testing';
 import { Clock } from '../../src/clock';
 import { Db } from '../../src/db';
-import { GC_INTERVAL_NAME, GcService } from '../../src/gc.service';
+import { GcService } from '../../src/gc.service';
 import { mockConfig, mockDb, result, type MockDb } from './support';
 
 const NOW = new Date('2026-11-26T12:00:00.000Z');
@@ -33,7 +32,6 @@ interface Script {
 describe('GcService', () => {
   let gc: GcService;
   let db: MockDb;
-  let scheduler: SchedulerRegistry;
 
   beforeEach(async () => {
     jest.useFakeTimers();
@@ -41,18 +39,17 @@ describe('GcService', () => {
     const moduleRef = await Test.createTestingModule({
       providers: [
         GcService,
-        SchedulerRegistry,
         { provide: Db, useValue: db },
         { provide: Clock, useValue: { now: () => NOW } },
         { provide: ConfigService, useValue: mockConfig(SETTINGS) },
       ],
     }).compile();
     gc = moduleRef.get(GcService);
-    scheduler = moduleRef.get(SchedulerRegistry);
   });
 
   afterEach(() => {
-    for (const name of scheduler.getIntervals()) scheduler.deleteInterval(name);
+    // Discards the GC's interval with the fake timers; a test's run may never finish, so no onModuleDestroy.
+    jest.clearAllTimers();
     jest.useRealTimers();
   });
 
@@ -247,7 +244,7 @@ describe('GcService', () => {
   });
 
   describe('onModuleInit', () => {
-    it('registers the GC as a named interval with the configured period', async () => {
+    it('runs the GC every configured period', async () => {
       script({
         floor: 0,
         batches: [
@@ -256,7 +253,6 @@ describe('GcService', () => {
         ],
       });
       gc.onModuleInit();
-      expect(scheduler.getIntervals()).toEqual([GC_INTERVAL_NAME]);
       await jest.advanceTimersByTimeAsync(59_999);
       expect(db.tx).not.toHaveBeenCalled();
       await jest.advanceTimersByTimeAsync(1);
