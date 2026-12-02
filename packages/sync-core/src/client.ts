@@ -61,16 +61,25 @@ export type { RejectedMutation } from './rejection-book';
 export type SyncStatus = 'idle' | 'syncing' | 'loading' | 'offline' | 'error' | 'update-required' | 'unauthorized';
 
 /**
- * What the status line shows (task 3.3.3): `synced` (nothing waits for the server), `pending` (local
- * changes are not applied yet), `offline` (the server cannot be reached), `rejected` (the server
- * refused changes; they are listed until dismissed), plus `loading` (reading a snapshot), `error` (the
- * local storage refuses writes), `update-required` (the server no longer speaks this app's
- * protocol: the app has to be updated; the queue is kept for the updated app) and `unauthorized`
- * (the server does not accept the user's token: nothing syncs until the user signs in again; the
- * queue is kept and sent then).
+ * What the status line shows (task 3.3.3): `synced` (nothing waits for the server), `connecting` (the
+ * same, but no sync has succeeded yet since the client started, the lead passed to another tab or the
+ * server was out of reach, so it may be out of date), `pending` (local changes are not applied yet),
+ * `offline` (the server cannot be reached), `rejected` (the server refused changes; they are listed
+ * until dismissed), plus `loading` (reading a snapshot), `error` (the local storage refuses writes),
+ * `update-required` (the server no longer speaks this app's protocol: the app has to be updated; the
+ * queue is kept for the updated app) and `unauthorized` (the server does not accept the user's token:
+ * nothing syncs until the user signs in again; the queue is kept and sent then).
  */
 export type SyncIndicator =
-  'synced' | 'pending' | 'offline' | 'rejected' | 'loading' | 'error' | 'update-required' | 'unauthorized';
+  | 'synced'
+  | 'connecting'
+  | 'pending'
+  | 'offline'
+  | 'rejected'
+  | 'loading'
+  | 'error'
+  | 'update-required'
+  | 'unauthorized';
 
 /** Changes and snapshot rows per request. */
 const PAGE_SIZE = 500;
@@ -327,6 +336,13 @@ export class SyncClient {
   private sites: ReadonlySet<string> = new Set();
   private listeners = new Set<() => void>();
   private currentStatus: SyncStatus = 'idle';
+  /**
+   * Whether a sync succeeded (this tab's, or the leader's that it heard of) since the client started,
+   * the lead passed to another tab or the client was last offline.
+   */
+  private upToDate = false;
+  /** What the running sync does; shown unless the last one failed (see {@link showWork}). */
+  private work: 'syncing' | 'loading' = 'syncing';
   private readonly rejected = new RejectionBook();
   private me: Profile | null = null;
   /** The last failed read of the profile: for which sites, and when to ask again (see refreshProfile). */
@@ -390,6 +406,11 @@ export class SyncClient {
             },
             {
               sync: () => void this.sync(),
+              // Pulls what no poke announces now, and tells whether the server can be reached at all:
+              // an idle client makes no other request. A retry that is due does the same.
+              lost: () => {
+                if (this.retryTimer === undefined) void this.sync();
+              },
               updateRequired: (err) => {
                 this.lastError = syncErrorOf(err);
                 return this.requireUpdate(err);
@@ -459,6 +480,10 @@ export class SyncClient {
   private async takeOver(): Promise<void> {
     if (this.disposed || this.leadership.signal.aborted) return;
     this.leader = true;
+    // What the last leader said holds no more, in any tab: this one has not reached the server itself.
+    this.upToDate = false;
+    this.announceStatus();
+    this.emit();
     await this.reloadState(true).catch(() => undefined);
     // The stored state may say that this app cannot sync either: it has then given leadership up.
     if (!this.leader) return;
@@ -554,7 +579,7 @@ export class SyncClient {
         // A tab that cannot sync keeps its own status, whatever the one that leads now reports.
         if (this.leader || this.updateRequired || !isSyncStatus(message.status)) return;
         this.lastError = message.error ?? undefined;
-        this.setStatus(message.status);
+        this.setStatus(message.status, message.upToDate);
         return;
     }
   }
@@ -599,7 +624,8 @@ export class SyncClient {
       case 'idle':
       case 'syncing':
         if (this.rejected.all.length > 0) return 'rejected';
-        return this.pending.length > 0 ? 'pending' : 'synced';
+        if (this.pending.length > 0) return 'pending';
+        return this.upToDate ? 'synced' : 'connecting';
     }
   }
 
@@ -822,7 +848,10 @@ export class SyncClient {
         }, this.requestTimeoutMs)
       : undefined;
     try {
-      return await Promise.race([send({ signal: controller.signal }), failed]);
+      const answer = await Promise.race([send({ signal: controller.signal }), failed]);
+      // The server is back: from here on the status says what the sync does.
+      if (this.currentStatus === 'offline') this.setStatus(this.work);
+      return answer;
     } finally {
       if (timer !== undefined) this.clock.clearTimeout(timer);
       this.leadership.signal.removeEventListener('abort', onDispose);
@@ -866,7 +895,7 @@ export class SyncClient {
   private async runSync(): Promise<void> {
     await this.ready;
     if (this.disposed || this.broken || this.updateRequired) return;
-    this.setStatus('syncing');
+    this.showWork('syncing');
     try {
       if (this.retiring !== null) await this.recover();
       await this.push().catch(async (err: unknown) => {
@@ -900,9 +929,13 @@ export class SyncClient {
       if (this.updateRequired) return;
       await this.refreshProfile();
       this.lastError = undefined;
+      const recovered = this.failures > 0;
       this.failures = 0;
+      // A retry left over would keep the next loss of the stream from asking for a sync (see `lost`).
+      this.cancelRetry();
       this.setStatus('idle');
       this.stream?.credentialsAccepted();
+      if (recovered) this.stream?.reopenNow();
     } catch (err) {
       // A disposed client has nobody to report to and nothing to retry; neither has one that stopped
       // syncing while this sync ran.
@@ -915,8 +948,7 @@ export class SyncClient {
       if (isUnauthorized(err)) {
         // No retry: the next sync is the user's (a change, a reload) and gets the same answer until the
         // token is accepted again. The stream waits for that too (see StreamSupervisor).
-        if (this.retryTimer) this.clock.clearTimeout(this.retryTimer);
-        this.retryTimer = undefined;
+        this.cancelRetry();
         this.setStatus('unauthorized');
         return;
       }
@@ -951,8 +983,7 @@ export class SyncClient {
   /** From now on this tab makes no request: it leaves the lead, or the line, to the others. */
   private giveUpLeadership(): void {
     this.leader = false;
-    if (this.retryTimer) this.clock.clearTimeout(this.retryTimer);
-    this.retryTimer = undefined;
+    this.cancelRetry();
     this.leadership.abort();
   }
 
@@ -1311,7 +1342,7 @@ export class SyncClient {
    */
   private async reload(): Promise<void> {
     if (this.updateRequired) return;
-    this.setStatus('loading');
+    this.showWork('loading');
     for (let attempt = 1; ; attempt += 1) {
       try {
         await this.loadSnapshot();
@@ -1359,17 +1390,34 @@ export class SyncClient {
     this.emit();
   }
 
-  private setStatus(status: SyncStatus): void {
-    if (this.currentStatus === status) return;
+  /**
+   * Shows what a sync does. After a failed one the status stays what it was until this one gets an
+   * answer (`offline`, see {@link request}) or succeeds: a mere attempt is no reason to show "synced".
+   */
+  private showWork(work: 'syncing' | 'loading'): void {
+    this.work = work;
+    if (this.currentStatus === 'idle' || this.currentStatus === 'syncing' || this.currentStatus === 'loading') {
+      this.setStatus(work);
+    }
+  }
+
+  /**
+   * Takes a status: this tab's own, where `idle` ends a sync that succeeded and `offline` one that did
+   * not reach the server, or the leader's, which says itself whether it is up to date. `idle` is also
+   * the status a client starts with, so the first sync that ends with it is news.
+   */
+  private setStatus(status: SyncStatus, upToDate = status === 'idle' || (status !== 'offline' && this.upToDate)): void {
+    if (this.currentStatus === status && this.upToDate === upToDate) return;
+    this.upToDate = upToDate;
     this.currentStatus = status;
     if (this.leader) this.announceStatus();
     this.emit();
   }
 
-  /** Tells the other tabs this tab's status and why the last sync failed (see `onTabMessage`). */
+  /** Tells the other tabs this tab's status, with what it rests on (see `onTabMessage`). */
   private announceStatus(): void {
     const error = this.lastError ? { status: this.lastError.status, code: this.lastError.code } : null;
-    this.tabs.post({ kind: 'status', status: this.currentStatus, error });
+    this.tabs.post({ kind: 'status', status: this.currentStatus, error, upToDate: this.upToDate });
   }
 
   /**
@@ -1385,6 +1433,11 @@ export class SyncClient {
     // The timer is due no earlier than this (the delay is at least the one asked for).
     this.notBefore = retryAfterMs > 0 ? this.clock.now() + retryAfterMs : 0;
     this.retryTimer = this.clock.setTimeout(() => this.retry(), delay);
+  }
+
+  private cancelRetry(): void {
+    if (this.retryTimer) this.clock.clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
   }
 
   /**

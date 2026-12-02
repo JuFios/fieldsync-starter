@@ -510,3 +510,13 @@ describe('signing in again', () => {
     expect(screen.queryByRole('form', { name: 'Sign in again' })).not.toBeInTheDocument();
   });
 });
+
+describe('the status line', () => {
+  it('says that it is connecting until the first sync succeeds, then that it is synced', async () => {
+    const client = clientOf(new FakeServer());
+    render(<StatusBar client={client} />);
+    expect(screen.getByRole('status')).toHaveTextContent('connecting · 0 pending');
+    await act(() => client.sync());
+    expect(screen.getByRole('status')).toHaveTextContent('synced · 0 pending');
+  });
+});

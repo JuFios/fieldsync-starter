@@ -132,6 +132,8 @@ test.describe('the offline-first client', () => {
       await app.signIn(tech.token);
       await app.expectSynced();
       await context.setOffline(true);
+      // Before the user does anything: an open page does not go on saying that it is synced.
+      await expect(app.status).toHaveText('offline · 0 pending');
       const title = unique('Written offline');
       await app.create(title, site);
       await expect(app.status).toHaveText('offline · 1 pending');

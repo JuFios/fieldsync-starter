@@ -299,7 +299,7 @@ and `e2e`.
 | Idempotency under retries and parallel copies (3.3.1) | `duplicates.spec.ts`, `client-ids.spec.ts`, `process-crash.spec.ts` (SIGKILL mid-mutation) |
 | Rejection in a batch does not block the queue, client learns why (3.3.1) | `rejections.spec.ts`, sync-core `client.spec.ts`, simulation `lost-rejection` property |
 | Deterministic simulation, reproducible by seed (3.3.2) | `npm run test:sim` (corpus), `detection.spec.ts` (putting a defect back fails it), `packages/sim/test` |
-| Queue survives reload; tabs; backoff with jitter; status indicator (3.3.3) | `idb-storage.spec.ts`, `tabs.spec.ts`, `backoff.spec.ts`, `reload.spec.ts`; e2e `offline-client.spec.ts` |
+| Queue survives reload; tabs; backoff with jitter; status indicator (3.3.3) | `idb-storage.spec.ts`, `tabs.spec.ts`, `backoff.spec.ts`, `reload.spec.ts`, `stream.spec.ts`, `versioning.spec.ts` and `status.property.spec.ts` (indicator); e2e `offline-client.spec.ts` |
 | Partial replication on every path; revocation; moved ticket; writes checked on stored rows (3.3.4) | `access-matrix.spec.ts`, `foreign-writes.property.spec.ts`, `write-access.spec.ts`, `pull-access.spec.ts`, `stream-access.spec.ts`, `move-ticket.spec.ts`; e2e `site-access.spec.ts` |
 | Field merge, commutative quantities, state machine (3.3.5) | `mutators.spec.ts`, `merge.spec.ts`, `determinism.spec.ts`; web rejection panel tests |
 | Compaction, reset signal, snapshot, client offline past retention (3.3.6) | `log-compaction.spec.ts`, `snapshot.spec.ts`, `gc-concurrency.spec.ts`, simulation `compact` + `away` |
@@ -445,9 +445,18 @@ headers; a stream silent for three heartbeats is reopened with backoff. A sync a
 runs makes one more run after it, so a poke is never dropped (`pokes.spec.ts`).
 
 **Status.** `indicator`: `synced`, `pending`, `offline`, `rejected` (until dismissed), plus
-`loading`, `error` (storage), `update-required` and `unauthorized`. A 401 or 403 is not shown as
-offline: the client keeps its queue, stops making requests, and the web app offers to sign in again
-with a new token, which keeps the queue if the token belongs to the same user.
+`connecting` (nothing queued, but no sync has succeeded since the page started, the lead passed to
+another tab or the client was offline), `loading`, `error` (storage), `update-required` and
+`unauthorized`. A 401 or 403 is not shown as offline: the client keeps its queue, stops making
+requests, and the web app offers to sign in again with a new token, which keeps the queue if the
+token belongs to the same user. An open page that does nothing notices a lost server too: when the
+stream ends or cannot be opened, or the browser reports that it is offline, the client syncs, and a
+sync without an answer shows `offline`, which stays until the server answers. A connection that
+hangs without closing is noticed when the stream has been silent for three heartbeats and the sync
+has timed out (about 75 s with the defaults). A property test moves tabs and a server that stops,
+hangs and returns through random scenarios and checks these limits every second
+(`status.property.spec.ts`). While no stream can be opened although syncs succeed, a hang is noticed
+at the next attempt to open one, which can take about two minutes.
 
 **Users of one browser.** With a database per user, the next user neither sees the previous one's
 rows nor pushes under their client id. Signing out, confirmed when changes are unsynced, deletes

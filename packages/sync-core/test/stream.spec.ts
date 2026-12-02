@@ -28,6 +28,8 @@ interface OpenStream {
 class StreamingTransport implements Transport {
   readonly streams: OpenStream[] = [];
   pulls = 0;
+  /** Off, every request fails without an answer. */
+  reachable = true;
 
   push(): Promise<never> {
     return Promise.reject(new Error('nothing to push'));
@@ -35,6 +37,7 @@ class StreamingTransport implements Transport {
 
   pull(cursor: number): Promise<PullResponse> {
     this.pulls += 1;
+    if (!this.reachable) return Promise.reject(new TypeError('fetch failed'));
     return Promise.resolve({
       changes: [],
       nextCursor: asVersion(cursor),
@@ -158,14 +161,93 @@ describe('the notification stream of a client', () => {
     expect(t.pulls).toBe(3);
   });
 
-  it('does not pull when the stream fails without an answer: the sync would fail the same way', async () => {
+  it.each([
+    ['breaks', (stream: OpenStream) => stream.fail(new TypeError('connection reset'))],
+    ['ends', (stream: OpenStream) => stream.end()],
+  ])(
+    'says it is offline when the stream %s and the server does not answer, whatever the user does',
+    async (_how, lose) => {
+      const clock = new ManualClock();
+      const t = new StreamingTransport();
+      const c = client(t, clock);
+      await c.ready;
+      t.open.emit({ type: 'ready', heartbeatMs: 15_000 });
+      await settle();
+      expect(c.indicator).toBe('synced');
+
+      t.reachable = false;
+      lose(t.open);
+      await settle();
+      expect(c.indicator).toBe('offline');
+
+      // The retry finds the server again; nothing else asked for a sync.
+      t.reachable = true;
+      await clock.advance(999);
+      await settle();
+      expect(c.indicator).toBe('synced');
+    },
+  );
+
+  it('stays synced when only the stream is lost: the sync it asks for is answered', async () => {
+    const t = new StreamingTransport();
+    const c = client(t, new ManualClock());
+    await c.ready;
+    t.open.emit({ type: 'ready', heartbeatMs: 15_000 });
+    await settle();
+    const before = t.pulls;
+    t.open.fail(new TypeError('connection reset'));
+    await settle();
+    expect({ pulls: t.pulls - before, indicator: c.indicator }).toEqual({ pulls: 1, indicator: 'synced' });
+  });
+
+  it('notices a server lost again soon after it was back, whatever was still due from the first loss', async () => {
     const clock = new ManualClock();
     const t = new StreamingTransport();
     const c = client(t, clock);
     await c.ready;
-    t.open.fail(new Error('connection reset'));
+    t.open.emit({ type: 'ready', heartbeatMs: 15_000 });
     await settle();
-    expect(t.pulls).toBe(0);
+    // The server is away long enough for the delays of both the sync and the stream to grow.
+    t.reachable = false;
+    t.open.fail(new TypeError('connection reset'));
+    await settle();
+    for (let i = 0; i < 70; i += 1) {
+      await clock.advance(1_000);
+      t.open.fail(new TypeError('connection refused'));
+      await settle();
+    }
+    // The browser says it is online again: the sync succeeds, and the stream opens without waiting.
+    const opened = t.streams.length;
+    t.reachable = true;
+    await c.sync();
+    await settle();
+    expect({ indicator: c.indicator, opened: t.streams.length - opened }).toEqual({ indicator: 'synced', opened: 1 });
+    t.open.emit({ type: 'ready', heartbeatMs: 15_000 });
+    await settle();
+
+    t.reachable = false;
+    t.open.fail(new TypeError('connection reset'));
+    await settle();
+    expect(c.indicator).toBe('offline');
+  });
+
+  it('leaves the next sync to the retry that is due while the server does not answer', async () => {
+    const clock = new ManualClock();
+    const t = new StreamingTransport();
+    const c = client(t, clock);
+    await c.ready;
+    t.open.emit({ type: 'ready', heartbeatMs: 15_000 });
+    await settle();
+    t.reachable = false;
+    t.open.fail(new TypeError('connection reset'));
+    await settle();
+    const before = t.pulls;
+    // Both are due after 999 ms: the retry of the sync, and a new stream, which fails as well.
+    await clock.advance(999);
+    await settle();
+    t.open.fail(new TypeError('connection refused'));
+    await settle();
+    expect(t.pulls - before).toBe(1);
   });
 
   it('stops for good when the server says the client must be updated', async () => {

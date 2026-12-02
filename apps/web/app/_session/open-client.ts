@@ -51,7 +51,7 @@ export interface OpenEvents {
 export function openClient(session: Session, events: OpenEvents): () => Opened | undefined {
   let stopped = false;
   let mine: Opened | undefined;
-  const onOnline = () => void mine?.client.sync();
+  const onNetworkChange = () => void mine?.client.sync();
   const onClosed = (reason: StorageClosedReason) => {
     if (stopped) return;
     if (reason === 'deleted') {
@@ -122,8 +122,10 @@ export function openClient(session: Session, events: OpenEvents): () => Opened |
         if (!stopped) events.ready(client);
       });
       void client.sync();
-      // Back online: sync now instead of waiting for the backoff delay.
-      window.addEventListener('online', onOnline);
+      // Back online: sync now instead of waiting for the backoff delay. Offline: the sync fails at once
+      // and the status says so, instead of when the lost stream is noticed.
+      window.addEventListener('online', onNetworkChange);
+      window.addEventListener('offline', onNetworkChange);
     } catch (err) {
       // A newer app upgraded the database: this one is out of date. Otherwise IndexedDB is
       // unavailable (some private modes) or refused: the app cannot keep any work.
@@ -133,7 +135,8 @@ export function openClient(session: Session, events: OpenEvents): () => Opened |
   return () => {
     stopped = true;
     events.unblocked();
-    window.removeEventListener('online', onOnline);
+    window.removeEventListener('online', onNetworkChange);
+    window.removeEventListener('offline', onNetworkChange);
     if (mine) {
       mine.client.dispose();
       mine.storage.close();

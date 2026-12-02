@@ -17,6 +17,11 @@ const SILENT_HEARTBEATS = 3;
 export interface StreamEvents {
   /** The stream opened (`ready`, which says what was missed while it was closed) or poked: sync. */
   sync(): void;
+  /**
+   * The stream ended, or could not be opened: no poke says when to pull until one opens again, and the
+   * server may be out of reach. Told at every attempt.
+   */
+  lost(): void;
   /** The server needs a newer app: retrying cannot help. Resolves once the client stopped syncing. */
   updateRequired(err: TransportError): Promise<void>;
   /** The server refused the credentials; the stream waits for a sync the server accepts. */
@@ -38,9 +43,9 @@ export interface StreamOptions {
  * Keeps the notification stream open while the client lives. Every time it opens (`ready`) the
  * client syncs, which fetches what it missed while it was closed; every poke syncs again. A stream
  * silent for {@link SILENT_HEARTBEATS} heartbeat intervals (a dead connection a proxy keeps) is
- * aborted. Whatever ends it, it is reopened after a backoff delay, which restarts once a stream
- * opens; a refusal of the credentials waits for a sync the server accepts instead, and an answer
- * telling the client to update stops it.
+ * aborted. Whatever ends it, the client is told (`lost`) and the stream is reopened after a backoff
+ * delay, which restarts once a stream opens; a refusal of the credentials waits for a sync the server
+ * accepts instead, and an answer telling the client to update stops it.
  */
 export class StreamSupervisor {
   /** The watchdog and the reconnect delay, cleared on dispose. */
@@ -48,6 +53,10 @@ export class StreamSupervisor {
   private readonly credentialWaiters = new Set<() => void>();
   /** Syncs the server accepted, counted so a refusal can be told older than one of them. */
   private acceptedSyncs = 0;
+  /** Attempts in a row without an open stream, which the delay grows with; see also `reopenNow`. */
+  private failures = 0;
+  /** Ends the delay before the stream is opened again; does nothing while there is none. */
+  private endDelay: () => void = () => undefined;
 
   constructor(
     private readonly options: StreamOptions,
@@ -60,6 +69,17 @@ export class StreamSupervisor {
     for (const done of [...this.credentialWaiters]) done();
   }
 
+  /**
+   * The server answers again after it did not: a stream that waits to be opened again is opened now,
+   * unless the server asked for the wait (`Retry-After`), and one that is being opened starts over with
+   * the shortest delay if it fails. Otherwise the delay, grown while the server was away, would
+   * leave the client without pokes, and without a stream whose loss tells that the server is gone again.
+   */
+  reopenNow(): void {
+    this.failures = 0;
+    this.endDelay();
+  }
+
   dispose(): void {
     for (const timer of this.timers) this.options.clock.clearTimeout(timer);
     this.timers.clear();
@@ -67,7 +87,6 @@ export class StreamSupervisor {
 
   async run(): Promise<void> {
     const { stream, signal, backoff, random } = this.options;
-    let failures = 0;
     while (!signal.aborted) {
       const controller = new AbortController();
       const onStop = () => controller.abort();
@@ -91,7 +110,7 @@ export class StreamSupervisor {
           (event) => {
             if (event.type === 'ready') {
               silenceMs = SILENT_HEARTBEATS * event.heartbeatMs;
-              failures = 0;
+              this.failures = 0;
               this.events.sync();
             } else if (event.type === 'poke') {
               this.events.sync();
@@ -118,28 +137,32 @@ export class StreamSupervisor {
         // Reconnecting cannot help: the stream opens again, without a delay, once a sync is accepted.
         this.events.unauthorized(failure as TransportError);
         await this.untilCredentialsAccepted();
-        failures = 0;
+        this.failures = 0;
         continue;
       }
-      // The server holds no stream for this client (the user has as many open as it allows): no poke
-      // will say when to pull, so every attempt to reopen pulls, until one opens.
-      if (failure instanceof TransportError && failure.status === 429) this.events.sync();
+      this.events.lost();
       const retryAfterMs = failure instanceof TransportError ? (failure.retryAfterSeconds ?? 0) * 1000 : 0;
-      const delay = backoffDelay(failures, backoff, random, retryAfterMs);
-      failures += 1;
-      await this.wait(delay);
+      const delay = backoffDelay(this.failures, backoff, random, retryAfterMs);
+      this.failures += 1;
+      await this.wait(delay, retryAfterMs === 0);
     }
   }
 
-  /** Resolves after `ms`, or once the client stops; the listener goes with the wait. */
-  private wait(ms: number): Promise<void> {
+  /**
+   * Resolves after `ms`, at `reopenNow` if the wait may be `shortened`, or once the client stops; the
+   * listener goes with the wait.
+   */
+  private wait(ms: number, shortened: boolean): Promise<void> {
     const { signal } = this.options;
     return new Promise<void>((resolve) => {
       const done = () => {
         signal.removeEventListener('abort', done);
+        this.untrack(timer);
+        this.endDelay = () => undefined;
         resolve();
       };
-      this.track(done, ms);
+      const timer = this.track(done, ms);
+      if (shortened) this.endDelay = done;
       signal.addEventListener('abort', done, { once: true });
     });
   }

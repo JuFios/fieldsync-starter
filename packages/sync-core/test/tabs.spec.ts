@@ -111,6 +111,21 @@ describe('tabs of one user', () => {
     expect(b.status).toBe('idle');
   });
 
+  it('shows a new tab as connecting until the leader tells it that the server was reached', async () => {
+    const server = new StrictServer();
+    const storage = new MemoryStorage();
+    const group = new TabGroup();
+    const a = tab('a', server, storage, group);
+    await a.sync();
+    expect(a.indicator).toBe('synced');
+    const b = tab('b', server, storage, group);
+    await b.ready;
+    expect(b.indicator).toBe('connecting');
+    await b.sync();
+    await settle();
+    expect(b.indicator).toBe('synced');
+  });
+
   it('hands over to the next tab when the leader goes away, which sends what waits', async () => {
     const server = new StrictServer();
     const storage = new MemoryStorage();
@@ -125,6 +140,35 @@ describe('tabs of one user', () => {
     await b.sync();
     expect(server.applied.map((m) => m.title)).toEqual(['after the leader left']);
     expect(server.requests.some((r) => r.startsWith('b:'))).toBe(true);
+  });
+
+  it('says that it is connecting when it takes the lead, until it has reached the server itself', async () => {
+    const server = new StrictServer();
+    const storage = new MemoryStorage();
+    const group = new TabGroup();
+    const a = tab('a', server, storage, group);
+    await a.sync();
+    let answer: () => void = () => undefined;
+    const held = server.transport('b');
+    const b = new SyncClient({
+      transport: {
+        ...held,
+        pull: (...args) => new Promise<void>((resolve) => (answer = resolve)).then(() => held.pull(...args)),
+      },
+      storage,
+      tabs: group.tab(),
+      live: false,
+    });
+    clients.push(b);
+    await b.sync();
+    await settle();
+    expect(b.indicator).toBe('synced');
+    a.dispose();
+    await settle();
+    expect({ leads: b.isLeader, indicator: b.indicator }).toEqual({ leads: true, indicator: 'connecting' });
+    answer();
+    await settle();
+    expect(b.indicator).toBe('synced');
   });
 
   it("shows the leader's queued mutation in the other tabs while the leader cannot send it", async () => {

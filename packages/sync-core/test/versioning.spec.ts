@@ -163,6 +163,155 @@ describe('the indicator', () => {
     await c.dismissRejections();
     expect(c.indicator).toBe('synced');
   });
+
+  it('says that it is connecting, not synced, until the server first answers', async () => {
+    const clock = new ManualClock();
+    const storage = new MemoryStorage();
+    let hang = false;
+    const server: Transport = {
+      push: () => Promise.reject(new Error('nothing to push')),
+      pull: (cursor) =>
+        hang
+          ? new Promise(() => undefined)
+          : Promise.resolve({
+              changes: [],
+              nextCursor: asVersion(cursor),
+              hasMore: false,
+              lastMutationId: 0,
+              head: asVersion(cursor),
+              sites: [SITE],
+            }),
+      snapshot: () =>
+        Promise.resolve({ watermark: asVersion(0), head: asVersion(0), sites: [SITE], rows: [], next: null }),
+    };
+    const open = () => {
+      const c = new SyncClient({ transport: server, storage, clock });
+      clients.push(c);
+      return c;
+    };
+    const before = open();
+    await before.sync();
+    expect(before.indicator).toBe('synced');
+    before.dispose();
+
+    // The page is opened again with its stored state, and the connection hangs.
+    hang = true;
+    const c = open();
+    void c.sync();
+    await clock.advance(0); // the stored state is loaded and the request sent
+    await clock.advance(29_999);
+    expect(c.indicator).toBe('connecting');
+    await clock.advance(1);
+    expect(c.indicator).toBe('offline');
+    hang = false;
+    await c.sync();
+    expect(c.indicator).toBe('synced');
+  });
+
+  it('stays offline while it tries again, until the server answers', async () => {
+    let online = true;
+    const answer = <T>(value: T): Promise<T> =>
+      online ? Promise.resolve(value) : Promise.reject(new TypeError('fetch failed'));
+    const server: Transport = {
+      push: () => Promise.reject(new Error('nothing to push')),
+      pull: (cursor) =>
+        answer({
+          changes: [],
+          nextCursor: asVersion(cursor),
+          hasMore: false,
+          lastMutationId: 0,
+          head: asVersion(cursor),
+          sites: [SITE],
+        }),
+      snapshot: () => answer({ watermark: asVersion(0), head: asVersion(0), sites: [SITE], rows: [], next: null }),
+    };
+    const c = client(server, new MemoryStorage());
+    await c.sync();
+    const shown: string[] = [];
+    const unsubscribe = c.subscribe(() => {
+      if (shown.at(-1) !== c.indicator) shown.push(c.indicator);
+    });
+    online = false;
+    await c.sync();
+    shown.length = 0;
+    shown.push(c.indicator);
+    await c.sync();
+    await c.sync();
+    expect(shown).toEqual(['offline']);
+    online = true;
+    await c.sync();
+    unsubscribe();
+    // Synced only once the sync succeeded, not with the first answer.
+    expect(shown).toEqual(['offline', 'connecting', 'synced']);
+  });
+
+  it('does not say synced after an outage when the connection is lost again before the sync ends', async () => {
+    let pages = Infinity;
+    const server: Transport = {
+      push: () => Promise.reject(new Error('nothing to push')),
+      pull: (cursor) => {
+        if (pages === 0) return Promise.reject(new TypeError('fetch failed'));
+        pages -= 1;
+        // The first load ends with its page; what was missed since takes several.
+        const more = Number.isFinite(pages);
+        return Promise.resolve({
+          changes: [],
+          nextCursor: asVersion(cursor + (more ? 500 : 0)),
+          hasMore: more,
+          lastMutationId: 0,
+          head: asVersion(more ? 5_000 : cursor),
+          sites: [SITE],
+        });
+      },
+      snapshot: () =>
+        Promise.resolve({ watermark: asVersion(0), head: asVersion(0), sites: [SITE], rows: [], next: null }),
+    };
+    const c = client(server, new MemoryStorage());
+    await c.sync();
+    expect(c.indicator).toBe('synced');
+    pages = 0;
+    await c.sync();
+    const shown: string[] = [c.indicator];
+    const unsubscribe = c.subscribe(() => {
+      if (shown.at(-1) !== c.indicator) shown.push(c.indicator);
+    });
+    pages = 3;
+    await c.sync();
+    unsubscribe();
+    expect(shown).toEqual(['offline', 'connecting', 'offline']);
+  });
+
+  it('stays offline while it tries again before its first load, then shows that it loads', async () => {
+    let online = false;
+    const server: Transport = {
+      push: () => Promise.reject(new Error('nothing to push')),
+      pull: (cursor) =>
+        Promise.resolve({
+          changes: [],
+          nextCursor: asVersion(cursor),
+          hasMore: false,
+          lastMutationId: 0,
+          head: asVersion(cursor),
+          sites: [SITE],
+        }),
+      snapshot: () =>
+        online
+          ? Promise.resolve({ watermark: asVersion(0), head: asVersion(0), sites: [SITE], rows: [], next: null })
+          : Promise.reject(new TypeError('fetch failed')),
+    };
+    const c = client(server, new MemoryStorage());
+    await c.sync();
+    const shown: string[] = [c.indicator];
+    const unsubscribe = c.subscribe(() => {
+      if (shown.at(-1) !== c.indicator) shown.push(c.indicator);
+    });
+    await c.sync();
+    expect(shown).toEqual(['offline']);
+    online = true;
+    await c.sync();
+    unsubscribe();
+    expect(shown).toEqual(['offline', 'loading', 'synced']);
+  });
 });
 
 /**
