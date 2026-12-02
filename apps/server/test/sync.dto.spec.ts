@@ -85,6 +85,7 @@ describe('PushRequestDto', () => {
   // A value of the wrong type is named for its type, not for a bound it cannot have.
   it.each([
     [{ clientId, mutations: 'nope' }, 'mutations must be an array'],
+    [{ clientId, mutations: [[]] }, 'each value in mutations must be an object'],
     [{ clientId, mutations: [{ id: 'x', name: 'n', args: {} }] }, 'mutations.0.id must be an integer number'],
     [{ clientId, mutations: [{ id: 1, name: 7, args: {} }] }, 'mutations.0.name must be a string'],
   ])('names the type for %j', async (input, message) => {
