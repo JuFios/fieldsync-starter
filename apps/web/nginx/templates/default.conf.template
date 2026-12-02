@@ -29,7 +29,7 @@ server {
 
   # Links of the original app, which had a page per ticket.
   location ~ "^/tickets/([0-9a-f-]{36})$" {
-    return 301 /ticket?id=$1;
+    return 301 /tickets?id=$1;
   }
 
   error_page 404 /404.html;

@@ -78,7 +78,7 @@ test.describe('the app offline (task 3.3.9)', () => {
       try {
         const page = await fresh.newPage();
         await goto(page, `/tickets/${id}`);
-        await expect(page).toHaveURL(`/ticket?id=${id}`);
+        await expect(page).toHaveURL(`/tickets?id=${id}`);
       } finally {
         await fresh.close();
       }
@@ -104,7 +104,7 @@ test.describe('the app offline (task 3.3.9)', () => {
       await context.setOffline(true);
       const page = await context.newPage();
       await goto(page, `/tickets/${id}`);
-      await expect(page).toHaveURL(`/ticket?id=${id}`);
+      await expect(page).toHaveURL(`/tickets?id=${id}`);
       await expect(page.getByRole('heading', { level: 1, name: title })).toBeVisible();
     } finally {
       await context.close();

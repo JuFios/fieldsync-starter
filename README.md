@@ -710,15 +710,31 @@ them.
 (`/tickets/[id]`), had no service worker, a site field that took a UUID, rejections as a line of
 text and no loading, empty or error states; it opened only online.
 
-**Delivery: options.** (1) A static export (`output: 'export'`) served by nginx (chosen). (2) The
-Next.js server (`next start`). Every page reads its data in the browser (IndexedDB, then the API),
-so nothing needs a server, and with the export no Next.js server code runs. A static export has no
-dynamic route without `generateStaticParams`, and tickets created offline have ids unknown at build
-time, so the card is one page for every ticket: `/ticket?id=…`. Links of the starter's
-`/tickets/<id>` are redirected by nginx, and offline by the service worker. nginx sends OWASP's
-security headers and a CSP that allows the build's inline scripts by hash only.
+**The card's address: `/tickets?id=…`, not `/tickets/[id]`.** The task asks for a card that works
+fully offline (3.3.9), including the card of a ticket created offline, whose id only the browser
+knows. A dynamic route needs a page per id: generated at build time (`generateStaticParams`, for ids
+known then) or rendered by the Next.js server on request. Neither exists offline for a new id, with
+a static export or with `next start`: opening `/tickets/<new id>` offline would need the service
+worker to answer with another ticket's page and the page to read its id from the address instead of
+its route parameters, behaviour Next.js does not document and an upgrade may change. A query
+parameter is the supported form: one page, `/tickets`, for every ticket, read with `useSearchParams`
+(in a `Suspense` boundary, as Next.js asks), which the service worker precaches once and serves for
+any `?id=` (Serwist `ignoreURLParametersMatching`). Links of the starter's `/tickets/<id>` keep
+working: nginx redirects them to `/tickets?id=<id>`, and the service worker does the same offline
+(e2e `offline-shell.spec.ts`).
 
-**Offline shell.** A Serwist service worker precaches the pages (`/`, `/ticket`, `/404`), the
+**Delivery: options.** (1) A static export (`output: 'export'`) served by nginx (chosen). (2) The
+Next.js server (`next start`), as in the starter. Every page reads its data in the browser
+(IndexedDB, then the API), so nothing needs a server. With the export no Next.js server code runs,
+so the known vulnerabilities of the Next.js 14 server cannot be reached (see
+[Limitations](#limitations--what-wed-do-differently)), and the CSP can allow the build's inline
+scripts by hash, since every page is a file fixed at build time; with `next start` it would need a
+nonce from middleware. The cost: nginx serves the files with OWASP's security headers, the CSP and
+the cache headers, which the Next.js server would otherwise send, and a script computes the inline
+script hashes after the build (`apps/web/scripts/csp-script-hashes.mjs`). The card's address does
+not depend on this choice (above).
+
+**Offline shell.** A Serwist service worker precaches the pages (`/`, `/tickets`, `/404`), the
 payloads Next.js fetches between them, the icon and the build's hashed assets, nothing else: no API
 answer is cached outside the user's IndexedDB. After the first visit the list and every card open
 without a network, from a cold start too (e2e `offline-shell.spec.ts`). A new worker waits; the app

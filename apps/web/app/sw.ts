@@ -26,7 +26,7 @@ const ORIGINAL_TICKET_PAGE = /^\/tickets\/([0-9a-f-]{36})$/;
 const serwist = new Serwist({
   precacheEntries: self.__SW_MANIFEST ?? [],
   precacheOptions: {
-    // One page for every ticket (`/ticket?id=…`), and the payloads Next.js fetches for client
+    // One page for every ticket (`/tickets?id=…`), and the payloads Next.js fetches for client
     // navigation (`?_rsc=…`).
     ignoreURLParametersMatching: [/^id$/, /^_rsc$/],
     cleanupOutdatedCaches: true,
@@ -40,7 +40,7 @@ const serwist = new Serwist({
         sameOrigin && request.mode === 'navigate' && ORIGINAL_TICKET_PAGE.test(url.pathname),
       handler: ({ url }) => {
         const id = ORIGINAL_TICKET_PAGE.exec(url.pathname)?.[1] ?? '';
-        return Promise.resolve(Response.redirect(new URL(`/ticket?id=${id}`, url.origin).href, 301));
+        return Promise.resolve(Response.redirect(new URL(`/tickets?id=${id}`, url.origin).href, 301));
       },
     },
   ],

@@ -362,7 +362,7 @@ export function TicketCard({ client, id }: { client: SyncClient; id: string | nu
 }
 
 /**
- * The ticket screen: the ticket named by the query (`/ticket?id=…`). Reading the query renders it in
+ * The ticket screen: the ticket named by the query (`/tickets?id=…`). Reading the query renders it in
  * the browser only; the page puts it in a Suspense boundary, as Next.js asks for `useSearchParams` in
  * a static export.
  */

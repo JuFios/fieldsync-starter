@@ -1,7 +1,7 @@
 import { act, render } from '@testing-library/react';
 import { useSyncState, type Observable } from '../app/_lib/sync-context';
 import HomePage from '../app/page';
-import { TicketCard } from '../app/ticket/_components/ticket-card';
+import { TicketCard } from '../app/tickets/_components/ticket-card';
 import { ClientContext } from '../app/_lib/sync-context';
 import { clientOf, countListeners, FakeServer, ticket } from './support';
 
