@@ -1428,9 +1428,10 @@ NestJS and Next.js, partition the change log once it outgrows the server's memor
   `postcss`, `eslint-config-next`). None is reachable at run time: `body-parser` is raised to 1.20.9
   with an npm `overrides` entry (before, one compressed request with trailing bytes crashed the
   process, GHSA-27r3-jxmh-p828); the API has no multipart endpoints (`multer`); Swagger feeds no
-  input to `lodash`/`js-yaml`; `postcss`, `eslint-config-next` and `cross-spawn` run only in
-  development; no Next.js server runs. The upgrade path is NestJS 11 or later and a current Next.js,
-  each as its own change with the full suite as the safety net.
+  input to `lodash`/`js-yaml`; `postcss` and `eslint-config-next` run only in development;
+  `cross-spawn` is installed with TypeORM, but only the command line of its `glob` package uses it,
+  and the vulnerability concerns Windows; no Next.js server runs. The upgrade path is NestJS 11 or
+  later and a current Next.js, each as its own change with the full suite as the safety net.
 - Docker base images are pinned by tag, not by digest: Node to an exact release
   (`node:24.23.0-alpine`), nginx to its stable branch (`nginxinc/nginx-unprivileged:1.30-alpine`),
   which its maintainers rebuild with Alpine's fixes. CI reports the images' known vulnerabilities
