@@ -2,7 +2,7 @@
   "name": "fieldsync",
   "private": true,
   "engines": {
-    "node": ">=20.12 <21"
+    "node": ">=24.11 <25"
   },
   "workspaces": [
     "packages/*",
@@ -30,7 +30,7 @@
   },
   "devDependencies": {
     "@types/jest": "^29.5.12",
-    "@types/node": "^20.11.0",
+    "@types/node": "^24.19.4",
     "@typescript-eslint/eslint-plugin": "^8.74.0",
     "@typescript-eslint/parser": "^8.74.0",
     "eslint": "^8.57.1",

@@ -1,7 +1,7 @@
 import { startApp, type RunningApp } from '../support/app';
 import { createTestDatabase, type TestDatabase } from '../support/database';
 import { SchedulerRegistry } from '@nestjs/schedule';
-import { GC_INTERVAL_NAME, GcService } from '../../src/sync/gc.service';
+import { GC_INTERVAL_NAME, GcService } from '../../src/gc.service';
 import { Api } from '../support/http';
 import { describeWithDb } from '../support/integration';
 

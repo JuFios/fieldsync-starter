@@ -121,7 +121,7 @@ export function TicketList({ client }: { client: SyncClient }) {
           className="group relative grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 px-4 py-3.5 hover:bg-zinc-50/80 motion-safe:transition sm:px-5"
         >
           <Link
-            href={`/ticket?id=${encodeURIComponent(String(t.id))}`}
+            href={`/tickets?id=${encodeURIComponent(String(t.id))}`}
             className="col-start-1 row-start-1 truncate text-sm font-medium text-zinc-900 after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-indigo-500"
           >
             {String(t.title)}

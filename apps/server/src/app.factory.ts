@@ -7,10 +7,10 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module';
-import type { ServerConfig } from './config/config';
-import type { EnvOverride } from './config/config.module';
-import { REQUEST_ID_HEADER } from './common/logging';
-import { Metrics } from './observability/metrics';
+import type { ServerConfig } from './config';
+import type { EnvOverride } from './config.module';
+import { REQUEST_ID_HEADER } from './logging';
+import { Metrics } from './metrics';
 
 /** Where the OpenAPI description and Swagger UI are served when API_DOCS_ENABLED is true. */
 export const API_DOCS_PATH = 'docs';

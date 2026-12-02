@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import { PROTOCOL_HEADER, PROTOCOL_VERSION } from '@fieldsync/sync-core';
 import request from 'supertest';
-import { PullService } from '../../src/sync/pull.service';
+import { PullService } from '../../src/pull.service';
 import { describeWithDb, useIntegration } from '../support/integration';
 
 /** Every error answer is a problem (RFC 9457) with a code, on every route. */

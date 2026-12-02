@@ -149,8 +149,8 @@ esac
 location=$(curl --silent --head "http://localhost:$WEB_PORT/tickets/00000000-0000-4000-8000-000000000001" |
   tr -d '\r' | sed -n 's/^location: //Ip')
 case "$location" in
-  */ticket?id=00000000-0000-4000-8000-000000000001) ;;
-  *) fail "an old ticket link is not redirected to /ticket?id=… (location: '$location')" ;;
+  */tickets?id=00000000-0000-4000-8000-000000000001) ;;
+  *) fail "an old ticket link is not redirected to /tickets?id=… (location: '$location')" ;;
 esac
 
 if [ "$failures" -gt 0 ]; then

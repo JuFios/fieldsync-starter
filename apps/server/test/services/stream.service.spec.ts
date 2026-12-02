@@ -1,10 +1,10 @@
-import { Metrics } from '../../src/observability/metrics';
+import { Metrics } from '../../src/metrics';
 import { testMetrics } from './support';
 import { Logger, type MessageEvent } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import type { Subscription } from 'rxjs';
-import { POKE_WINDOW_MS, StreamService, type StreamClient } from '../../src/notifications/stream.service';
+import { POKE_WINDOW_MS, StreamService, type StreamClient } from '../../src/stream.service';
 
 const NORTH = 'site-north';
 const SOUTH = 'site-south';

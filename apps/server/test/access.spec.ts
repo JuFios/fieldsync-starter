@@ -1,4 +1,4 @@
-import { accessibleSites } from '../src/access/access';
+import { accessibleSites } from '../src/access';
 
 const SITE_A = '00000000-0000-4000-8000-0000000000a1';
 const SITE_B = '00000000-0000-4000-8000-0000000000b1';

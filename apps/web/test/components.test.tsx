@@ -11,7 +11,7 @@ import { RejectionsPanel } from '../app/_components/rejections-panel';
 import { StatusBar } from '../app/_components/status-bar';
 import { RenewContext, type RenewOutcome } from '../app/_lib/sync-context';
 import { SignInForm } from '../app/_session/screens';
-import { TicketCard } from '../app/ticket/_components/ticket-card';
+import { TicketCard } from '../app/tickets/_components/ticket-card';
 import { NewTicketForm, TicketList } from '../app/_components/tickets';
 import { CLIENT, clientOf, FakeServer, NORTH, ticket } from './support';
 
@@ -165,7 +165,7 @@ describe('the ticket list', () => {
     await act(() => fresh.sync());
     const items = within(screen.getByRole('list', { name: 'Tickets' })).getAllByRole('listitem');
     expect(items.map((li) => li.textContent)).toEqual(['Boiler — open · North', 'Valve — in progress · North']);
-    expect(within(items[0] as HTMLElement).getByRole('link')).toHaveAttribute('href', `/ticket?id=${T}`);
+    expect(within(items[0] as HTMLElement).getByRole('link')).toHaveAttribute('href', `/tickets?id=${T}`);
   });
 });
 

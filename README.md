@@ -31,11 +31,9 @@ used) without connectivity; changes sync to an authoritative Postgres-backed ser
 | `ops/prometheus` | Alerting rules and their unit tests |
 | `scripts` | `docker-smoke.sh`, `scan-images.sh`, `sim-cli-smoke.sh`, `audit-starter-tests.sh` |
 
-The server's NestJS modules live in `apps/server/src/<module>/`: `sync` (sync routes, push, pull,
-snapshot, GC, protocol version guard), `notifications` (event streams and the cross-instance
-listener), `access` (authentication, accessible sites), `health`, `observability`, `database` (SQL
-access, migrations, seed), `config`; `common` holds problem answers, validation, logging and request
-limits.
+The server keeps the starter's layout: one NestJS application module (`app.module.ts`) and its
+controllers, services and guards side by side in `apps/server/src`, the starter's files where they
+were; `apps/server/src/database` holds the TypeORM data source and the migrations.
 
 Protocol in brief:
 
@@ -53,7 +51,7 @@ Protocol in brief:
 
 ## Running
 
-Requirements: Node 20.12 or newer within 20.x (`.nvmrc`), npm 10, Docker.
+Requirements: Node 24.11 or newer within 24.x (`.nvmrc`), npm 11, Docker.
 
 ### With Docker
 
@@ -119,7 +117,7 @@ Bearer <token>` and the `FieldSync-Protocol` header.
 | `npm run test:e2e` | Playwright (Chromium) against the production builds, the web app in the nginx image | `npm run build`, `DATABASE_URL`, `npx playwright install chromium`, Docker |
 | `scripts/docker-smoke.sh` | Builds the images, checks non-root, no `.env` files, limits, restart policies, starts the stack | Docker |
 | `scripts/scan-images.sh IMAGE...` | Known vulnerabilities of the images (Trivy, report only) | Docker |
-| `scripts/audit-starter-tests.sh` | Reproduces the audit of the rewritten starter tests (see [Changes to starter tests](#changes-to-starter-tests)) | `DATABASE_URL`, full git history |
+| `scripts/audit-starter-tests.sh` | Reproduces the audit of the rewritten starter tests (see [Changes to starter tests](#changes-to-starter-tests)) | `DATABASE_URL`, full git history, Node 20 (both audited versions pin it) |
 
 `DATABASE_URL` names a maintenance database, e.g.
 `postgres://fieldsync:fieldsync@localhost:5432/fieldsync` after `docker compose up -d postgres`.
@@ -710,15 +708,31 @@ them.
 (`/tickets/[id]`), had no service worker, a site field that took a UUID, rejections as a line of
 text and no loading, empty or error states; it opened only online.
 
-**Delivery: options.** (1) A static export (`output: 'export'`) served by nginx (chosen). (2) The
-Next.js server (`next start`). Every page reads its data in the browser (IndexedDB, then the API),
-so nothing needs a server, and with the export no Next.js server code runs. A static export has no
-dynamic route without `generateStaticParams`, and tickets created offline have ids unknown at build
-time, so the card is one page for every ticket: `/ticket?id=…`. Links of the starter's
-`/tickets/<id>` are redirected by nginx, and offline by the service worker. nginx sends OWASP's
-security headers and a CSP that allows the build's inline scripts by hash only.
+**The card's address: `/tickets?id=…`, not `/tickets/[id]`.** The task asks for a card that works
+fully offline (3.3.9), including the card of a ticket created offline, whose id only the browser
+knows. A dynamic route needs a page per id: generated at build time (`generateStaticParams`, for ids
+known then) or rendered by the Next.js server on request. Neither exists offline for a new id, with
+a static export or with `next start`: opening `/tickets/<new id>` offline would need the service
+worker to answer with another ticket's page and the page to read its id from the address instead of
+its route parameters, behaviour Next.js does not document and an upgrade may change. A query
+parameter is the supported form: one page, `/tickets`, for every ticket, read with `useSearchParams`
+(in a `Suspense` boundary, as Next.js asks), which the service worker precaches once and serves for
+any `?id=` (Serwist `ignoreURLParametersMatching`). Links of the starter's `/tickets/<id>` keep
+working: nginx redirects them to `/tickets?id=<id>`, and the service worker does the same offline
+(e2e `offline-shell.spec.ts`).
 
-**Offline shell.** A Serwist service worker precaches the pages (`/`, `/ticket`, `/404`), the
+**Delivery: options.** (1) A static export (`output: 'export'`) served by nginx (chosen). (2) The
+Next.js server (`next start`), as in the starter. Every page reads its data in the browser
+(IndexedDB, then the API), so nothing needs a server. With the export no Next.js server code runs,
+so the known vulnerabilities of the Next.js 14 server cannot be reached (see
+[Limitations](#limitations--what-wed-do-differently)), and the CSP can allow the build's inline
+scripts by hash, since every page is a file fixed at build time; with `next start` it would need a
+nonce from middleware. The cost: nginx serves the files with OWASP's security headers, the CSP and
+the cache headers, which the Next.js server would otherwise send, and a script computes the inline
+script hashes after the build (`apps/web/scripts/csp-script-hashes.mjs`). The card's address does
+not depend on this choice (above).
+
+**Offline shell.** A Serwist service worker precaches the pages (`/`, `/tickets`, `/404`), the
 payloads Next.js fetches between them, the icon and the build's hashed assets, nothing else: no API
 answer is cached outside the user's IndexedDB. After the first visit the list and every card open
 without a network, from a cold start too (e2e `offline-shell.spec.ts`). A new worker waits; the app
@@ -1058,7 +1072,7 @@ Each entry names the commit that added its test and the one that fixed it.
 | `client.spec.ts` `OfflineTransport` | Implements `snapshot` | A `Transport` reads snapshots (F-34) |
 | `client.spec.ts` two tests | Clients disposed in `afterEach`; `await client.mutate(...)` | A failing assertion skipped `dispose()` and Jest hung; `mutate` stores before showing (F-10) |
 | `client.spec.ts` `makeClient` | Client id `c1` becomes a UUID constant | The server accepts only UUID client ids |
-| `apps/server/test/access.spec.ts` | Tests `accessibleSites` for technician and admin with a per-query fake; `authorize` tests removed with `authorize`; import path `src/access/access` | F-04, F-08 |
+| `apps/server/test/access.spec.ts` | Tests `accessibleSites` for technician and admin with a per-query fake; `authorize` tests removed with `authorize` | F-04, F-08 |
 | `apps/server/test/pull.spec.ts` | Replaced by `test/integration/pull-access.spec.ts` | F-01 |
 | `apps/server/test/sync.integration.spec.ts` | Replaced by `test/integration/sync.characterization.spec.ts` | F-05 |
 | Jest configuration | Server tests resolve workspace packages from source; integration tests are a separate project | Tests could pass against a stale `sync-core` build |
@@ -1368,17 +1382,19 @@ Tracing is not used: one service and one database, and a request is followed thr
 
 ## Limitations & what we'd do differently
 
-- **Runtime and framework versions are kept as in the starter** (Node 20, NestJS 10, Next.js 14);
-  only the lockfile is new. Node 20 left long-term support in April 2026. `npm audit` reports 18
-  known vulnerabilities (critical in `next` and `cross-spawn`; high in `multer`, `lodash`,
-  `js-yaml`, `postcss`, `eslint-config-next`). None is reachable at run time: `body-parser` is
-  raised to 1.20.9 with an npm `overrides` entry (before, one compressed request with trailing bytes
-  crashed the process, GHSA-27r3-jxmh-p828); the API has no multipart endpoints (`multer`); Swagger
-  feeds no input to `lodash`/`js-yaml`; `postcss`, `eslint-config-next` and `cross-spawn` run only
-  in development; no Next.js server runs. The upgrade path is Node 22 or 24 LTS, NestJS 11 and a
-  current Next.js, each as its own change with the full suite as the safety net.
-- Docker base images use tags, not digests; CI reports their known vulnerabilities (Trivy) without
-  failing. The `node:20.19-alpine` tag is no longer rebuilt.
+- **NestJS 10 and Next.js 14 are kept as in the starter**; Node runs the 24 LTS line (the starter
+  had Node 20, which left long-term support in April 2026). `npm audit` reports 18 known
+  vulnerabilities (critical in `next` and `cross-spawn`; high in `multer`, `lodash`, `js-yaml`,
+  `postcss`, `eslint-config-next`). None is reachable at run time: `body-parser` is raised to 1.20.9
+  with an npm `overrides` entry (before, one compressed request with trailing bytes crashed the
+  process, GHSA-27r3-jxmh-p828); the API has no multipart endpoints (`multer`); Swagger feeds no
+  input to `lodash`/`js-yaml`; `postcss`, `eslint-config-next` and `cross-spawn` run only in
+  development; no Next.js server runs. The upgrade path is NestJS 11 or later and a current Next.js,
+  each as its own change with the full suite as the safety net.
+- Docker base images are pinned by tag, not by digest: Node to an exact release
+  (`node:24.23.0-alpine`), nginx to its stable branch (`nginxinc/nginx-unprivileged:1.30-alpine`),
+  which its maintainers rebuild with Alpine's fixes. CI reports the images' known vulnerabilities
+  (Trivy) without failing.
 - The web app needs a secure context (HTTPS or `localhost`): `crypto.randomUUID` and Web Locks are
   exposed only there.
 - Tokens never expire and there is no endpoint to manage users, sites or access (task, section 9):

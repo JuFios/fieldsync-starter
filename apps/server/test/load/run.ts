@@ -136,7 +136,7 @@ class ClientThread {
       if (reply.ok) waiting.resolve(reply.value);
       else waiting.reject(new Error(`a client thread failed: ${reply.error}`));
     });
-    this.worker.on('error', (err) => this.fail(err));
+    this.worker.on('error', (err: Error) => this.fail(err));
     this.worker.on('exit', (code) => this.fail(new Error(`a client thread exited with code ${code}`)));
   }
 

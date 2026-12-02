@@ -1,4 +1,4 @@
-import { ConfigError } from './config/config';
+import { ConfigError } from './config';
 
 /**
  * Text to print when the process cannot start. A configuration problem is the operator's to fix,

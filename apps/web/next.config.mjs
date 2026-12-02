@@ -9,10 +9,10 @@ const withSerwist = withSerwistInit({
   swSrc: 'app/sw.ts',
   swDest: 'public/sw.js',
   // The pages are files of the export, not of `public`: listed here, so the app opens offline at any
-  // of them, including a ticket created offline (`/ticket?id=…`, one page for every id), with the
+  // of them, including a ticket created offline (`/tickets?id=…`, one page for every id), with the
   // payloads Next.js fetches to move between them without a reload. Given this list, Serwist does not
   // add the files of `public` itself, so the icon the pages name is listed too.
-  additionalPrecacheEntries: ['/', '/ticket', '/404', '/index.txt', '/ticket.txt', '/icon.svg'].map((url) => ({
+  additionalPrecacheEntries: ['/', '/tickets', '/404', '/index.txt', '/tickets.txt', '/icon.svg'].map((url) => ({
     url,
     revision,
   })),

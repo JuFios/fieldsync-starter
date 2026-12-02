@@ -33,7 +33,7 @@ export class TicketsPage {
     return this.page.getByRole('link', { name: title });
   }
 
-  /** The id of a listed ticket, read from its link (`/ticket?id=…`). */
+  /** The id of a listed ticket, read from its link (`/tickets?id=…`). */
   async idOf(title: string): Promise<string> {
     const href = await this.ticket(title).getAttribute('href');
     const id = href === null ? null : new URL(href, this.page.url()).searchParams.get('id');

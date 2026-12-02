@@ -1,6 +1,6 @@
-import { EXPIRED_REASONS_SQL, EXPIRED_RESULTS_SQL } from '../../src/sync/gc.service';
-import { PULL_PAGE_SQL } from '../../src/sync/pull.service';
-import { SNAPSHOT_FIRST_PAGE_SQL, SNAPSHOT_NEXT_PAGE_SQL } from '../../src/sync/snapshot.service';
+import { EXPIRED_REASONS_SQL, EXPIRED_RESULTS_SQL } from '../../src/gc.service';
+import { PULL_PAGE_SQL } from '../../src/pull.service';
+import { SNAPSHOT_FIRST_PAGE_SQL, SNAPSHOT_NEXT_PAGE_SQL } from '../../src/snapshot.service';
 import { describeWithDb, useIntegration } from '../support/integration';
 
 /** A plan node of EXPLAIN (FORMAT JSON), as far as these tests read it. */

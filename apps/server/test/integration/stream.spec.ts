@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Agent, request, type Server } from 'node:http';
 import { Logger } from '@nestjs/common';
 import { PROTOCOL_HEADER, PROTOCOL_VERSION, type PushResponse } from '@fieldsync/sync-core';
-import { StreamService } from '../../src/notifications/stream.service';
+import { StreamService } from '../../src/stream.service';
 import { startApp } from '../support/app';
 import { createTestDatabase, type TestDatabase } from '../support/database';
 import { Fixtures, type TestUser } from '../support/fixtures';

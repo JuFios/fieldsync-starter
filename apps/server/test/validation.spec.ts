@@ -1,8 +1,8 @@
 import { BadRequestException, Logger } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
-import { PullQueryDto } from '../src/sync/sync.dto';
-import { IntegerIn, RequestValidationPipe } from '../src/common/validation';
+import { PullQueryDto } from '../src/sync.dto';
+import { IntegerIn, RequestValidationPipe } from '../src/validation';
 
 class Sample {
   @IntegerIn(0, 500)

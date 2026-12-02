@@ -8,8 +8,8 @@ import {
   type Transport,
 } from '@fieldsync/sync-core';
 import { Pool } from 'pg';
-import { ChangeListener, LISTENER_APPLICATION_NAME } from '../../src/notifications/change-listener.service';
-import { StreamService } from '../../src/notifications/stream.service';
+import { ChangeListener, LISTENER_APPLICATION_NAME } from '../../src/change-listener.service';
+import { StreamService } from '../../src/stream.service';
 import { startApp, type RunningApp } from '../support/app';
 import { createTestDatabase, type TestDatabase } from '../support/database';
 import { Fixtures, type TestUser } from '../support/fixtures';
