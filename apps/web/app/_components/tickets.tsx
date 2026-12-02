@@ -107,7 +107,7 @@ export function TicketList({ client }: { client: SyncClient }) {
     }
     return (
       <div className="card">
-        <EmptyNote>No tickets yet. Create the first one above.</EmptyNote>
+        <EmptyNote>No tickets yet.{siteNames.size > 0 && ' Create the first one above.'}</EmptyNote>
       </div>
     );
   }
